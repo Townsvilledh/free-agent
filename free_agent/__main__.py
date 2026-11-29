@@ -210,8 +210,10 @@ def main(argv=None):
 
     if args.tasks or args.resume or args.pause or args.cancel or args.task:
         from .taskstore import TaskEngine
+        from . import lessons as lessons_mod
         engine = TaskEngine(config=cfg, max_steps=args.max_steps,
-                            pace_seconds=args.pace)
+                            pace_seconds=args.pace,
+                            lessons_path=lessons_mod.default_path())
         if args.tasks:
             recs = engine.list()
             if not recs:

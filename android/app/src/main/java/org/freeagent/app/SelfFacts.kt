@@ -54,4 +54,54 @@ object SelfFacts {
             "at " + REPO_URL + ". Use these sources for " +
             "questions about your own product — never invent " +
             "an address for it."
+
+    // ---- v1.0.17 (battery round 4, classes 3 + 4):
+    // the device mirror of the core's selffacts
+    // mentions_own_product / CANONICAL_HOSTS. A job about
+    // her own product authorises its canonical hosts in
+    // the browser allowlist (TaskTools.domainsFor) and
+    // owes a live fetch of one of them before a verify
+    // finish can land (FinishChecks.verifyFetchMissing).
+    // The needles are the core's, word for word — the
+    // two records must not drift.
+
+    /** Live mirrors of the names registry — the same
+     *  sources FluidGate validates on the device
+     *  (FluidGate.REGISTRY_SOURCES is the home of this
+     *  list; these constants exist so the host set below
+     *  can be derived without an import cycle in tests). */
+    const val NAMES_REGISTRY_MIRROR_GITHUB_RAW =
+        "https://raw.githubusercontent.com/Townsvilledh/fluid-wallet/gh-pages/names.json"
+    const val NAMES_REGISTRY_MIRROR_JSDELIVR =
+        "https://cdn.jsdelivr.net/gh/Townsvilledh/fluid-wallet@gh-pages/names.json"
+
+    private val OWN_PRODUCT_NEEDLES = listOf(
+        "lille", "your app", "her app", "the app's",
+        "names registry", "fluid names", "fluid wallet",
+        "your code", "your repo", "your download",
+        "your version"
+    )
+
+    /** True when the job's words talk about HER OWN
+     *  product — her app/version/download, her code, or
+     *  the Fluid names registry she logs in against. */
+    fun mentionsOwnProduct(text: String): Boolean {
+        val low = text.lowercase()
+        return OWN_PRODUCT_NEEDLES.any { it in low }
+    }
+
+    private fun hostOf(url: String): String =
+        url.substringAfter("://").substringBefore("/").lowercase()
+
+    /** The hosts of her canonical sources — the
+     *  version.json host, the repo host, the landing host
+     *  and the registry hosts (canonical + mirrors) —
+     *  derived from the recorded URLs above, never typed
+     *  twice. Sorted, deduplicated. */
+    fun canonicalHosts(): List<String> = listOf(
+        APK_VERSION_URL, APK_DOWNLOAD_URL, REPO_URL,
+        LANDING_URL, NAMES_REGISTRY_URL,
+        NAMES_REGISTRY_MIRROR_GITHUB_RAW,
+        NAMES_REGISTRY_MIRROR_JSDELIVR
+    ).map { hostOf(it) }.distinct().sorted()
 }

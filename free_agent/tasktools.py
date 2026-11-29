@@ -105,6 +105,26 @@ def derive_browser_domains(task_text):
     return out
 
 
+def set_browser_domains(domains):
+    """Re-push the browser allowlist into the runtime
+    context AFTER derivation (v1.0.17, battery fix 3).
+
+    The Sentinel reads its spec_context, but the browser
+    handlers enforce the same allowlist again from
+    browsertools._CONTEXT — and that context is pushed
+    once, in TaskLoop.__init__, BEFORE run() derives the
+    job's domains. Round 4 proved the break: the
+    checkpoint's browser_domains were populated
+    (en.wikipedia.org) while every browser_open was
+    denied by the handler with "(none authorised)". The
+    derivation must land in BOTH places, or the gate the
+    model meets is not the gate the derivation opened."""
+    doms = [str(d).lower().strip() for d in (domains or [])
+            if str(d).strip()]
+    _RUNTIME_CONTEXT["browser_domains"] = doms
+    browsertools.set_context({"browser_domains": doms})
+
+
 def names_a_page(task_text):
     """True when the job's own words POINT at a page: a URL
     or a bare domain appears in the text. Naming a service

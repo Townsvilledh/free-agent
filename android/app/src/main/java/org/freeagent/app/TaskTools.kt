@@ -208,7 +208,12 @@ object TaskTools {
      *  requires the browser and authorises its canonical
      *  domain(s). (Gmail is deliberately absent: mail is
      *  the MAIL class, and webmail-as-workaround is a
-     *  separate decision — see the release scope.) */
+     *  separate decision — see the release scope.)
+     *  Wikipedia (v1.0.17, battery round 4 class 3):
+     *  the core's SERVICE_DOMAINS already carried it —
+     *  the device list did not, so a job naming
+     *  Wikipedia and nothing else derived an empty
+     *  allowlist and every browser_open was denied. */
     private val SERVICE_DOMAINS: List<Pair<String, List<String>>> = listOf(
         "discord" to listOf("discord.com"),
         "github" to listOf("github.com"),
@@ -217,7 +222,8 @@ object TaskTools {
         "devpost" to listOf("devpost.com"),
         "dorahacks" to listOf("dorahacks.io"),
         "x.com" to listOf("x.com"),
-        "twitter" to listOf("x.com", "twitter.com")
+        "twitter" to listOf("x.com", "twitter.com"),
+        "wikipedia" to listOf("en.wikipedia.org", "wikipedia.org")
     )
 
     private val URL_RE = Regex("https?://[^\\s)\\]<>\"']+")
@@ -247,7 +253,8 @@ object TaskTools {
         if (URL_RE.containsMatchIn(low) ||
             BARE_DOMAIN_RE.containsMatchIn(low) ||
             BROWSER_PHRASES.any { low.contains(it) } ||
-            SERVICE_DOMAINS.any { (name, _) -> wordHit(low, name) }
+            SERVICE_DOMAINS.any { (name, _) -> wordHit(low, name) } ||
+            needsOwnProductFetch(text)
         ) {
             out.add(ToolClass.BROWSER)
         }
@@ -282,7 +289,13 @@ object TaskTools {
     /** The browser allowlist the job's own words authorise:
      *  domains of URLs it links, bare domains it names, and
      *  the canonical domains of services it names — in
-     *  first-mention order, deduplicated. */
+     *  first-mention order, deduplicated. A job about her
+     *  own product (v1.0.17, battery round 4 class 3 —
+     *  mirroring the core's derive_browser_domains) also
+     *  authorises her canonical sources: a verify job
+     *  names no host, and without this its browser_open
+     *  to version.json / names.json would be denied with
+     *  an empty allowlist. */
     fun domainsFor(text: String): List<String> {
         val raw = jobText(text)
         val low = raw.lowercase()
@@ -301,7 +314,30 @@ object TaskTools {
         for ((name, domains) in SERVICE_DOMAINS) {
             if (wordHit(low, name)) domains.forEach { add(it) }
         }
+        if (SelfFacts.mentionsOwnProduct(raw)) {
+            SelfFacts.canonicalHosts().forEach { add(it) }
+        }
         return out
+    }
+
+    /** A live-fact ask about her own product (v1.0.17):
+     *  the job names her product AND asks for a live
+     *  value — a version, a latest, a check/verification,
+     *  a count of registry names. Such a job cannot be
+     *  answered from memory: it needs the browser, to
+     *  fetch the canonical source. The trigger words are
+     *  generic ask-verbs, never task answers; a job
+     *  about her product that asks for no live value
+     *  (a note, a draft) does not trip it. */
+    private val OWN_PRODUCT_FETCH_WORDS = listOf(
+        "version", "latest", "check", "verify",
+        "how many", "count", "registry"
+    )
+
+    fun needsOwnProductFetch(text: String): Boolean {
+        val low = jobText(text).lowercase()
+        return SelfFacts.mentionsOwnProduct(low) &&
+            OWN_PRODUCT_FETCH_WORDS.any { it in low }
     }
 
     /** Classes that can never run on the phone — they

@@ -35,6 +35,7 @@ summary. Private work never runs on shared CI.
 import json, os, re, time
 
 from .commitments import COST_LINE, CommitmentStore, run_check
+from . import lessons as lessons_mod
 from .taskstore import TaskEngine, TaskStore
 
 REPORT_STATUSES = ("DONE", "LANDED", "BLOCKED")
@@ -106,7 +107,8 @@ class ProactiveRunner:
             self._engine = TaskEngine(
                 workspace_root=self.workspace_root, config=self.config,
                 model_call=self.model_call, max_steps=self.max_steps,
-                pace_seconds=self.pace_seconds)
+                pace_seconds=self.pace_seconds,
+                lessons_path=lessons_mod.default_path())
         return self._engine
 
     # ---------- step 1: due checks ----------

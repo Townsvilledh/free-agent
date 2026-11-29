@@ -54,7 +54,7 @@ Report shape (enforced by validate_report):
 """
 import os, re, time
 
-from . import gittools, lanes, sandbox
+from . import gittools, lanes, lessons as lessons_mod, sandbox
 from .loop import TaskLoop, WaitingNetworkError, WaitingRouteError
 
 _HEADINGS = {
@@ -1051,6 +1051,7 @@ def _execute_spec(spec, task_dir, task_id, initial_head, ws, *,
                     on_checkpoint=_keep_snap,
                     task_brief=build_task_brief(spec),
                     tool_names=spec_tool_names(spec),
+                    lessons_path=lessons_mod.default_path(),
                     sentinel_context={
                         "push_branches": spec["push_branches"],
                         "main_authorised": spec["main_authorised"],

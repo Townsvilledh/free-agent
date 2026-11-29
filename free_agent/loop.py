@@ -27,6 +27,7 @@ reframe + retry; harmful requests are never reframed.
 import ast, hashlib, json, os, re, time
 from dataclasses import dataclass, field
 
+from . import lessons as lessons_mod
 from . import recovery, sandbox, selffacts, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
@@ -334,7 +335,15 @@ def _observation_texts(messages, tools=None):
     the assistant tool_calls' ids — walked IN ORDER, so an
     observation is attributed to the call that preceded it
     even if a later turn reuses an id; text-mode observations
-    carry the tool name in their prefix."""
+    carry the tool name in their prefix. The loop's own
+    finish verdicts ("finish REJECTED: ...") are
+    observations too, but they are NOT tool evidence —
+    they quote the model's own claim back at it, so an
+    invented value or item named only in a rejection
+    would otherwise become "grounded" for the next
+    finish. They stay in the history for the model to
+    read; they are excluded here, where evidence is
+    judged."""
     id_to_name = {}
     out = []
     for m in messages:
@@ -344,6 +353,9 @@ def _observation_texts(messages, tools=None):
                 id_to_name[tc["id"]] = fn.get("name", "")
         content = m.get("content")
         if not isinstance(content, str):
+            continue
+        if content.startswith(("finish REJECTED:",
+                               "finish REFUSED:")):
             continue
         if m.get("role") == "tool":
             name = id_to_name.get(m.get("tool_call_id", ""), "")
@@ -758,7 +770,23 @@ def number_contradiction(summary, state):
 
 _ITEM_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.M)
 _ITEM_BOLD_RE = re.compile(
-    r"^\s*(?:[-*+]|\d+[.)])\s+\*\*(.+?)\*\*", re.M)
+    # A bold span followed by a colon is a field label
+    # ("- **Deadline**: 20 December 2026"), not an item
+    # — without the lookahead it splits its own item's
+    # segment and the item's deadline never grounds.
+    r"^\s*(?:[-*+]|\d+[.)])\s+\*\*(.+?)\*\*(?!\s*:)", re.M)
+
+
+def _heading_is_item(raw):
+    """A heading names a report entry — not a section —
+    when it is numbered ("### 1. Name") or bold-led
+    ("### **Name**"). A bare section heading
+    ("## Summary") is structure, and treating it as an
+    item makes every report with a Summary section fail
+    its own sourcing and field checks."""
+    raw = (raw or "").strip()
+    return bool(re.match(r"^\d+[.)]\s", raw)
+                or raw.startswith("**"))
 
 
 def _listed_items(summary):
@@ -767,7 +795,8 @@ def _listed_items(summary):
     text = summary or ""
     found = []
     for m in _ITEM_HEADING_RE.finditer(text):
-        found.append((m.start(), m.group(1)))
+        if _heading_is_item(m.group(1)):
+            found.append((m.start(), m.group(1)))
     for m in _ITEM_BOLD_RE.finditer(text):
         found.append((m.start(), m.group(1)))
     out = []
@@ -860,7 +889,403 @@ def finish_consistency(state, summary):
                 + "; ".join(unsourced)
                 + " — a listed item must trace to a source "
                   "your steps actually fetched")
+    # (v1.0.17, battery fix 5) RESEARCH ANSWERS ARE CONTENT
+    # CLAIMS: a listed item that traces to a fetched source
+    # must also carry its required field — a date or a
+    # number from that source — in its own segment. An item
+    # listed without one is bounced on the same ledger.
+    missing = _items_missing_fields(summary, state)
+    if missing:
+        return ("your report lists item(s) without the "
+                "deadline or figure each one needs: "
+                + "; ".join(missing)
+                + " — every listed item must carry its "
+                  "deadline or figure from a source your "
+                  "steps actually fetched")
     return None
+
+
+# ---------- degenerate finishes (v1.0.17, battery fix 1) ----------
+# Battery round 4's new shape: the finish LANDS but carries
+# nothing — schedule-b computed the right date in a tool step
+# and closed `completed` with "Context or requested output
+# too long."; code-a closed with host-nudge text as its
+# report. The earlier gates judge a finish against evidence
+# the summary CONTRADICTS; they never judged a finish that
+# asserts nothing at all. The check below does — three
+# structural shapes, all derived from the run's own record,
+# never from the summary's wording:
+#   (a) ECHO: the summary repeats one of the loop's own
+#       injected steer texts (a nudge, a repair re-ask) —
+#       her report is the loop's words, not her answer.
+#   (b) NO ANSWER CARRIED: the run produced answer
+#       evidence (execution-tool dates/numbers, or a figure
+#       the task itself demands) and the summary asserts
+#       none of it, while claiming no produced output.
+#   (c) NO FILE EVIDENCE: a file-task finish claims no
+#       produced output and the summary neither names a
+#       produced/demanded file nor quotes a fragment of one.
+#   (d) CONTENT-FREE: the summary asserts no number, date,
+#       listed item or output AND shares no content word
+#       with the task or the run's own evidence — a bare
+#       "done" that says nothing checkable about anything.
+# A bare correct answer ("$3.57") asserts a number, so (d)
+# never fires on it; a prose deliverable (a rewrite, a
+# plan) shares words with its task, so (d) never fires on
+# it either. A claimed produced output saves a finish
+# under (b)/(c)/(d): the file IS the deliverable.
+
+_STOPWORDS = set(
+    "the a an and or to of in on for is are was were be been "
+    "has have had do does did will would can could should may "
+    "might must i you he she it we they my your his her its our "
+    "their this that these those with at by from as but if then "
+    "so not no yes too very just only also than".split())
+
+
+def _content_words(text):
+    words = set(re.sub(r"[^a-z0-9 ]+", " ",
+                       (text or "").lower()).split())
+    return {w for w in words if w not in _STOPWORDS and len(w) > 1}
+
+
+def _echoes_steer(summary, messages, task_text=""):
+    """The loop's own injected steer texts this run — user
+    messages that are neither the task itself nor a tool
+    result — and whether the summary echoes one of them.
+    A verbatim repeat IS an echo (the strongest form):
+    the only user message that is not a steer is the
+    task text itself, matched by content."""
+    summary_norm = " ".join((summary or "").split()).lower()
+    if not summary_norm:
+        return None
+    task_norm = " ".join((task_text or "").split()).lower()
+    summary_words = _content_words(summary)
+    for m in messages or []:
+        if m.get("role") != "user":
+            continue
+        content = m.get("content") or ""
+        if content.startswith("Tool result ("):
+            continue
+        steer_norm = " ".join(content.split()).lower()
+        if not steer_norm or steer_norm == task_norm:
+            continue
+        # The task text itself rides as a user message; it
+        # is not a steer, and a finish quoting its task is
+        # not an echo. The guard is content, not position:
+        # a reframe rewrites the task message, so the task
+        # is identified by its text, passed in by the
+        # caller — never by where it sits in the history.
+        if summary_norm in steer_norm or steer_norm in summary_norm:
+            return content
+        steer_words = _content_words(content)
+        if summary_words and steer_words:
+            inter = summary_words & steer_words
+            union = summary_words | steer_words
+            if union and len(inter) / len(union) >= 0.7:
+                return content
+    return None
+
+
+def _answer_evidence(state):
+    """Dates/numbers the run's own execution steps produced
+    — values a report must use when it speaks of them.
+    Execution tools only: a read/fetch observation's
+    numbers are source content, not the answer — a prose
+    report of qualitative findings (self-custody vs
+    custodial) must not be bounced for stating no number
+    merely because the files it read contain some. A
+    fetch's answer is judged by the verify-fetch check,
+    not here. The sandbox's own boilerplate
+    (exit_code=, network_isolated=) is not content: its
+    0 would let any finish asserting 0 pass, and would
+    bounce a finish stating the real value. The loop's
+    own finish verdicts are not evidence either: they
+    quote the model's own claim back at it."""
+    vals = set()
+    for obs in _observation_texts(state["messages"],
+                                  EXECUTION_TOOLS):
+        if obs.startswith(("finish REJECTED:",
+                           "finish REFUSED:")):
+            continue
+        lines = [ln for ln in obs.splitlines()
+                 if not ln.startswith(("exit_code=",
+                                      "network_isolated="))]
+        obs = "\n".join(lines)
+        for _, _, iso in extract_dates(obs):
+            vals.add(iso)
+        for n in _segment_numbers(obs):
+            vals.add(n)
+    return vals
+
+
+def _number_demanded(task_text):
+    """The task asks for a numeric answer — generic
+    question shapes, derived from the task's own words:
+    a price, a count, a total, an amount, a figure."""
+    low = (task_text or "").lower()
+    return any(k in low for k in
+               ("price", "how many", "how much", "count",
+                "total", "amount", "figure", "numbers"))
+
+
+def _date_demanded(task_text):
+    """The task asks for a date/time answer, in the same
+    generic question shapes."""
+    low = (task_text or "").lower()
+    return any(k in low for k in
+               ("deadline", "what time", "what date", "when"))
+
+
+def _quotes_file(summary, state, rels):
+    """True when the summary quotes a fragment of one of
+    the files: a 60-char probe of the file's normalised
+    content appearing in the normalised summary."""
+    norm_summary = " ".join((summary or "").split()).lower()
+    if len(norm_summary) < 10:
+        return False
+    for rel in rels:
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            with open(path, "r", errors="replace") as f:
+                content = f.read(4096)
+        except Exception:
+            continue
+        probe = " ".join(content.split()).lower()[:60]
+        if probe and probe in norm_summary:
+            return True
+    return False
+
+
+def degenerate_finish(state, summary, outputs, guarded=False):
+    """A reason the finish carries nothing — or None when
+    the finish carries an answer, a file, or a report that
+    connects to the task. See the block comment above.
+    `guarded` (a spec finish guard exists and passed)
+    stands down rule (b): a spec's answers are its
+    criteria, which the guard already verified — the
+    degenerate check must not second-guess them."""
+    summary = summary or ""
+    messages = state.get("messages") or []
+    # (a) Echo of the loop's own steer.
+    steer = _echoes_steer(summary, messages,
+                          task_text=state.get("task_text") or "")
+    if steer:
+        return ("the summary repeats the loop's own instruction "
+                "text instead of reporting the task's result "
+                f"(\"{_summarise(steer, 120)}\") — a finish must "
+                "state what was done and what was found, in your "
+                "own words")
+    claimed = [o for o in (outputs or [])
+               if not os.path.basename(o or "").startswith("_lille_")]
+    # (b) No answer carried. This rule is for a finish
+    # that asserts NOTHING at all while the run produced
+    # an answer: a finish asserting a value the evidence
+    # disagrees with is a CONTRADICTION, not a
+    # degenerate finish — the consistency checks (and
+    # the deterministic close's date correction) own
+    # that verdict, with a message naming the evidence.
+    if not guarded:
+        evidence = _answer_evidence(state)
+        asserted = set(iso for _, _, iso in extract_dates(summary))
+        asserted |= set(_asserted_numbers(summary))
+        if evidence and not asserted and not claimed:
+            sample = ", ".join(sorted(evidence)[:3])
+            return ("the summary carries none of the answer your own "
+                    f"steps produced ({sample}) — report the value "
+                    "your tools computed")
+        if not asserted and not claimed:
+            if _number_demanded(state.get("task_text") or ""):
+                return ("the task asks for a figure and the summary "
+                        "states none — report the figure the work "
+                        "produced")
+            if _date_demanded(state.get("task_text") or ""):
+                return ("the task asks for a date or time and the "
+                        "summary states none — report the date or "
+                        "time the work produced")
+    # (c) No file evidence for a file task. Only files
+    # THIS run produced count: files the task names as
+    # inputs to read (demand) are not deliverables — a
+    # prose report of what two wallet files say is not a
+    # file task, and must not be bounced for claiming no
+    # output. A run that produced a file and finishes
+    # without claiming or quoting it is the degenerate
+    # shape.
+    produced = {rel for rel in state.get("produced", [])
+                if not os.path.basename(rel).startswith("_lille_")}
+    if produced and not claimed:
+        low = summary.lower()
+        named = any((rel.lower() in low
+                     or os.path.basename(rel).lower() in low)
+                    for rel in produced)
+        if not named and not _quotes_file(summary, state, produced):
+            return ("this task's work is a file, but the finish "
+                    "claims no produced output and the summary "
+                    "neither names the file nor quotes what it "
+                    "contains — claim the file you produced, or "
+                    "report what it says")
+    # No fourth rule: a "content-free and disconnected"
+    # check was tried and removed — it false-positived
+    # on legitimate prose completions of no-evidence
+    # tasks ("Nothing to fetch; the answer is in the
+    # task."), while the graded degenerate shapes are
+    # all caught above: an echo by (a), an asserted
+    # nothing by (b), a produced file unclaimed by (c).
+    # A finish that asserts a wrong value is a
+    # contradiction, judged by the consistency checks.
+    return None
+
+
+# ---------- research fields (v1.0.17, battery fix 5) ----------
+# The 1.0.16 research-items check asks whether a listed
+# item TRACES to a fetched source. Round 4's research-a
+# traced — and still listed two events with zero deadlines.
+# A research answer is a content claim: every listed item
+# that traces to a FETCHED source (an observation — her
+# own plan steps are not research items) must also carry
+# its required field in its own segment: a date or a
+# number that appears in the fetched corpus. An item
+# listed with no grounded field is bounced, the same
+# one-bounce ledger as the consistency check.
+
+def _item_segments(summary):
+    """(start, title, segment_text) per listed item: the
+    text from one item's start to the next item's start."""
+    found = []
+    for m in _ITEM_HEADING_RE.finditer(summary or ""):
+        if _heading_is_item(m.group(1)):
+            found.append((m.start(), m.group(1)))
+    for m in _ITEM_BOLD_RE.finditer(summary or ""):
+        found.append((m.start(), m.group(1)))
+    items = []
+    for _, title in sorted(found):
+        title = " ".join(title.split()).strip(" :—-")
+        title = re.sub(r"^\d+[.)]\s*", "", title)
+        title = title.replace("**", "").replace("__", "")
+        title = " ".join(title.split()).strip(" :—-")
+        if title and title not in items:
+            items.append(title)
+    # Recover positions by searching the titles in order.
+    out = []
+    pos = 0
+    for title in items:
+        idx = (summary or "").find(title, pos)
+        if idx < 0:
+            continue
+        out.append((idx, title))
+        pos = idx + len(title)
+    segs = []
+    text = summary or ""
+    for i, (start, title) in enumerate(out):
+        if i + 1 < len(out):
+            # The segment ends where the next item's LINE
+            # starts, not where its title starts: the next
+            # heading's markup ("### 2. **") is not part of
+            # this item's entry, and its number must not
+            # count as this item's figure.
+            nl = text.rfind("\n", 0, out[i + 1][0])
+            end = nl + 1 if nl >= 0 else out[i + 1][0]
+        else:
+            end = len(text)
+        segs.append((start, title, text[start:end]))
+    return segs
+
+
+_MONTH_NAMES = ["january", "february", "march", "april", "may",
+                "june", "july", "august", "september", "october",
+                "november", "december"]
+
+
+def _date_grounded(iso, corpus_raw):
+    """A segment date grounded in the fetched corpus: the
+    ISO form, or either long form, appears in it."""
+    if iso in corpus_raw:
+        return True
+    try:
+        year, month, day = iso.split("-")
+        month_name = _MONTH_NAMES[int(month) - 1]
+    except (ValueError, IndexError):
+        return False
+    low = corpus_raw.lower()
+    return (f"{int(day)} {month_name} {year}" in low
+            or f"{month_name} {int(day)}, {year}" in low)
+
+
+def _items_missing_fields(summary, state):
+    """Listed items tracing to a fetched source whose own
+    segment carries no grounded date or number — the
+    research-a shape. Items tracing only to her own
+    working (plan steps) are not research items."""
+    segs = _item_segments(summary)
+    if not segs:
+        return []
+    obs = "\n".join(_observation_texts(state["messages"]))
+    obs_norm = " ".join(_norm_words(obs))
+    obs_words = set(obs_norm.split())
+    corpus_raw = _item_corpus(state)
+    # Token set, not a substring search: "2" is a
+    # substring of "2026", and a bare year in the corpus
+    # must not ground a figure of 2.
+    corpus_nums = set(_segment_numbers(corpus_raw))
+    missing = []
+    for _start, title, seg in segs:
+        if not _item_sourced(title, obs_norm, obs_words):
+            continue  # her own working, not a fetched item
+        # The field must be in the item's own entry, not
+        # in its name: a title's year ("Summit 2026") is
+        # not the item's deadline or figure — the segment
+        # is judged from the body after the title.
+        body = seg[len(title):]
+        grounded = False
+        for _, _, iso in extract_dates(body):
+            if _date_grounded(iso, corpus_raw):
+                grounded = True
+                break
+        if not grounded:
+            for n in _asserted_numbers(body):
+                if n in corpus_nums:
+                    grounded = True
+                    break
+        if not grounded:
+            missing.append(title)
+    return missing
+
+
+# ---------- verify live-fetch (v1.0.17, battery fix 4) ----------
+# Verify tasks never fetched a live source in four rounds:
+# the finish evidence gates judge what a finish ASSERTS,
+# never whether the run FETCHED the source the task is
+# about. A verify-shaped task — about her own product with
+# a number/version at stake — must have a fetch
+# observation for its canonical source: a browser_open
+# step naming a canonical host (a browser_read inherits
+# the open it follows), or an observation carrying one.
+
+def _verify_shaped(state):
+    text = state.get("task_text") or ""
+    return selffacts.mentions_own_product(text) \
+        and bool(_NUMBER_RE.search(text))
+
+
+def _canonical_fetch_observed(state):
+    hosts = set(selffacts.CANONICAL_HOSTS)
+    opened_canonical = False
+    for s in state.get("steps") or []:
+        if s.kind != "tool":
+            continue
+        if s.tool == "browser_open" and any(
+                h in (s.args_summary or "") for h in hosts):
+            opened_canonical = True
+        if s.tool == "browser_read" and opened_canonical:
+            return True
+    if opened_canonical:
+        return True
+    for obs in _observation_texts(
+            state.get("messages") or [],
+            ("browser_open", "browser_read")):
+        if any(h in obs for h in hosts):
+            return True
+    return False
 
 
 def _malformed_shape(content, error):
@@ -969,10 +1394,18 @@ class TaskLoop:
                  max_total_chars=DEFAULT_MAX_TOTAL_CHARS, clock=None,
                  pace_seconds=None, on_checkpoint=None, control_check=None,
                  sentinel_context=None, finish_guard=None,
-                 tool_names=None, task_brief=None):
+                 tool_names=None, task_brief=None, lessons_path=None):
         """model_call(messages, tools) -> {"content": str|None,
         "tool_calls": [{"id","name","args"}] | None, "provider": str}
-        When omitted, one is built on the Router (Fallback Law)."""
+        When omitted, one is built on the Router (Fallback Law).
+        lessons_path: the shared lesson store for the
+        recursive-learning loop (v1.0.17, fix 6) — None
+        disables it (tests; the groq proof harness).
+        Production sites pass lessons_mod.default_path():
+        TaskEngine and spec mode both do, so every real task
+        reflects and every real task prompt carries the
+        lessons snapshot."""
+        self.lessons_path = lessons_path
         self.workspace_root = workspace_root or os.environ.get(
             "FREEAGENT_WORKSPACE", os.path.expanduser("~/.freeagent/tasks"))
         self.max_steps = max_steps
@@ -1090,6 +1523,37 @@ class TaskLoop:
     # often recovers into productive tool steps (v0.8 X proof —
     # attempts repeatedly ended one nudge after a wobble).
     MAX_PLAIN_TEXT_NUDGES = 3
+
+    # Plain-text narration recovery (v1.0.17, battery fix
+    # 2): the malformed-call repair re-ask extends to the
+    # NO-CALL case. Round 4's dominant failure was eleven
+    # pauses after exactly three plain-text replies with
+    # zero tool calls — the weak model narrates actions
+    # instead of calling tools, three times, and the loop
+    # paused honestly. Three plain-text replies with zero
+    # tool calls now earn ONE bounded repair re-ask
+    # restating the tool format (with a concrete example),
+    # instead of a pause. After that repair, the plain-text
+    # nudges run again from zero; a second run of three
+    # still stops honestly — the repair is a second chance,
+    # not an open loop.
+    MAX_NARRATION_REPAIRS = 1
+
+    NARRATION_REPAIR_TEXT = (
+        "You have now replied three times in plain text "
+        "without calling any tool, so nothing has been "
+        "executed and there is nothing to finish. Actions "
+        "happen ONLY through a real tool call. Emit ONE "
+        "valid native tool call now — or, if you cannot emit "
+        "native calls, exactly one fenced JSON block like:\n"
+        "```json\n"
+        "{\"tool\": \"read_file\", \"args\": "
+        "{\"path\": \"notes.txt\"}}\n"
+        "```\n"
+        "Pick the tool this task actually needs first — read "
+        "the file it names, open the page it points at, "
+        "write the file it asks for — and do it. Do not "
+        "describe what you will do; do it.")
 
     # Pseudo-tool-call text (v1.0.15, class 3): a reply that
     # writes a tool call as text gets ONE explicit steer
@@ -1355,7 +1819,21 @@ class TaskLoop:
         allowlist is derived from the job's own words, as the
         device runner has done since v1.0.3 — a spec context
         that already names domains keeps them; the derivation
-        only adds what the job itself authorises."""
+        only adds what the job itself authorises.
+
+        (v1.0.17, battery fix 3) The derivation must ALSO
+        land in the browser handlers' runtime context
+        (tasktools.set_browser_domains): the Sentinel reads
+        its spec_context, but the handlers enforce the same
+        allowlist again from browsertools._CONTEXT, which is
+        pushed once at construction — BEFORE this derivation
+        runs. Round 4 proved the break: the checkpoint's
+        browser_domains were populated while every
+        browser_open was denied by the handler with "(none
+        authorised)". The re-push also closes a cross-task
+        leak: the module-global handler context otherwise
+        keeps a previous task's domains for a task that
+        authorised none."""
         existing = self.sentinel.spec_context.get(
             "browser_domains") or []
         derived = tasktools.derive_browser_domains(
@@ -1364,6 +1842,7 @@ class TaskLoop:
                                    if d not in existing]
         if merged:
             self.sentinel.spec_context["browser_domains"] = merged
+        tasktools.set_browser_domains(merged)
         state["browser_domains"] = merged
 
     # ---------- checkpointing (v0.4 durable tasks) ----------
@@ -1411,6 +1890,15 @@ class TaskLoop:
                 state.get("malformed_repairs", [])),
             "malformed_strikes": state.get(
                 "malformed_strikes", 0),
+            # v1.0.17: the degenerate-finish bounce ledger
+            # (fix 1) and the narration-repair count (fix 2)
+            # ride the checkpoint for the same reason — a
+            # resumed run must not re-grant a spent bounce
+            # or a spent repair.
+            "degenerate_bounces": state.get(
+                "degenerate_bounces", 0),
+            "narration_repairs": state.get(
+                "narration_repairs", 0),
             "browser_domains": state.get("browser_domains", []),
             "ts": self.clock(),
         }
@@ -1426,6 +1914,42 @@ class TaskLoop:
             return self.control_check() or "run"
         except Exception:
             return "run"
+
+    # ---------- recursive learning (v1.0.17, fix 6) ----------
+    def _lessons_block(self):
+        """The lessons snapshot for this task's prompt, frozen
+        at task start (the device freezes its memory snapshot
+        the same way). Empty when the loop runs without a
+        lesson store, or she has no lessons yet."""
+        if not self.lessons_path:
+            return ""
+        try:
+            return lessons_mod.LessonStore(
+                self.lessons_path).snapshot_block()
+        except Exception:
+            return ""
+
+    def _reflect_outcome(self, state, result, summary=""):
+        """The post-task reflection pass: write a lesson per
+        failure shape this trace exhibits, then verify the
+        lesson set against this outcome. Never raises and
+        never changes the result — reflection must not break
+        a task."""
+        if not self.lessons_path:
+            return
+        try:
+            if isinstance(result, str):
+                status, summary_text = result, summary
+            else:
+                status, summary_text = result.status, result.summary
+            store = lessons_mod.LessonStore(self.lessons_path)
+            lessons_mod.reflect(
+                store, state["task_id"], state["task_text"],
+                [vars(s) for s in state["steps"]], status,
+                summary_text,
+                route_events=list(state.get("route_events", [])))
+        except Exception:
+            pass
 
     # ---------- the loop ----------
     def run(self, task_text, task_id=None, task_dir=None):
@@ -1451,10 +1975,32 @@ class TaskLoop:
             # v1.0.16 ledgers (classes 1 + 2).
             "consistency_bounces": 0,
             "malformed_repairs": [], "malformed_strikes": 0,
+            # v1.0.17 ledgers (fixes 1 + 2).
+            "degenerate_bounces": 0, "narration_repairs": 0,
             "_last_fp": dict(baseline),
         }
+        # Lessons ride the prompt snapshot, frozen at task
+        # start: the block is part of the system message,
+        # which the checkpoint stores — a later task's
+        # prompt carries whatever the set held when it
+        # started, never a moving target.
+        block = self._lessons_block()
+        if block:
+            state["messages"][0] = {
+                "role": "system",
+                "content": SYSTEM_PROMPT + "\n\n" + block}
         self._derive_browser_domains(state)
-        return self._execute(state)
+        try:
+            result = self._execute(state)
+        except (WaitingRouteError, WaitingNetworkError) as e:
+            self._reflect_outcome(
+                state,
+                "waiting_route"
+                if isinstance(e, WaitingRouteError)
+                else "waiting_network", str(e))
+            raise
+        self._reflect_outcome(state, result)
+        return result
 
     def resume(self, snap):
         """Continue a checkpointed task in THIS (new) process. Step
@@ -1489,6 +2035,12 @@ class TaskLoop:
                 snap.get("malformed_repairs") or []),
             "malformed_strikes": snap.get(
                 "malformed_strikes", 0),
+            # v1.0.17 ledgers; pre-1.0.17 checkpoints simply
+            # start them empty.
+            "degenerate_bounces": snap.get(
+                "degenerate_bounces", 0),
+            "narration_repairs": snap.get(
+                "narration_repairs", 0),
         }
         if state["baseline"] is None:
             state["baseline"] = self._snapshot(state["task_dir"])
@@ -1508,7 +2060,17 @@ class TaskLoop:
             # gone, guard or grounding refuses): clear it and
             # let the loop work — never close on stale words.
             state["pending_finish"] = None
-        return self._execute(state)
+        try:
+            result = self._execute(state)
+        except (WaitingRouteError, WaitingNetworkError) as e:
+            self._reflect_outcome(
+                state,
+                "waiting_route"
+                if isinstance(e, WaitingRouteError)
+                else "waiting_network", str(e))
+            raise
+        self._reflect_outcome(state, result)
+        return result
 
     # ---------- finish acceptance (v1.0.14) ----------
     _CODE_EXTS = (".py", ".js", ".ts", ".sh", ".rb", ".go",
@@ -1547,6 +2109,56 @@ class TaskLoop:
                     "summary, or args carrying only an error "
                     "payload, is not a result: do the work, "
                     "then finish with the summary."), None, None
+        # (v1.0.17, battery fix 1) DEGENERATE FINISH: a
+        # finish whose summary carries no answer (an echo of
+        # the loop's own steer, no value the run produced, no
+        # file evidence, nothing checkable at all) must not
+        # close as completed. One bounce with the defect
+        # named; a second degenerate finish parks, like the
+        # consistency verdict. The deterministic close never
+        # spends the bounce: its pending words simply do not
+        # close on.
+        degen = degenerate_finish(
+            state, summary, outputs,
+            guarded=self.finish_guard is not None)
+        if degen:
+            if count_offence and \
+                    state.get("degenerate_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still carries no answer after "
+                    "its bounce: " + degen)
+            if count_offence:
+                state["degenerate_bounces"] = \
+                    state.get("degenerate_bounces", 0) + 1
+            return ("your finish is degenerate — " + degen + ". "
+                    "A finish must carry the answer: state the "
+                    "value your steps produced, name the file "
+                    "you produced, or report what it says, then "
+                    "finish."), None, None
+        # (v1.0.17, battery fix 4) VERIFY LIVE-FETCH — ahead
+        # of the evidence-proportionate block below: for a
+        # verify-shaped task the missing fetch is the root
+        # cause of any invented number, and the fetch is
+        # the right next action (the ungrounded-numbers
+        # rejection would send her to compute it with
+        # run_python instead). A verify-shaped task — her
+        # own product with a number/version at stake —
+        # must have fetched its canonical source. Four
+        # rounds of verify tasks finished on memory and
+        # invented addresses; the gates above judge what a
+        # finish ASSERTS, never whether the run FETCHED
+        # the source the task is about. No fetch
+        # observation, no verify finish.
+        if _verify_shaped(state) \
+                and not _canonical_fetch_observed(state):
+            return ("this task asks you to check the live "
+                    "source for your own product, but no step "
+                    "of this run fetched it — open the "
+                    "canonical source with browser_open (your "
+                    "version.json for your app version, "
+                    "names.json for the registry) and read the "
+                    "value it actually shows, then finish.",
+                    None, None)
         # (v1.0.15, class 2) EVIDENCE-PROPORTIONATE FINISH:
         # the claim must rest on steps proportionate to the
         # task's own evidence demand (see the helpers above
@@ -1693,7 +2305,12 @@ class TaskLoop:
             return None
         task_dir = state["task_dir"]
         self._refresh_produced(state, len(state["steps"]))
-        outputs = list(pf.get("outputs", []) or [])
+        # The sandbox's own scratch script is not a work
+        # product: claiming _lille_run.py as an output
+        # would let a degenerate pending finish pass the
+        # evidence checks.
+        outputs = [rel for rel in (pf.get("outputs", []) or [])
+                   if not os.path.basename(rel).startswith("_lille_")]
         for rel in outputs:
             try:
                 target = sandbox.resolve_inside(task_dir, rel)
@@ -1792,6 +2409,9 @@ class TaskLoop:
         nudged = state["nudged"]
         if isinstance(nudged, bool):
             nudged = 1 if nudged else 0
+        # (v1.0.17, battery fix 2) Narration repairs spent
+        # so far; rides the checkpoint like `nudged`.
+        narration_repairs = state.get("narration_repairs", 0)
         result = None
 
         def record(kind, tool="", args_summary="", result_summary=""):
@@ -1800,7 +2420,8 @@ class TaskLoop:
 
         def sync():
             state.update(total_chars=total_chars, reframed=reframed,
-                         nudged=nudged)
+                         nudged=nudged,
+                         narration_repairs=narration_repairs)
             self._checkpoint(state)
 
         self._checkpoint(state)
@@ -2180,6 +2801,27 @@ class TaskLoop:
                         "evidence, and routes in the task that you have not tried "
                         "yet are still open to you."})
                     record("text", result_summary="plain-text reply; nudged to use tools/finish")
+                    sync()
+                    continue
+                # NARRATION REPAIR (v1.0.17, battery fix 2):
+                # three plain-text replies with ZERO tool calls
+                # earn one repair re-ask restating the tool
+                # format, instead of a pause. The nudges run
+                # again from zero after it; a second run of
+                # three still stops honestly below.
+                if not any(s.kind == "tool" for s in steps) \
+                        and narration_repairs < \
+                        TaskLoop.MAX_NARRATION_REPAIRS:
+                    narration_repairs += 1
+                    nudged = 0
+                    record("repair", result_summary=
+                           "three plain-text replies with no tool "
+                           "call; repair re-ask restating the tool "
+                           "format")
+                    messages.append({"role": "assistant",
+                                     "content": content or ""})
+                    messages.append({"role": "user", "content":
+                                    TaskLoop.NARRATION_REPAIR_TEXT})
                     sync()
                     continue
                 done = self._try_deterministic_finish(state)

@@ -180,6 +180,16 @@ class AgentMemory(private val io: TextIO) {
         /** Journal entries kept; the oldest fall off. */
         const val JOURNAL_CAP = 500
 
+        /** Lessons kept; the oldest fall off. A lesson is
+         *  a TaskLessons record (shape, task, text, step
+         *  evidence, status) — the reflection pass owns
+         *  the shape, this store owns the cap. */
+        const val LESSONS_CAP = 50
+
+        /** Lessons rendered into a frozen snapshot — the
+         *  most recent few, one line each. */
+        const val SNAPSHOT_LESSONS_MAX = 10
+
         /** The only blocks that exist. */
         val BLOCKS = listOf("user", "persona", "current_goals")
 
@@ -210,6 +220,7 @@ class AgentMemory(private val io: TextIO) {
             val doc = JSONObject(raw)
             if (!doc.has("core")) doc.put("core", JSONObject())
             if (!doc.has("journal")) doc.put("journal", JSONArray())
+            if (!doc.has("lessons")) doc.put("lessons", JSONArray())
             val core = doc.getJSONObject("core")
             for (block in BLOCKS) {
                 if (!core.has(block)) core.put(block, JSONArray())
@@ -226,6 +237,7 @@ class AgentMemory(private val io: TextIO) {
         return JSONObject()
             .put("core", core)
             .put("journal", JSONArray())
+            .put("lessons", JSONArray())
     }
 
     private fun save(doc: JSONObject) {
@@ -342,6 +354,57 @@ class AgentMemory(private val io: TextIO) {
         save(doc)
     }
 
+    // ---------- lessons (v1.0.17, battery round 4,
+    // class 6 — the recursive learning loop) ----------
+    //
+    // Lessons live in their own section of this same
+    // document, alongside core and journal — so they ride
+    // the frozen snapshot into future task prompts and
+    // the backup (the agent-state document) exactly like
+    // the core does, with no new store to keep in sync.
+    // A lesson is a TaskLessons record; this store is
+    // shape-agnostic and only owns the cap, the journal
+    // entry each mutation writes, and the snapshot lines.
+
+    /** The lesson records, in insertion order. */
+    fun lessons(): List<JSONObject> {
+        val doc = load()
+        val arr = doc.optJSONArray("lessons") ?: return emptyList()
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /** Replace the lesson section wholesale (the
+     *  reflection pass's transitions — prove, escalate,
+     *  rewrite, delete — all land here), capped at
+     *  [LESSONS_CAP] with the oldest dropped, and
+     *  journal the transition in one entry. */
+    fun putLessons(
+        lessons: List<JSONObject>, journalText: String, at: Long
+    ) {
+        val doc = load()
+        val arr = JSONArray()
+        lessons.takeLast(LESSONS_CAP).forEach { arr.put(it) }
+        doc.put("lessons", arr)
+        appendJournal(doc, "lesson", journalText, at)
+        save(doc)
+    }
+
+    /** Append one lesson record, capped, journalled. */
+    fun addLesson(lesson: JSONObject, at: Long) {
+        val shape = lesson.optString("shape", "lesson")
+        val task = lesson.optString("task", "")
+        putLessons(
+            lessons() + lesson,
+            "lesson added [$shape] task $task: " +
+                lesson.optString("text", "").take(160),
+            at
+        )
+    }
+
     // ---------- snapshot ----------
 
     /**
@@ -353,6 +416,11 @@ class AgentMemory(private val io: TextIO) {
      * point (the model reasons against one memory all
      * session, and the header says so honestly). An empty
      * memory renders as one fixed line saying so.
+     *
+     * Lessons (v1.0.17) ride the same snapshot as a
+     * [lessons] block — the most recent few, one line
+     * each — so what she learned from earlier tasks is
+     * in front of her when the next task starts.
      */
     fun snapshot(): String {
         val doc = load()
@@ -366,6 +434,20 @@ class AgentMemory(private val io: TextIO) {
             out.append("\n[").append(block).append("]")
             for (line in lines) {
                 out.append("\n- ").append(line)
+            }
+        }
+        val lessonList = lessons()
+        if (lessonList.isNotEmpty()) {
+            any = true
+            out.append("\n[lessons]")
+            for (lesson in lessonList.takeLast(SNAPSHOT_LESSONS_MAX)) {
+                val shape = lesson.optString("shape", "")
+                val status = lesson.optString("status", "")
+                val text = lesson.optString("text", "")
+                    .replace(Regex("""\s+"""), " ").take(160)
+                out.append("\n- [").append(shape)
+                if (status.isNotEmpty()) out.append("|").append(status)
+                out.append("] ").append(text)
             }
         }
         if (!any) {
@@ -408,6 +490,20 @@ class AgentMemory(private val io: TextIO) {
                 .intersect(queryTokens).size
             if (score > 0) {
                 hits.add(Hit(text, score, entry.optLong("at", 0L), seq++))
+            }
+        }
+        // Lessons are memory too (v1.0.17): their texts
+        // are searchable alongside core lines and journal
+        // entries, most-recent-first on ties.
+        val lessonArr = doc.optJSONArray("lessons") ?: JSONArray()
+        for (i in 0 until lessonArr.length()) {
+            val lesson = lessonArr.optJSONObject(i) ?: continue
+            val text = lesson.optString("text")
+            val score = MemoryConsolidation.tokens(text)
+                .intersect(queryTokens).size
+            if (score > 0) {
+                hits.add(
+                    Hit(text, score, lesson.optLong("at", 0L), seq++))
             }
         }
         // A core line also appears in the journal (every

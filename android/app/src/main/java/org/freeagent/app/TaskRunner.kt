@@ -314,7 +314,10 @@ class TaskRunner(private val context: Context) {
         // own completion statement over verified work
         // products — closes the record here, before any
         // model call is spent re-deciding it.
-        if (applyPendingFinish(id)) return TaskStates.COMPLETED
+        if (applyPendingFinish(id)) {
+            reflectTask(id)
+            return TaskStates.COMPLETED
+        }
         task = store.get(id) ?: task
         // LANE ROUTING (v1.0.4): the classes this phone can
         // never carry (repo/code, video) are ROUTED, not
@@ -888,6 +891,7 @@ class TaskRunner(private val context: Context) {
                     it.put("lastBrainRoute", reply.optString("route", ""))
                     it.put("lastBrainHttp", httpCode)
                 }
+                reflectTask(id)
                 return TaskStates.FAILED
             }
 
@@ -917,7 +921,11 @@ class TaskRunner(private val context: Context) {
                             "Emit the call for real: exactly " +
                             "one fenced JSON tool block. Do " +
                             "not narrate actions; execute them."))
-                    checkpoint(id, messages, stepsDone, windowSteps)
+                    // A pseudo-call is an attempted call:
+                    // it breaks a plain-text narration run.
+                    checkpoint(
+                        id, messages, stepsDone, windowSteps,
+                        plainTextStreak = 0)
                     continue
                 }
                 // MALFORMED-CALL RECOVERY (v1.0.16, class 2
@@ -961,6 +969,7 @@ class TaskRunner(private val context: Context) {
                                             malformedRepairs.size)
                                 )
                             }
+                            reflectTask(id)
                             return TaskStates.PAUSED
                         }
                         windowFailed += 1
@@ -977,8 +986,56 @@ class TaskRunner(private val context: Context) {
                             MalformedRepair.repairSteer(
                                 malformedAttempt)))
                     }
-                    checkpoint(id, messages, stepsDone, windowSteps)
+                    // A malformed call is an attempted call:
+                    // it breaks a plain-text narration run.
+                    checkpoint(
+                        id, messages, stepsDone, windowSteps,
+                        plainTextStreak = 0)
                     continue
+                }
+                // PLAIN-TEXT NARRATION RECOVERY (v1.0.17,
+                // battery round 4, class 2 — the extension
+                // of the malformed-call repair to the
+                // no-call case): while no tool has run in
+                // this task yet, plain-text replies count
+                // consecutively on the record; the third
+                // earns ONE bounded repair re-ask restating
+                // the tool format, and after it a further
+                // plain-text reply is left to the run's
+                // existing honest stop (the step budget
+                // parks it). The repair grant rides the
+                // record, so a resume does not re-grant it;
+                // any tool call resets the streak (below).
+                // A reply after real tool work is a
+                // completion statement, not narration —
+                // the pending-finish stamp below owns it.
+                if (FinishChecks.observationsOf(messages).isEmpty()) {
+                    val freshRecord = store.get(id) ?: task
+                    val streak = freshRecord.optInt(
+                        MalformedRepair.PLAIN_TEXT_STREAK_FIELD, 0) + 1
+                    val repaired = freshRecord.optBoolean(
+                        MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, false)
+                    store.update(id) {
+                        it.put(
+                            MalformedRepair.PLAIN_TEXT_STREAK_FIELD,
+                            streak)
+                    }
+                    if (streak >=
+                        MalformedRepair.PLAIN_TEXT_REPAIR_AFTER &&
+                        !repaired
+                    ) {
+                        store.update(id) {
+                            it.put(
+                                MalformedRepair.PLAIN_TEXT_REPAIR_FIELD,
+                                true)
+                        }
+                        messages.put(JSONObject().put(
+                            "role", "user").put(
+                            "content",
+                            MalformedRepair.plainTextRepairSteer()))
+                        checkpoint(id, messages, stepsDone, windowSteps)
+                        continue
+                    }
                 }
                 // PENDING FINISH (v1.0.14): a plain-text
                 // reply after real tool work is her
@@ -1297,6 +1354,7 @@ class TaskRunner(private val context: Context) {
                                     "contradiction", consistency)
                             )
                         }
+                        reflectTask(id)
                         return TaskStates.PAUSED
                     }
                     store.update(id) {
@@ -1319,6 +1377,96 @@ class TaskRunner(private val context: Context) {
                             "or redo the step that settles " +
                             "it, then finish."))
                     checkpoint(id, messages, stepsDone, windowSteps)
+                    continue
+                }
+                // DEGENERATE FINISH (v1.0.17, class 1): a
+                // finish whose summary carries no answer
+                // for an answer-task, or no file evidence
+                // for a file-task, must not close as
+                // completed — the round-4 close shape. One
+                // bounce with the reason named; a second
+                // degenerate finish parks, like the
+                // consistency discipline above.
+                val producedNow = PendingFinish.produced(
+                    store.get(id) ?: task)
+                val degenerate = FinishChecks.degenerateReason(
+                    summaryText, claimedOutputs(outputs),
+                    producedNow,
+                    producedContentsFor(id, producedNow),
+                    finishObservations,
+                    FinishChecks.loopSteerTexts(messages, text),
+                    text
+                )
+                if (degenerate != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.DEGENERATE_BOUNCES_FIELD,
+                            FinishChecks.DEGENERATE_FIELD,
+                            degenerate,
+                            "finish rejected: $degenerate. Report " +
+                                "what this task actually produced, " +
+                                "then finish.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // VERIFY LIVE-FETCH (v1.0.17, class 4): a
+                // verify finish with no fetch observation
+                // for its canonical source is bounced, the
+                // same class as verify-by-state for writes.
+                // The verify tasks never fetched a live
+                // source in any battery round.
+                val verifyMissing = FinishChecks.verifyFetchMissing(
+                    text, summaryText, finishObservations)
+                if (verifyMissing != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.VERIFY_FETCH_BOUNCES_FIELD,
+                            FinishChecks.VERIFY_FETCH_FIELD,
+                            verifyMissing,
+                            "finish rejected: $verifyMissing.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // RESEARCH FIELDS (v1.0.17, class 5):
+                // research answers are content claims — every
+                // listed item tracing to a fetched source
+                // must carry a grounded field value (a date
+                // or number from the fetched corpus) in its
+                // own segment. A finish listing items
+                // without them is bounced.
+                val missingFields =
+                    FinishChecks.itemsMissingGroundedFields(
+                        summaryText, finishObservations,
+                        planDemandsTools ||
+                            demandedFiles.isNotEmpty())
+                if (missingFields.isNotEmpty()) {
+                    val fieldsReason = "your report lists " +
+                        "item(s) with no grounded field value " +
+                        "— no date or number from a fetched " +
+                        "source in their own segment: " +
+                        missingFields.joinToString("; ") +
+                        ". Every listed item must carry a " +
+                        "date or number your steps actually " +
+                        "fetched."
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.RESEARCH_FIELDS_BOUNCES_FIELD,
+                            FinishChecks.RESEARCH_FIELDS_FIELD,
+                            fieldsReason,
+                            "finish rejected: $fieldsReason",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
                     continue
                 }
                 var recipeFailed = false
@@ -1571,7 +1719,12 @@ class TaskRunner(private val context: Context) {
             }
             messages.put(JSONObject().put("role", "user")
                 .put("content", "Tool result ($name): $observation"))
-            checkpoint(id, messages, stepsDone, windowSteps)
+            // A tool call landed: it breaks a plain-text
+            // narration run (the streak counts consecutive
+            // no-call replies only).
+            checkpoint(
+                id, messages, stepsDone, windowSteps,
+                plainTextStreak = 0)
             // REFLECTION + STALL (v1.0.4, steals #3 + #14):
             // every general step is classified on the record
             // (worked / wrong target / no change /
@@ -1621,6 +1774,7 @@ class TaskRunner(private val context: Context) {
                                 System.currentTimeMillis()
                             )
                         }
+                        reflectTask(id)
                         return TaskStates.PAUSED
                     }
                     StallTracker.Verdict.OK -> {}
@@ -1699,6 +1853,7 @@ class TaskRunner(private val context: Context) {
                 it.put("messages", messages)
                 it.put(StepBudget.WINDOW_FIELD, windowSteps)
             }
+            reflectTask(id)
             TaskStates.PAUSED
         }
     }
@@ -1779,6 +1934,7 @@ class TaskRunner(private val context: Context) {
             it.put("note", noteText)
             if (isUserStep) it.put("userHandoffDone", true)
         }
+        reflectTask(id)
         WallNotify.notifyParked(context, id, stepText)
         return TaskStates.PARKED_AT_WALL
     }
@@ -1792,6 +1948,90 @@ class TaskRunner(private val context: Context) {
             if (rel.isNotEmpty()) out.add(rel)
         }
         return out
+    }
+
+    /** The contents of this task's produced files, for
+     *  the degenerate-finish check (a file-task finish
+     *  must name a produced file or quote a fragment of
+     *  one). Best effort: an unreadable file simply
+     *  contributes nothing. */
+    private fun producedContentsFor(
+        id: String, produced: List<String>
+    ): Map<String, String> {
+        val dir = taskDir(id)
+        val out = mutableMapOf<String, String>()
+        for (rel in produced) {
+            try {
+                val f = File(dir, rel)
+                if (f.isFile) out[rel] = f.readText().take(65_536)
+            } catch (e: Exception) {
+                // An unreadable file contributes nothing.
+            }
+        }
+        return out
+    }
+
+    /** Bounce a finish back to work once per [bouncesField]
+     *  ledger, naming [reason] in the steer; a second
+     *  failure of the same class parks the task with the
+     *  reason on the record — the same one-bounce-then-
+     *  park discipline as the consistency check. Returns
+     *  true when the run should continue (bounced),
+     *  false when the record was parked (the caller
+     *  returns PAUSED, after its reflection). */
+    private fun bounceFinishOnce(
+        id: String, bouncesField: String, reasonField: String,
+        reason: String, steer: String,
+        messages: JSONArray, stepsDone: Int, windowSteps: Int
+    ): Boolean {
+        val record = store.get(id) ?: return false
+        val bounces = record.optInt(bouncesField, 0)
+        if (bounces >= 1) {
+            store.update(id, TaskStates.PAUSED) {
+                it.put(
+                    "note",
+                    "Stopped: my finish was rejected twice: " +
+                        "$reason. Parked with the reason on " +
+                        "the record rather than completed on it."
+                )
+                it.put(reasonField, reason)
+                it.put("messages", messages)
+                it.put("steps", stepsDone)
+                EventLog.append(
+                    it, "finish_refused",
+                    System.currentTimeMillis(),
+                    JSONObject().put("reason", reason)
+                )
+            }
+            return false
+        }
+        store.update(id) {
+            it.put(bouncesField, bounces + 1)
+            it.put(reasonField, reason)
+        }
+        messages.put(JSONObject().put("role", "user").put(
+            "content", steer))
+        checkpoint(id, messages, stepsDone, windowSteps)
+        return true
+    }
+
+    /** Post-task reflection (v1.0.17, class 6): the
+     *  record's own lesson, written into her tiered
+     *  memory by the deterministic reflection pass.
+     *  Learning is a dividend — any failure here must
+     *  never fail, park or un-complete the task. */
+    private fun reflectTask(id: String) {
+        try {
+            val record = store.get(id) ?: return
+            val stateStore = AgentStateStore(context)
+            val memory = AgentMemory(
+                stateStore.io(AgentStateStore.SECTION_MEMORY)
+            )
+            TaskLessons.reflect(
+                memory, record, System.currentTimeMillis())
+        } catch (e: Exception) {
+            // Learning is a dividend, never a failure mode.
+        }
     }
 
     /** Apply the record's pending finish (v1.0.14) when
@@ -1850,6 +2090,44 @@ class TaskRunner(private val context: Context) {
         ) {
             return false
         }
+        // DEGENERATE / VERIFY-FETCH / RESEARCH-FIELDS
+        // (v1.0.17, classes 1 + 4 + 5): the deterministic
+        // close judges the same finish classes as the
+        // finish path — a degenerate statement, a verify
+        // statement with no live fetch, or a research
+        // statement listing items with no grounded field
+        // does not close the record; the loop works it
+        // instead. (No bounce is spent here: she never
+        // saw a steer. The pending finish's claimed
+        // outputs are its stamped produced outputs, so a
+        // file-task statement stands on them.)
+        val pendingProduced = PendingFinish.produced(task)
+        if (FinishChecks.degenerateReason(
+                pending.summary, pending.outputs,
+                pendingProduced,
+                producedContentsFor(id, pendingProduced),
+                observations,
+                FinishChecks.loopSteerTexts(
+                    task.optJSONArray("messages") ?: JSONArray(),
+                    task.optString("text")),
+                task.optString("text")
+            ) != null
+        ) {
+            return false
+        }
+        if (FinishChecks.verifyFetchMissing(
+                task.optString("text"), pending.summary,
+                observations
+            ) != null
+        ) {
+            return false
+        }
+        if (FinishChecks.itemsMissingGroundedFields(
+                pending.summary, observations, false
+            ).isNotEmpty()
+        ) {
+            return false
+        }
         // EVIDENCE-PROPORTIONATE FINISH (v1.0.15, class 2
         // mirror): the deterministic close judges the same
         // evidence demand as the finish path — a statement
@@ -1901,7 +2179,10 @@ class TaskRunner(private val context: Context) {
         // settles into a wait, a pending finish that still
         // verifies closes the record instead — finished
         // work does not park behind a dropped route.
-        if (applyPendingFinish(id)) return TaskStates.COMPLETED
+        if (applyPendingFinish(id)) {
+            reflectTask(id)
+            return TaskStates.COMPLETED
+        }
         store.update(id, state) {
             it.put("note", note)
             it.put("nextRetryAt", System.currentTimeMillis() + waitMs)
@@ -1921,12 +2202,18 @@ class TaskRunner(private val context: Context) {
     }
 
     private fun checkpoint(
-        id: String, messages: JSONArray, steps: Int, windowSteps: Int
+        id: String, messages: JSONArray, steps: Int, windowSteps: Int,
+        plainTextStreak: Int? = null
     ) {
         store.update(id) {
             it.put("messages", messages)
             it.put("steps", steps)
             it.put(StepBudget.WINDOW_FIELD, windowSteps)
+            if (plainTextStreak != null) {
+                it.put(
+                    MalformedRepair.PLAIN_TEXT_STREAK_FIELD,
+                    plainTextStreak)
+            }
         }
     }
 
@@ -2450,6 +2737,11 @@ class TaskRunner(private val context: Context) {
             // Growth is a dividend, never a failure mode:
             // a completed task stays completed.
         }
+        // Post-task reflection (v1.0.17, class 6): the
+        // completed record's own lesson, if any — a
+        // verified completion proves (or contradicts) the
+        // failure lessons it matches.
+        reflectTask(id)
     }
 
     /** The calendar executor (v1.0.4): CalendarContract

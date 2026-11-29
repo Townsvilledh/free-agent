@@ -123,7 +123,8 @@ class TaskStore:
 
 class TaskEngine:
     def __init__(self, workspace_root=None, config=None, model_call=None,
-                 max_steps=12, approver=None, pace_seconds=None, clock=None):
+                 max_steps=12, approver=None, pace_seconds=None, clock=None,
+                 lessons_path=None):
         self.workspace_root = workspace_root or os.environ.get(
             "FREEAGENT_WORKSPACE", os.path.expanduser("~/.freeagent/tasks"))
         os.makedirs(self.workspace_root, exist_ok=True)
@@ -134,6 +135,10 @@ class TaskEngine:
         self.approver = approver
         self.pace_seconds = pace_seconds
         self.clock = clock or _now
+        # Recursive learning (v1.0.17, fix 6): the shared
+        # lesson store. None disables it (tests); production
+        # callers pass lessons.default_path().
+        self.lessons_path = lessons_path
 
     # ---------- internals ----------
     def _loop_for(self, rec):
@@ -162,7 +167,8 @@ class TaskEngine:
                         max_steps=self.max_steps, approver=self.approver,
                         pace_seconds=self.pace_seconds,
                         on_checkpoint=on_checkpoint,
-                        control_check=control_check)
+                        control_check=control_check,
+                        lessons_path=self.lessons_path)
 
     def _drive(self, rec, loop, starter):
         """Run starter(loop) and fold the outcome into the record."""

@@ -508,6 +508,382 @@ object FinishChecks {
         }
         return null
     }
+
+    // ---- v1.0.17 (battery round 4, classes 1 + 4 + 5) ----
+
+    /** The record fields counting degenerate-finish
+     *  bounces and carrying the named reason. */
+    const val DEGENERATE_BOUNCES_FIELD = "degenerateBounces"
+    const val DEGENERATE_FIELD = "degenerateReason"
+
+    /** The record fields counting verify-fetch bounces
+     *  and carrying the named reason. */
+    const val VERIFY_FETCH_BOUNCES_FIELD = "verifyFetchBounces"
+    const val VERIFY_FETCH_FIELD = "verifyFetchReason"
+
+    /** The record fields counting research-field bounces
+     *  and carrying the named reason. */
+    const val RESEARCH_FIELDS_BOUNCES_FIELD = "researchFieldsBounces"
+    const val RESEARCH_FIELDS_FIELD = "researchFieldsReason"
+
+    private fun normText(text: String): String =
+        text.lowercase()
+            .replace(Regex("""\s+"""), " ").trim()
+
+    /** The loop-injected user messages from a record's
+     *  history: everything the RUNNER told her — steers,
+     *  repair re-asks, bounce notes, environment and
+     *  context notes — as opposed to the task itself
+     *  (excluded by content) and tool results (excluded
+     *  by shape, since a summary may legitimately quote
+     *  what a tool showed). */
+    fun loopSteerTexts(
+        messages: org.json.JSONArray, taskText: String
+    ): List<String> {
+        val out = mutableListOf<String>()
+        for (i in 0 until messages.length()) {
+            val m = messages.optJSONObject(i) ?: continue
+            if (m.optString("role") != "user") continue
+            val c = m.optString("content")
+            if (c.isEmpty() || c == taskText) continue
+            if (c.startsWith("Tool result (")) continue
+            out.add(c)
+        }
+        return out
+    }
+
+    /** A loop steer the summary echoes: a substantial
+     *  sentence of a steer appearing in the summary, or
+     *  the whole summary appearing inside a steer. The
+     *  echo shape (round 4 code-a): the finish report is
+     *  the loop's own nudge text, not a report of work.
+     *  Returns the echoed fragment, or null. */
+    fun echoedSteer(
+        summary: String, steerTexts: List<String>
+    ): String? {
+        val normSummary = normText(summary)
+        if (normSummary.length < 20) return null
+        for (steer in steerTexts) {
+            val normSteer = normText(steer)
+            if (normSteer.contains(normSummary)) return normSummary
+            val segments = steer.split(
+                Regex("""[\n;]+|(?<=[.!?])\s+"""))
+            for (raw in segments) {
+                val seg = normText(raw)
+                if (seg.length < 30) continue
+                if (seg.split(" ").size < 6) continue
+                if (seg in normSummary) return seg
+            }
+        }
+        return null
+    }
+
+    /** A finish whose summary carries no answer for an
+     *  answer-task, or no file evidence for a file-task
+     *  — the round-4 close shape (schedule-b computed the
+     *  right date in a tool step and closed completed
+     *  with "Context or requested output too long.";
+     *  code-a closed with host-nudge text as its
+     *  report). Returns the named reason, or null when
+     *  the finish carries its answer. Degenerate is:
+     *  (a) the summary echoes a loop-injected steer;
+     *  (b) a finish that asserts NO date or number at
+     *  all while the run produced an answer in its
+     *  execution steps, or while the task itself asks
+     *  for a figure or a date — a finish asserting a
+     *  value the evidence disagrees with is NOT
+     *  degenerate, it is a contradiction, and the
+     *  consistency checks own that verdict; (c) a
+     *  file-task (files produced, none claimed) whose
+     *  summary names no produced file and quotes no
+     *  fragment of one. [producedContents] maps
+     *  produced file paths to their contents.
+     *  [taskText] feeds the demanded-figure/date
+     *  branch of (b); callers that do not have it pass
+     *  "" and that branch stands down. */
+    fun degenerateReason(
+        summary: String,
+        claimedOutputs: List<String>,
+        producedOutputs: List<String>,
+        producedContents: Map<String, String>,
+        observations: List<String>,
+        steerTexts: List<String>,
+        taskText: String = ""
+    ): String? {
+        if (summary.isBlank()) {
+            return "your finish summary is empty — a finish " +
+                "must state what the work produced"
+        }
+        val echo = echoedSteer(summary, steerTexts)
+        if (echo != null) {
+            return "your finish summary repeats the loop's " +
+                "own steer text (\"${echo.take(120)}\") instead " +
+                "of reporting what this task produced — a " +
+                "steer is not a report"
+        }
+        if (claimedOutputs.isEmpty()) {
+            val assertedDates = extractDates(summary)
+            val assertedNums =
+                numericLiterals(summary).toSet()
+            if (assertedDates.isEmpty() &&
+                assertedNums.isEmpty()
+            ) {
+                val evidence = executionEvidence(observations)
+                if (evidence.isNotEmpty()) {
+                    val shown = evidence.sorted().take(3)
+                    return "your finish carries no answer: " +
+                        "your own execution steps in this task " +
+                        "produced ${shown.joinToString(", ")}, but " +
+                        "your summary asserts no date or number " +
+                        "and claims no produced output — report " +
+                        "the value your tools computed"
+                }
+                if (numberDemanded(taskText)) {
+                    return "the task asks for a figure and the " +
+                        "summary states none — report the figure " +
+                        "the work produced"
+                }
+                if (dateDemanded(taskText)) {
+                    return "the task asks for a date or time and " +
+                        "the summary states none — report the date " +
+                        "or time the work produced"
+                }
+            }
+        }
+        if (claimedOutputs.isEmpty() && producedOutputs.isNotEmpty()) {
+            val lowSummary = normText(summary)
+            val namesFile = producedOutputs.any { rel ->
+                val base = rel.substringAfterLast('/')
+                base.isNotEmpty() &&
+                    base.lowercase() in lowSummary
+            }
+            val quotesFragment = producedContents.any { (_, content) ->
+                val probe = normText(
+                    content.split(Regex("""\s+"""))
+                        .joinToString(" ").take(60)
+                )
+                probe.isNotEmpty() && probe in lowSummary
+            }
+            if (!namesFile && !quotesFragment) {
+                return "your finish claims no produced " +
+                    "output, although this task produced " +
+                    "${producedOutputs.joinToString(", ")} " +
+                    "and your summary names none of it and " +
+                    "quotes no fragment of it — name the " +
+                    "file(s) the work produced and what is " +
+                    "in them"
+            }
+        }
+        return null
+    }
+
+    /** Tools whose output is EXECUTION evidence: the
+     *  machine ran code and printed the value. Only
+     *  these can outrank a claim — the core's
+     *  EXECUTION_TOOLS (run_python/run_tests), kept
+     *  literal here. The device has no code-execution
+     *  tool in its own registry (TaskTools
+     *  .ALL_TOOL_NAMES carries no run_python,
+     *  run_tests or shell tool), so this corpus is
+     *  empty for on-device runs and rule (b)'s evidence
+     *  branch stands down there; the filter is kept so
+     *  a routed computer-lane observation arriving
+     *  under those names is still honoured as
+     *  execution evidence. */
+    private val EXECUTION_TOOL_RE =
+        Regex("""^Tool result \((run_python|run_tests)\)""")
+
+    /** Dates/numbers the run's own execution steps
+     *  produced — values a report must use when it
+     *  speaks of them. Execution tools only: a
+     *  read/fetch observation's numbers are source
+     *  content, not the answer — a prose report of
+     *  qualitative findings must not be bounced for
+     *  stating no number merely because the files it
+     *  read contain some. The sandbox's own
+     *  boilerplate (exit_code=, network_isolated=)
+     *  is not content, and the loop's own finish
+     *  verdicts (which quote the model's own claim
+     *  back at it) are not evidence either. */
+    fun executionEvidence(
+        observations: List<String>
+    ): Set<String> {
+        val vals = mutableSetOf<String>()
+        for (obs in observations) {
+            val m = EXECUTION_TOOL_RE.find(obs) ?: continue
+            val content = obs.substring(m.range.last + 1)
+                .trimStart().removePrefix(":").trimStart()
+            if (content.startsWith("finish REJECTED:") ||
+                content.startsWith("finish REFUSED:")
+            ) continue
+            val kept = content.split("\n").filter { ln ->
+                !ln.startsWith("exit_code=") &&
+                    !ln.startsWith("network_isolated=")
+            }.joinToString("\n")
+            vals.addAll(extractDates(kept))
+            vals.addAll(numericLiterals(kept))
+        }
+        return vals
+    }
+
+    /** The task asks for a numeric answer — generic
+     *  question shapes from the task's own words (the
+     *  core's _number_demanded needles, verbatim). */
+    fun numberDemanded(taskText: String): Boolean {
+        val low = taskText.lowercase()
+        return listOf(
+            "price", "how many", "how much", "count",
+            "total", "amount", "figure", "numbers"
+        ).any { it in low }
+    }
+
+    /** The task asks for a date/time answer, in the
+     *  same generic question shapes (the core's
+     *  _date_demanded needles, verbatim). */
+    fun dateDemanded(taskText: String): Boolean {
+        val low = taskText.lowercase()
+        return listOf(
+            "deadline", "what time", "what date", "when"
+        ).any { it in low }
+    }
+
+    /** True when the task is a verify of her own product
+     *  with a number or version at stake — the core's
+     *  mentions_own_product + number shape, on the
+     *  device's own-product record (SelfFacts). */
+    fun isVerifyShaped(taskText: String, summary: String): Boolean {
+        if (!SelfFacts.mentionsOwnProduct(taskText)) return false
+        val low = (taskText + "\n" + summary).lowercase()
+        return numericLiterals(taskText).isNotEmpty() ||
+            numericLiterals(summary).isNotEmpty() ||
+            "version" in low
+    }
+
+    private val FETCH_TOOL_RE =
+        Regex("""^Tool result \((browser_open|browser_read|browser_click|browser_click_mark|browser_type|web_search)\)""")
+
+    /** A verify finish whose steps fetched NO canonical
+     *  source for her own product — the round-4 verify
+     *  shape (neither live source fetched in any round).
+     *  A fetch observation is a non-error tool result
+     *  from a fetch tool (browser open/read/click or web
+     *  search) that names one of her canonical hosts
+     *  (SelfFacts: version.json, the registry, her code).
+     *  Returns the named reason, or null. */
+    fun verifyFetchMissing(
+        taskText: String, summary: String,
+        observations: List<String>
+    ): String? {
+        if (!isVerifyShaped(taskText, summary)) return null
+        val hosts = SelfFacts.canonicalHosts()
+        val fetched = observations.any { obs ->
+            if (!FETCH_TOOL_RE.containsMatchIn(obs)) return@any false
+            val body = obs.substringAfter("): ", "")
+            if (body.startsWith("error:")) return@any false
+            val lowBody = body.lowercase()
+            hosts.any { it in lowBody }
+        }
+        if (fetched) return null
+        return "this task asks about your own product " +
+            "with a number/version at stake, but no step " +
+            "fetched a canonical source (" +
+            hosts.joinToString(", ") + ") — fetch the live " +
+            "source with a browser or search step, then " +
+            "finish from what it shows"
+    }
+
+    /** One listed item with its own segment: (title,
+     *  segment text) for a heading title or bold-led
+     *  list entry, the segment running to the next item.
+     *  The list ordinal on the segment's first line is
+     *  not the item's own field, so it is stripped
+     *  before any field is read off the segment. */
+    fun itemSegments(summary: String): List<Pair<String, String>> {
+        val positioned = mutableListOf<Pair<Int, String>>()
+        for (m in ITEM_HEADING_RE.findAll(summary)) {
+            positioned.add(m.range.first to m.groupValues[1])
+        }
+        for (m in ITEM_BOLD_RE.findAll(summary)) {
+            positioned.add(m.range.first to m.groupValues[1])
+        }
+        val ordered = positioned.sortedBy { it.first }
+        val titles = listedItems(summary)
+        val out = mutableListOf<Pair<String, String>>()
+        var titleIdx = 0
+        for ((i, pos) in ordered.withIndex()) {
+            var title = pos.second.split(Regex("""\s+"""))
+                .joinToString(" ").trim(' ', ':', '—', '-')
+            title = title.replace(Regex("""^\d+[.)]\s*"""), "")
+                .replace("**", "").replace("__", "")
+                .split(Regex("""\s+""")).joinToString(" ")
+                .trim(' ', ':', '—', '-')
+            if (title.isEmpty() || title !in titles) continue
+            if (titleIdx < titles.size && titles[titleIdx] != title) continue
+            titleIdx += 1
+            val end = if (i + 1 < ordered.size) {
+                ordered[i + 1].first
+            } else {
+                summary.length
+            }
+            var segment = summary.substring(pos.first, end)
+            segment = segment.replace(
+                Regex("""^#{1,6}\s+""", RegexOption.MULTILINE), "")
+            segment = segment.replace(
+                Regex("""^\s*(?:\d+[.)]|[-*+])\s+"""), "")
+            out.add(title to segment)
+        }
+        return out
+    }
+
+    /** The listed items that trace to a fetched source
+     *  but carry no grounded field value — the round-3
+     *  research shape carried into round 4 (research-a
+     *  listed events with zero deadlines anywhere).
+     *  Judged only when the finish is research-shaped
+     *  (at least two items listed, or fetched evidence
+     *  was demanded and at least one is listed), and
+     *  only for items tracing to the FETCHED corpus
+     *  (tool observations) — an item tracing only to
+     *  her own plan steps is her own working, not a
+     *  research item, and is skipped here. A grounded
+     *  field is a date or number in the item's own
+     *  segment that also appears in the fetched corpus.
+     *  Returns the titles missing a grounded field. */
+    fun itemsMissingGroundedFields(
+        summary: String,
+        fetchCorpus: List<String>,
+        fetchDemanded: Boolean
+    ): List<String> {
+        val segments = itemSegments(summary)
+        if (segments.isEmpty()) return emptyList()
+        if (segments.size < 2 && !fetchDemanded) return emptyList()
+        val corpusNorm = fetchCorpus
+            .flatMap { normWords(it) }.joinToString(" ")
+        val corpusWords = corpusNorm.split(" ").toSet()
+        val corpusDates = fetchCorpus
+            .flatMap { extractDates(it) }.toSet()
+        val corpusNums = fetchCorpus
+            .flatMap { numericLiterals(it) }.toSet()
+        fun tracesToFetch(title: String): Boolean {
+            val words = normWords(title)
+            if (words.isEmpty()) return false
+            if (words.joinToString(" ") in corpusNorm) return true
+            for (k in 0 until words.size - 1) {
+                if ("${words[k]} ${words[k + 1]}" in corpusNorm) {
+                    return true
+                }
+            }
+            return words.size <= 2 &&
+                words.all { it in corpusWords }
+        }
+        return segments.filter { (title, segment) ->
+            if (!tracesToFetch(title)) return@filter false
+            val segDates = extractDates(segment)
+            val segNums = numericLiterals(segment).toSet()
+            segDates.intersect(corpusDates).isEmpty() &&
+                segNums.intersect(corpusNums).isEmpty()
+        }.map { it.first }
+    }
 }
 
 /**
@@ -585,6 +961,46 @@ object MalformedRepair {
             "(double quotes, no trailing commas, strings " +
             "escaped). Keep each argument short. Re-emit " +
             "the call in that shape now."
+
+    // ---- v1.0.17 (battery round 4, class 2): PLAIN-TEXT
+    // NARRATION RECOVERY. Round 4's dominant failure was
+    // not malformed calls but plain-text narration: 11
+    // tasks paused after exactly three plain-text replies
+    // with zero tool calls (7 tasks executed no tool at
+    // all). The malformed lane never saw them — a reply
+    // that never attempts a call is not a malformed call.
+    // The same bounded repair applies: three consecutive
+    // plain-text replies with zero tool calls earn ONE
+    // repair re-ask restating the tool format (the same
+    // repair-steer shape as above); after it, a further
+    // plain-text reply is left to the run's existing
+    // honest stop (the step budget parks it). The grant
+    // is tracked on the record ([PLAIN_TEXT_REPAIR_FIELD])
+    // so a resume does not re-grant it.
+
+    /** Record fields for the narration-repair ledger. */
+    const val PLAIN_TEXT_STREAK_FIELD = "plainTextStreak"
+    const val PLAIN_TEXT_REPAIR_FIELD = "plainTextRepairUsed"
+
+    /** Plain-text replies with zero tool calls that earn
+     *  the one repair re-ask. */
+    const val PLAIN_TEXT_REPAIR_AFTER = 3
+
+    /** The repair re-ask for plain-text narration: the
+     *  same format restatement as [repairSteer], for a
+     *  reply that never attempted a call at all. */
+    fun plainTextRepairSteer(): String =
+        "You have replied in plain text three times " +
+            "without calling a tool. Narration does " +
+            "nothing — nothing was executed. What is " +
+            "wrong is the reply's FORMAT — not the task. " +
+            "The expected shape is exactly one fenced " +
+            "JSON block {\"tool\": \"<name>\", " +
+            "\"args\": {...}} whose args are valid JSON " +
+            "(double quotes, no trailing commas, strings " +
+            "escaped). Do not narrate actions; execute " +
+            "them: emit the call in that shape now, or " +
+            "call finish with what the work so far shows."
 
     /** The warning after a shape's post-repair strike:
      *  one more malformed call stops the run. */
