@@ -26,6 +26,8 @@ One tap, on your phone:
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no account, **no API key — ever**.
 
+Verify your download: the APK's SHA-256 is published in `SHA256SUMS.txt` on the `apk` branch, next to the file itself.
+
 **One requirement, up front: a Fluid name.** From v0.10 Lille
 opens with a login — your **Fluid username** (LOGIN.md). You
 type the name, Lille prints a WalletConnect code, you paste it
