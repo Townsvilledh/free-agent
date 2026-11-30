@@ -104,4 +104,32 @@ object SelfFacts {
         NAMES_REGISTRY_MIRROR_GITHUB_RAW,
         NAMES_REGISTRY_MIRROR_JSDELIVR
     ).map { hostOf(it) }.distinct().sorted()
+
+    /** The canonical source URLs themselves, in
+     *  priority order — the fetch check matches on
+     *  these, not just their hosts: opening the wrong
+     *  repo under the right host is not a canonical
+     *  fetch (round 5 verify-a). */
+    fun canonicalUrls(): List<String> = listOf(
+        APK_VERSION_URL, APK_DOWNLOAD_URL,
+        NAMES_REGISTRY_URL, REPO_URL, LANDING_URL,
+        NAMES_REGISTRY_MIRROR_GITHUB_RAW,
+        NAMES_REGISTRY_MIRROR_JSDELIVR
+    ).distinct()
+
+    /** The one canonical URL a verify-shaped task
+     *  should fetch, from the task's own words: the
+     *  names registry for a names/registry question,
+     *  version.json for a version/download question,
+     *  null when the task names neither. */
+    fun canonicalUrlFor(text: String): String? {
+        val low = text.lowercase()
+        if ("names" in low || "registry" in low) {
+            return NAMES_REGISTRY_URL
+        }
+        if ("version" in low || "download" in low) {
+            return APK_VERSION_URL
+        }
+        return null
+    }
 }

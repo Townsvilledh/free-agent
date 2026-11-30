@@ -298,6 +298,27 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(report["written"], [])
         self.assertEqual(len(self.store.load()["lessons"]), 10)
 
+    def test_study_reads_the_1_0_17_grade_fix_classes(self):
+        # Class 8 (round 5): the 1.0.17 grade heads its fix
+        # list "Fix classes for the next return build" — a
+        # heading the old parser's keywords never matched,
+        # so the whole grade studied to zero items and its
+        # lessons never landed. The parser must read it.
+        items, _rows = L._parse_grade(
+            "/home/hatch/workspace/releases/lille-1.0.17/"
+            "battery/GRADE.md")
+        self.assertEqual(len(items), 9)
+        titles = [i["title"] for i in items]
+        self.assertIn("Pseudo-call loop", titles)
+        self.assertIn("False-completion finish", titles)
+        report = L.study_grades(self.store, [
+            "/home/hatch/workspace/releases/lille-1.0.17/"
+            "battery/GRADE.md"])
+        cited = {w["grade"] for w in report["written"]}
+        self.assertIn(
+            "/home/hatch/workspace/releases/lille-1.0.17/"
+            "battery/GRADE.md", cited)
+
 
 if __name__ == "__main__":
     unittest.main()

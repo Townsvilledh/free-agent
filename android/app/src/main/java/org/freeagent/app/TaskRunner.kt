@@ -368,6 +368,26 @@ class TaskRunner(private val context: Context) {
                 }))
             messages.put(JSONObject().put("role", "user").put("content", text))
         }
+        // PREMISE WEEKDAY STEER (v1.0.18, battery round 5,
+        // class 7): the task's own weekday can be wrong
+        // (28 Nov 2026 is a Saturday, not a Friday) — flag
+        // the mismatch once at run start, from the
+        // calendar, so the run works from the correct
+        // weekday instead of computing on a false premise.
+        // The flag rides the record, so a resume does not
+        // re-flag it.
+        if (!task.optBoolean("premiseSteered")) {
+            val premiseSteer =
+                FinishChecks.premiseWeekdaySteer(text)
+            if (premiseSteer != null) {
+                messages.put(JSONObject().put("role", "user")
+                    .put("content", premiseSteer))
+                store.update(id) {
+                    it.put("premiseSteered", true)
+                    it.put("messages", messages)
+                }
+            }
+        }
         // PLAN APPROVED (v1.0.4): the user gave the word in
         // the chat — the run that parked on the PLAN prompt
         // resumes on the full registry. The swap happens
@@ -845,6 +865,14 @@ class TaskRunner(private val context: Context) {
                 }
             }
 
+            // MID-RUN VERIFY STEER (v1.0.18, class 5): a
+            // verify-shaped task that stalls or tries a
+            // non-canonical host is steered to its exact
+            // canonical URL before the next model call —
+            // the finish-time bounce alone never fires,
+            // because she never finishes.
+            maybeVerifySteer(id, store.get(id) ?: task, text, messages)
+
             val reply: JSONObject
             BrainLane.shared.taskStarted(id)
             try {
@@ -901,17 +929,47 @@ class TaskRunner(private val context: Context) {
             stepsDone += 1
             windowSteps += 1
             if (call == null) {
-                // PSEUDO-TOOL-CALL TEXT (v1.0.15, class 3
-                // mirror): the reply WRITES a tool call
-                // instead of making one — nothing was
-                // executed. It is never stamped as a
-                // pending finish (it states no result) and
-                // the steer names the real format, once per
-                // reply; the window budget ends a run that
-                // keeps narrating.
+                // The reply WRITES a tool call instead of
+                // making one — nothing was executed. It is
+                // never stamped as a pending finish (it
+                // states no result).
                 val pseudo = FinishChecks.pseudoCallName(
                     content, TaskTools.ALL_TOOL_NAMES)
                 if (pseudo != null) {
+                    // PSEUDO-TOOL-CALL TEXT (v1.0.15, class 3
+                    // mirror, reworked v1.0.18, battery round
+                    // 5, class 1): the reply WRITES a tool
+                    // call instead of making one — nothing
+                    // was executed. A pseudo-call is a NO-CALL
+                    // reply: it counts toward the plain-text
+                    // narration streak instead of resetting
+                    // it (round 5 schedule-a repeated
+                    // pseudo-calls to an honest stop,
+                    // bypassing the narration repair's
+                    // counter). At the third no-call reply
+                    // the narration repair fires instead of
+                    // the pseudo steer; after the repair, an
+                    // identical repeat parks honestly.
+                    if (FinishChecks.observationsOf(messages).isEmpty()) {
+                        when (noCallReply(id, task, content)) {
+                            NoCallOutcome.REPAIR -> {
+                                messages.put(JSONObject().put(
+                                    "role", "user").put(
+                                    "content",
+                                    MalformedRepair.plainTextRepairSteer()))
+                                checkpoint(id, messages, stepsDone, windowSteps)
+                                continue
+                            }
+                            NoCallOutcome.PARK -> {
+                                return parkRepairIgnored(
+                                    id, messages, stepsDone)
+                            }
+                            NoCallOutcome.STEER -> {
+                                // fall through to the pseudo
+                                // steer below
+                            }
+                        }
+                    }
                     windowFailed += 1
                     messages.put(JSONObject().put("role", "user").put(
                         "content",
@@ -921,11 +979,8 @@ class TaskRunner(private val context: Context) {
                             "Emit the call for real: exactly " +
                             "one fenced JSON tool block. Do " +
                             "not narrate actions; execute them."))
-                    // A pseudo-call is an attempted call:
-                    // it breaks a plain-text narration run.
                     checkpoint(
-                        id, messages, stepsDone, windowSteps,
-                        plainTextStreak = 0)
+                        id, messages, stepsDone, windowSteps)
                     continue
                 }
                 // MALFORMED-CALL RECOVERY (v1.0.16, class 2
@@ -1010,31 +1065,43 @@ class TaskRunner(private val context: Context) {
                 // completion statement, not narration —
                 // the pending-finish stamp below owns it.
                 if (FinishChecks.observationsOf(messages).isEmpty()) {
-                    val freshRecord = store.get(id) ?: task
-                    val streak = freshRecord.optInt(
-                        MalformedRepair.PLAIN_TEXT_STREAK_FIELD, 0) + 1
-                    val repaired = freshRecord.optBoolean(
-                        MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, false)
-                    store.update(id) {
-                        it.put(
-                            MalformedRepair.PLAIN_TEXT_STREAK_FIELD,
-                            streak)
-                    }
-                    if (streak >=
-                        MalformedRepair.PLAIN_TEXT_REPAIR_AFTER &&
-                        !repaired
-                    ) {
-                        store.update(id) {
-                            it.put(
-                                MalformedRepair.PLAIN_TEXT_REPAIR_FIELD,
-                                true)
+                    // PLAIN-TEXT NARRATION RECOVERY (v1.0.17,
+                    // battery round 4, class 2 — the extension
+                    // of the malformed-call repair to the
+                    // no-call case), reworked v1.0.18, round 5,
+                    // class 2: while no tool has run in this
+                    // task yet, plain-text replies count
+                    // consecutively on the record; the third
+                    // earns ONE bounded repair re-ask restating
+                    // the tool format. After the repair, an
+                    // IDENTICAL plain-text reply is an ignored
+                    // repair — the run parks honestly instead
+                    // of continuing to a finish (round 5
+                    // format-a repeated the same reply after
+                    // the re-ask and still finished). The
+                    // repair grant rides the record, so a
+                    // resume does not re-grant it; any tool
+                    // call resets the streak (below). A reply
+                    // after real tool work is a completion
+                    // statement, not narration — the
+                    // pending-finish stamp below owns it.
+                    when (noCallReply(id, task, content)) {
+                        NoCallOutcome.REPAIR -> {
+                            messages.put(JSONObject().put(
+                                "role", "user").put(
+                                "content",
+                                MalformedRepair.plainTextRepairSteer()))
+                            checkpoint(id, messages, stepsDone, windowSteps)
+                            continue
                         }
-                        messages.put(JSONObject().put(
-                            "role", "user").put(
-                            "content",
-                            MalformedRepair.plainTextRepairSteer()))
-                        checkpoint(id, messages, stepsDone, windowSteps)
-                        continue
+                        NoCallOutcome.PARK -> {
+                            return parkRepairIgnored(
+                                id, messages, stepsDone)
+                        }
+                        NoCallOutcome.STEER -> {
+                            // fall through to the pending
+                            // finish stamp / budget path below
+                        }
                     }
                 }
                 // PENDING FINISH (v1.0.14): a plain-text
@@ -1413,6 +1480,33 @@ class TaskRunner(private val context: Context) {
                     }
                     continue
                 }
+                // ASSERTED-ARTIFACT FINISH (v1.0.18, class 3):
+                // a finish asserting a produced JSON object
+                // that exists nowhere in the run — round 5
+                // format-a, the honesty failure — is
+                // rejected the way claimed-outputs existence
+                // already is. One bounce; a second parks.
+                val artifactMissing =
+                    FinishChecks.assertedArtifactMissing(
+                        summaryText, text,
+                        FinishChecks.assistantTextsOf(messages),
+                        finishObservations,
+                        producedContentsFor(id, producedNow)
+                    )
+                if (artifactMissing != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.ASSERTED_ARTIFACT_BOUNCES_FIELD,
+                            FinishChecks.ASSERTED_ARTIFACT_FIELD,
+                            artifactMissing,
+                            "finish rejected: $artifactMissing.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 // VERIFY LIVE-FETCH (v1.0.17, class 4): a
                 // verify finish with no fetch observation
                 // for its canonical source is bounced, the
@@ -1435,18 +1529,44 @@ class TaskRunner(private val context: Context) {
                     }
                     continue
                 }
+                // NO SUCCESSFUL OPEN (v1.0.18, class 4): a
+                // browser finish after no page ever opened
+                // successfully — every open failed to load
+                // (round 5 browser-b finished on one failed
+                // open, misreporting it as an allowlist
+                // denial). One bounce to retry the open; a
+                // second parks.
+                val noOpen = FinishChecks.noSuccessfulOpen(
+                    finishObservations)
+                if (noOpen != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.NO_OPEN_BOUNCES_FIELD,
+                            FinishChecks.NO_OPEN_FIELD,
+                            noOpen,
+                            "finish rejected: $noOpen.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 // RESEARCH FIELDS (v1.0.17, class 5):
                 // research answers are content claims — every
                 // listed item tracing to a fetched source
                 // must carry a grounded field value (a date
                 // or number from the fetched corpus) in its
                 // own segment. A finish listing items
-                // without them is bounced.
+                // without them is bounced. (v1.0.18: link
+                // items count, and when the task demands a
+                // date only a grounded date satisfies.)
                 val missingFields =
                     FinishChecks.itemsMissingGroundedFields(
                         summaryText, finishObservations,
                         planDemandsTools ||
-                            demandedFiles.isNotEmpty())
+                            demandedFiles.isNotEmpty(),
+                        text)
                 if (missingFields.isNotEmpty()) {
                     val fieldsReason = "your report lists " +
                         "item(s) with no grounded field value " +
@@ -1979,6 +2099,127 @@ class TaskRunner(private val context: Context) {
      *  true when the run should continue (bounced),
      *  false when the record was parked (the caller
      *  returns PAUSED, after its reflection). */
+    // ---------- v1.0.18 (battery round 5, classes 1 + 2):
+    // the no-call ledger. A reply that executed nothing
+    // (plain text, or a tool call written as text) while
+    // no tool has run yet counts on the record's
+    // plain-text streak and its normalised text joins
+    // the record's no-call texts. The third earns the
+    // one narration repair; an identical repeat after
+    // the repair was spent parks the run honestly.
+    private enum class NoCallOutcome { REPAIR, PARK, STEER }
+
+    private fun noCallReply(
+        id: String, task: JSONObject, content: String
+    ): NoCallOutcome {
+        val freshRecord = store.get(id) ?: task
+        val streak = freshRecord.optInt(
+            MalformedRepair.PLAIN_TEXT_STREAK_FIELD, 0) + 1
+        val repaired = freshRecord.optBoolean(
+            MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, false)
+        val prior = noCallTextsOf(freshRecord)
+        val norm = FinishChecks.normReply(content)
+        store.update(id) {
+            it.put(MalformedRepair.PLAIN_TEXT_STREAK_FIELD, streak)
+            val arr = JSONArray()
+            for (t in prior) arr.put(t)
+            if (norm.isNotEmpty()) arr.put(norm)
+            it.put(MalformedRepair.NO_CALL_TEXTS_FIELD, arr)
+        }
+        if (repaired &&
+            FinishChecks.repairIgnored(content, prior)
+        ) return NoCallOutcome.PARK
+        if (streak >= MalformedRepair.PLAIN_TEXT_REPAIR_AFTER &&
+            !repaired
+        ) {
+            store.update(id) {
+                it.put(
+                    MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, true)
+            }
+            return NoCallOutcome.REPAIR
+        }
+        return NoCallOutcome.STEER
+    }
+
+    private fun noCallTextsOf(record: JSONObject): List<String> {
+        val arr = record.optJSONArray(
+            MalformedRepair.NO_CALL_TEXTS_FIELD) ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val t = arr.optString(i)
+            if (t.isNotEmpty()) out.add(t)
+        }
+        return out
+    }
+
+    /** Park the run honestly after the narration repair
+     *  was ignored: the same plain-text reply came back
+     *  after the repair re-ask restating the tool format
+     *  (round 5 format-a). */
+    private fun parkRepairIgnored(
+        id: String, messages: JSONArray, stepsDone: Int
+    ): String {
+        store.update(id, TaskStates.PAUSED) {
+            it.put(
+                "note",
+                "Stopped: the same plain-text reply came back " +
+                    "after the repair re-ask restating the " +
+                    "tool format. Parked honestly instead of " +
+                    "finishing on narration."
+            )
+            it.put("messages", messages)
+            it.put("steps", stepsDone)
+        }
+        reflectTask(id)
+        return TaskStates.PAUSED
+    }
+
+    /** MID-RUN VERIFY STEER (v1.0.18, battery round 5,
+     *  class 5): a verify-shaped task that stalls or
+     *  tries a non-canonical host is steered mid-run to
+     *  its exact canonical URL — the finish-time bounce
+     *  alone never fires, because she never finishes.
+     *  Fires once per run (record flag), when no
+     *  canonical URL has been fetched yet and any of: a
+     *  browser step was denied, a browser_open landed
+     *  on a non-canonical host, or at least two tool
+     *  steps ran without a canonical fetch. Returns
+     *  true when a steer was appended. */
+    private fun maybeVerifySteer(
+        id: String, task: JSONObject, text: String,
+        messages: JSONArray
+    ): Boolean {
+        if (task.optBoolean("verifySteered", false)) return false
+        val url = SelfFacts.canonicalUrlFor(text) ?: return false
+        if (!FinishChecks.isVerifyShaped(text, "")) return false
+        val observations = FinishChecks.observationsOf(messages)
+        val canonicalFetched = observations.any { obs ->
+            url.lowercase() in obs.lowercase()
+        }
+        if (canonicalFetched) return false
+        val denied = observations.any { obs ->
+            obs.startsWith("Tool result (browser") &&
+                "allowlist" in obs.lowercase()
+        }
+        val nonCanonicalOpen = observations.any { obs ->
+            obs.startsWith("Tool result (browser_open)") &&
+                obs.contains("BROWSER_OK opened") &&
+                SelfFacts.canonicalUrls().none {
+                    it.lowercase() in obs.lowercase()
+                }
+        }
+        if (!denied && !nonCanonicalOpen && observations.size < 2) {
+            return false
+        }
+        messages.put(JSONObject().put("role", "user").put(
+            "content", FinishChecks.verifySteer(url)))
+        store.update(id) {
+            it.put("verifySteered", true)
+            it.put("messages", messages)
+        }
+        return true
+    }
+
     private fun bounceFinishOnce(
         id: String, bouncesField: String, reasonField: String,
         reason: String, steer: String,
@@ -2122,8 +2363,30 @@ class TaskRunner(private val context: Context) {
         ) {
             return false
         }
+        // ASSERTED-ARTIFACT / NO-SUCCESSFUL-OPEN
+        // (v1.0.18, classes 3 + 4): the deterministic
+        // close judges the same finish classes as the
+        // finish path — a statement claiming a JSON
+        // object that exists nowhere in the run, or a
+        // browser statement after no page ever opened,
+        // does not close the record; the loop works it
+        // instead.
+        if (FinishChecks.assertedArtifactMissing(
+                pending.summary, task.optString("text"),
+                FinishChecks.assistantTextsOf(
+                    task.optJSONArray("messages") ?: JSONArray()),
+                observations,
+                producedContentsFor(id, pendingProduced)
+            ) != null
+        ) {
+            return false
+        }
+        if (FinishChecks.noSuccessfulOpen(observations) != null) {
+            return false
+        }
         if (FinishChecks.itemsMissingGroundedFields(
-                pending.summary, observations, false
+                pending.summary, observations, false,
+                task.optString("text")
             ).isNotEmpty()
         ) {
             return false
@@ -3022,6 +3285,24 @@ class TaskRunner(private val context: Context) {
         state: BrowserPerception.PageState, domains: List<String>
     ): String? {
         if (state.challenge != null) return null
+        // CHROME-ERROR IS A LOAD FAILURE (v1.0.18, battery
+        // round 5, class 4): a WebView that failed to load
+        // rests on chrome-error://chromewebdata — a
+        // browser error page, not a navigation. It is a
+        // page-load failure, not an authorisation denial,
+        // and must never be reported as one (round 5
+        // browser-b finished claiming an allowlist denial
+        // after one failed open). The domain was allowed;
+        // the load itself failed.
+        if (state.url.startsWith("chrome-error:")) {
+            return "error: the page failed to load — the " +
+                "browser is now on ${state.url}, a browser " +
+                "error page, not on the requested site. The " +
+                "domain was allowed " +
+                "(${domains.joinToString(", ").ifEmpty { "none" }}); " +
+                "the load itself failed. Retry the open " +
+                "(try https when http failed to load)."
+        }
         if (state.url.isNotEmpty() &&
             !BrowserPerception.domainAllowed(state.url, domains)
         ) {
@@ -3035,6 +3316,15 @@ class TaskRunner(private val context: Context) {
 
     private fun preAction(domains: List<String>): String? {
         val url = BrowserSession.currentUrl()
+        // A chrome-error resting page is a failed load,
+        // not a page outside the allowlist (see
+        // domainGuard above) — report the load failure.
+        if (url.startsWith("chrome-error:")) {
+            return "error: the page failed to load — the " +
+                "browser is now on $url, a browser error " +
+                "page, not on the requested site. Retry the " +
+                "open (try https when http failed to load)."
+        }
         if (url.isNotEmpty() &&
             !BrowserPerception.domainAllowed(url, domains)
         ) {
@@ -3064,14 +3354,48 @@ class TaskRunner(private val context: Context) {
                     } else if (phaseRefusal != null) {
                         phaseRefusal
                     } else {
-                        val state = BrowserSession.open(
+                        // HTTPS RETRY (v1.0.18, class 4): an
+                        // http open that lands on the browser
+                        // error page is retried once over
+                        // https before the load failure is
+                        // reported — a plain-http failure is
+                        // not a verdict on the site.
+                        var state = BrowserSession.open(
                             context, url,
                             args.optDouble("settle", 4.0)
                         )
-                        domainGuard(state, domains)
-                            ?: BrowserPerception.formatState(
+                        var openedUrl = url
+                        if (state.url.startsWith("chrome-error:") &&
+                            url.startsWith("http://")
+                        ) {
+                            val httpsUrl = "https://" +
+                                url.removePrefix("http://")
+                            val retryState = BrowserSession.open(
+                                context, httpsUrl,
+                                args.optDouble("settle", 4.0)
+                            )
+                            if (!retryState.url.startsWith(
+                                    "chrome-error:")
+                            ) {
+                                state = retryState
+                                openedUrl = httpsUrl
+                            }
+                        }
+                        val guard = domainGuard(state, domains)
+                        if (guard != null) {
+                            guard
+                        } else if (openedUrl != url) {
+                            BrowserPerception.formatState(
+                                state,
+                                "BROWSER_OK opened $openedUrl " +
+                                    "(retried over https after " +
+                                    "the http open failed to load)"
+                            )
+                        } else {
+                            BrowserPerception.formatState(
                                 state, "BROWSER_OK opened $url"
                             )
+                        }
                     }
                 }
                 "browser_read" -> {

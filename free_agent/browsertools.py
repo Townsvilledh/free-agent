@@ -364,11 +364,34 @@ def _fmt_lite(state, header):
     return out
 
 
+def _is_chrome_error(url):
+    """The browser's own error page: the load failed, the
+    browser went nowhere. chrome-error://chromewebdata is
+    not a site and not a navigation outside the allowlist
+    — it is a page-load failure, and reporting it as an
+    authorisation denial (the round-5 browser-b shape)
+    sends the model to argue about the allowlist instead
+    of retrying the load."""
+    return (url or "").lower().startswith("chrome-error:")
+
+
+def _chrome_error_text(url, allowed):
+    return (f"error: the page failed to load — the browser "
+            f"is now on {url}, a browser error page, not on "
+            "the requested site. The domain was allowed "
+            f"({', '.join(allowed) or 'none'}); the load "
+            "itself failed. Retry the open (try https when "
+            "http failed to load), or browser_open a "
+            "different allowed URL.")
+
+
 def _domain_guard(state):
     """After any action, if the browser has wandered outside the
     allowlist (a click can navigate), say so — further typing/clicks
     are refused by _pre_action until it returns."""
     url = state.get("url") or _SESSION.current_url
+    if url and _is_chrome_error(url):
+        return _chrome_error_text(url, effective_domains())
     if url and not domain_allowed(url):
         return (f"error: the browser is now on {url}, whose domain is "
                 "NOT in this task's allowlist "
@@ -379,6 +402,8 @@ def _domain_guard(state):
 
 def _pre_action():
     url = _SESSION.current_url
+    if url and _is_chrome_error(url):
+        return _chrome_error_text(url, effective_domains())
     if url and not domain_allowed(url):
         return (f"error: current page {url} is outside this task's "
                 "domain allowlist; browser_open an allowed URL first.")
@@ -463,6 +488,27 @@ def h_browser_open(task_dir, args):
                      settle=float(args.get("settle") or 4))
     except BrowserError as e:
         return f"error: {e}"
+    # (v1.0.18, class 4) A load that lands on the
+    # browser's error page is retried once over https
+    # when the request was http: the plain-http open of
+    # a site that only serves https fails the load
+    # without ever reaching the site, and one retry is
+    # the difference between a dead task and a fetched
+    # page (round 5 browser-b finished after a single
+    # http attempt).
+    landed = state.get("url") or ""
+    if _is_chrome_error(landed) and url.startswith("http://"):
+        https_url = "https://" + url[len("http://"):]
+        try:
+            state = _rpc("open", url=https_url,
+                         settle=float(args.get("settle") or 4))
+        except BrowserError as e:
+            return f"error: {e}"
+        if not _is_chrome_error(state.get("url") or ""):
+            return _fmt_state(state, f"BROWSER_OK opened {https_url} "
+                              "(retried over https after the http "
+                              "open failed to load)")
+        url = https_url
     guard = _domain_guard(state)
     if guard and not state.get("challenge"):
         return guard

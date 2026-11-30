@@ -82,3 +82,18 @@ def mentions_own_product(text):
                "your code", "your repo", "your download",
                "your version")
     return any(n in low for n in needles)
+
+
+def canonical_url_for(text):
+    """The canonical source a verify-shaped task is about:
+    the names registry for a registry/names question, the
+    version.json for a version/download question. The
+    subject is the task's own words; None when the task
+    names neither subject — then no single source can be
+    steered to, and the mid-run steer stands down."""
+    low = (text or "").lower()
+    if "names" in low or "registry" in low:
+        return NAMES_REGISTRY_URL
+    if "version" in low or "download" in low:
+        return APK_VERSION_URL
+    return None

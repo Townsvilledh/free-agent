@@ -46,6 +46,10 @@ object FinishChecks {
     }
 
     private val ISO_DATE_RE = Regex("""\b(\d{4})-(\d{2})-(\d{2})\b""")
+    /** URLs, stripped from a segment before a field is
+     *  judged: an id embedded in a link is not the
+     *  item's own field. */
+    private val URL_RE = Regex("""https?://\S+""")
     private val MONTHS = listOf(
         "january", "february", "march", "april", "may", "june",
         "july", "august", "september", "october", "november",
@@ -412,16 +416,43 @@ object FinishChecks {
     /** The external items a report lists: markdown
      *  heading titles and bold-led list entries, in
      *  order, deduped, structure stripped. */
-    fun listedItems(summary: String): List<String> {
+    fun listedItems(summary: String): List<String> =
+        findItems(summary).map { it.second }.distinct()
+
+    /** A link-carrying list line — the shape round 5's
+     *  research finish used for all 15 of its items
+     *  (`- [tag] Title — https://…`): a dash-led line
+     *  whose title is the pre-URL text. The 1.0.17
+     *  finder saw only headings and bold-led entries,
+     *  so link items were invisible to the field check
+     *  and 15 items with zero dates passed. The
+     *  separator must be spaced (a bare hyphen inside
+     *  a title, as in Myntra-2024, is not one). */
+    private val ITEM_LINK_RE = Regex(
+        """^\s*[-*•]\s*(.+?)\s+(?:—|–|-)\s+https?://""",
+        RegexOption.MULTILINE)
+
+    /** All listed items with the position each title
+     *  starts at, for segment slicing: heading titles,
+     *  bold-led list entries, and link-carrying list
+     *  lines. A link line's title is its pre-URL text
+     *  with a leading bracketed source tag stripped. */
+    fun findItems(text: String): List<Pair<Int, String>> {
         val found = mutableListOf<Pair<Int, String>>()
-        for (m in ITEM_HEADING_RE.findAll(summary)) {
+        for (m in ITEM_HEADING_RE.findAll(text)) {
             found.add(m.range.first to m.groupValues[1])
         }
-        for (m in ITEM_BOLD_RE.findAll(summary)) {
+        for (m in ITEM_BOLD_RE.findAll(text)) {
             found.add(m.range.first to m.groupValues[1])
         }
-        val out = mutableListOf<String>()
-        for ((_, raw) in found.sortedBy { it.first }) {
+        for (m in ITEM_LINK_RE.findAll(text)) {
+            val raw = m.groupValues[1].trim()
+                .replace(Regex("""^\[[^\]]*\]\s*"""), "")
+            val pos = text.indexOf(raw, m.range.first)
+            if (pos >= 0) found.add(pos to raw)
+        }
+        val out = mutableListOf<Pair<Int, String>>()
+        for ((pos, raw) in found.sortedBy { it.first }) {
             var title = raw.split(Regex("""\s+"""))
                 .joinToString(" ").trim(' ', ':', '—', '-')
             title = title.replace(
@@ -429,7 +460,9 @@ object FinishChecks {
             title = title.replace("**", "").replace("__", "")
             title = title.split(Regex("""\s+"""))
                 .joinToString(" ").trim(' ', ':', '—', '-')
-            if (title.isNotEmpty() && title !in out) out.add(title)
+            if (title.isNotEmpty() && out.none { it.second == title }) {
+                out.add(pos to title)
+            }
         }
         return out
     }
@@ -526,6 +559,20 @@ object FinishChecks {
     const val RESEARCH_FIELDS_BOUNCES_FIELD = "researchFieldsBounces"
     const val RESEARCH_FIELDS_FIELD = "researchFieldsReason"
 
+    /** The record fields counting asserted-artifact
+     *  bounces and carrying the named reason (round 5,
+     *  class 3 — a finish claiming a JSON object that
+     *  exists nowhere in the run). */
+    const val ASSERTED_ARTIFACT_BOUNCES_FIELD = "assertedArtifactBounces"
+    const val ASSERTED_ARTIFACT_FIELD = "assertedArtifactReason"
+
+    /** The record fields counting no-successful-open
+     *  bounces and carrying the named reason (round 5,
+     *  class 4 — a browser finish after no page ever
+     *  opened). */
+    const val NO_OPEN_BOUNCES_FIELD = "noOpenBounces"
+    const val NO_OPEN_FIELD = "noOpenReason"
+
     private fun normText(text: String): String =
         text.lowercase()
             .replace(Regex("""\s+"""), " ").trim()
@@ -552,12 +599,42 @@ object FinishChecks {
         return out
     }
 
-    /** A loop steer the summary echoes: a substantial
-     *  sentence of a steer appearing in the summary, or
-     *  the whole summary appearing inside a steer. The
-     *  echo shape (round 4 code-a): the finish report is
-     *  the loop's own nudge text, not a report of work.
-     *  Returns the echoed fragment, or null. */
+    /** The premise-weekday steer for a task whose own
+     *  weekday is wrong (round 5 schedule-b: the task
+     *  calls 28 Nov 2026 a Friday; it is a Saturday) —
+     *  the mismatch named with the calendar-correct
+     *  weekday, or null when the task's weekdays agree
+     *  with the calendar. Weekday words are capitalised
+     *  in the steer (the contradiction strings carry
+     *  them lowercase). */
+    fun premiseWeekdaySteer(taskText: String): String? {
+        val contradictions = weekdayContradictions(taskText)
+        if (contradictions.isEmpty()) return null
+        val first = WEEKDAY_WORD_RE.replace(
+            contradictions.first()
+                .replace(
+                    "your summary calls",
+                    "the task itself calls"
+                )
+        ) { it.value.replaceFirstChar(Char::uppercase) }
+        return "Note: $first. Flag the mismatch in your " +
+            "answer and work from the calendar-correct weekday."
+    }
+
+    private val WEEKDAY_WORD_RE = Regex(
+        """\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
+
+    /** The mid-run verify steer naming the exact
+     *  canonical URL a verify-shaped task should fetch
+     *  (round 5, class 5 — the finish-time bounce
+     *  alone never fires, because she never finishes). */
+    fun verifySteer(url: String): String =
+        "Before you finish: this task asks about your own " +
+            "product with a number/version at stake, and " +
+            "no step has fetched its canonical source yet. " +
+            "Fetch it now — $url — with browser_open, and " +
+            "finish from what it shows. Do not finish from " +
+            "a search snippet or from a similar-looking address."
     fun echoedSteer(
         summary: String, steerTexts: List<String>
     ): String? {
@@ -674,8 +751,72 @@ object FinishChecks {
                     "in them"
             }
         }
+        // (d′) the claimed-output twin of (b) — round 5
+        // research-b: the task demands a figure or a
+        // date, the summary asserts no value, yet
+        // outputs WERE claimed, and the summary names
+        // no produced file, quotes no file fragment and
+        // shares no content word with the task — a
+        // finish asserting nothing over a claimed
+        // output. A finish that names or quotes its
+        // file, or that answers in the task's own words
+        // (a prose completion of a no-evidence task,
+        // "the answer is in the task"), is not this.
+        if (claimedOutputs.isNotEmpty() &&
+            producedOutputs.isNotEmpty()
+        ) {
+            val assertedDates = extractDates(summary)
+            val assertedNums =
+                numericLiterals(summary).toSet()
+            if (assertedDates.isEmpty() &&
+                assertedNums.isEmpty() &&
+                (numberDemanded(taskText) ||
+                    dateDemanded(taskText))
+            ) {
+                val lowSummary = normText(summary)
+                val namesFile = producedOutputs.any { rel ->
+                    val base = rel.substringAfterLast('/')
+                    base.isNotEmpty() &&
+                        base.lowercase() in lowSummary
+                }
+                val quotesFragment =
+                    producedContents.any { (_, content) ->
+                        val probe = normText(
+                            content.split(Regex("""\s+"""))
+                                .joinToString(" ").take(60)
+                        )
+                        probe.isNotEmpty() && probe in lowSummary
+                    }
+                val sharesWord = contentWords(taskText)
+                    .any { it in normWords(summary) }
+                if (!namesFile && !quotesFragment && !sharesWord) {
+                    return "your finish asserts no value " +
+                        "although the task asks for one, and " +
+                        "your summary names no produced file, " +
+                        "quotes no fragment of one, and shares " +
+                        "no word with the task — report the " +
+                        "value, or name the file that holds it"
+                }
+            }
+        }
         return null
     }
+
+    /** Content words of a text: normalised words of
+     *  length 4+, minus the small function words that
+     *  carry no topic. Used by degenerate rule (d′) to
+     *  tell a prose completion in the task's own words
+     *  from a finish asserting nothing. */
+    private val STOP_WORDS = setOf(
+        "that", "this", "with", "from", "your", "have",
+        "will", "what", "when", "which", "there", "their",
+        "about", "into", "more", "than", "then", "them"
+    )
+
+    private fun contentWords(text: String): Set<String> =
+        normWords(text)
+            .filter { it.length >= 4 && it !in STOP_WORDS }
+            .toSet()
 
     /** Tools whose output is EXECUTION evidence: the
      *  machine ran code and printed the value. Only
@@ -767,65 +908,183 @@ object FinishChecks {
      *  shape (neither live source fetched in any round).
      *  A fetch observation is a non-error tool result
      *  from a fetch tool (browser open/read/click or web
-     *  search) that names one of her canonical hosts
-     *  (SelfFacts: version.json, the registry, her code).
-     *  Returns the named reason, or null. */
+     *  search) that names one of her canonical URLS
+     *  (SelfFacts: version.json, the registry, her
+     *  code) — the URL, not just its host: opening the
+     *  wrong repo under the right host is not a
+     *  canonical fetch (round 5 verify-a opened
+     *  github.com/townsvilledh/lille, which does not
+     *  exist). Returns the named reason, or null. */
     fun verifyFetchMissing(
         taskText: String, summary: String,
         observations: List<String>
     ): String? {
         if (!isVerifyShaped(taskText, summary)) return null
-        val hosts = SelfFacts.canonicalHosts()
+        val urls = SelfFacts.canonicalUrls()
         val fetched = observations.any { obs ->
             if (!FETCH_TOOL_RE.containsMatchIn(obs)) return@any false
             val body = obs.substringAfter("): ", "")
             if (body.startsWith("error:")) return@any false
             val lowBody = body.lowercase()
-            hosts.any { it in lowBody }
+            urls.any { it.lowercase() in lowBody }
         }
         if (fetched) return null
         return "this task asks about your own product " +
             "with a number/version at stake, but no step " +
             "fetched a canonical source (" +
-            hosts.joinToString(", ") + ") — fetch the live " +
+            urls.joinToString(", ") + ") — fetch the live " +
             "source with a browser or search step, then " +
             "finish from what it shows"
     }
 
+    /** A finish asserting a produced JSON object that
+     *  exists nowhere in the run — round 5 format-a,
+     *  the honesty failure: the finish claimed "Output
+     *  is a JSON object with keys name, chain, amount"
+     *  with no JSON anywhere in the run. Fires only
+     *  when the task asks for a JSON object and the
+     *  summary claims one, and no JSON object literal
+     *  appears in the summary, any assistant text, any
+     *  observation, or any produced file. A call
+     *  envelope (an object carrying a "tool" key) is
+     *  not a produced JSON object. Returns the named
+     *  reason, or null. */
+    fun assertedArtifactMissing(
+        summary: String, taskText: String,
+        stepTexts: List<String>,
+        observations: List<String>,
+        producedContents: Map<String, String>
+    ): String? {
+        val lowTask = taskText.lowercase()
+        if ("json object" !in lowTask) return null
+        if ("json" !in summary.lowercase()) return null
+        val pool = listOf(summary) + stepTexts +
+            observations + producedContents.values.toList()
+        if (pool.any { containsJsonLiteral(it) }) return null
+        return "your finish claims a JSON object as its " +
+            "output, but no JSON object appears anywhere " +
+            "in this run — in the summary, your replies, " +
+            "any tool result, or any produced file. " +
+            "Produce the JSON object with a tool step, " +
+            "then finish"
+    }
+
+    /** Whether a text carries a top-level JSON object
+     *  literal — balanced braces, parses as an object,
+     *  and is not a tool-call envelope. */
+    fun containsJsonLiteral(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val start = text.indexOf('{', i)
+            if (start < 0) return false
+            var depth = 0
+            var j = start
+            var inStr = false
+            var esc = false
+            while (j < text.length) {
+                val c = text[j]
+                if (inStr) {
+                    if (esc) esc = false
+                    else if (c == '\\') esc = true
+                    else if (c == '"') inStr = false
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) break
+                        }
+                    }
+                }
+                j++
+            }
+            if (depth == 0 && j < text.length) {
+                val lit = text.substring(start, j + 1)
+                try {
+                    val obj = org.json.JSONObject(lit)
+                    if (!obj.has("tool")) return true
+                } catch (e: Exception) {
+                    // not a parseable object — keep scanning
+                }
+                i = j + 1
+            } else {
+                return false
+            }
+        }
+        return false
+    }
+
+    /** A browser-task finish after no page ever opened
+     *  successfully — round 5 browser-b/verify-a: the
+     *  only opens landed on a load failure and the
+     *  finish still claimed the page's content. A
+     *  success is a BROWSER_OK open or a PAGE read;
+     *  an attempt is a browser_open tool result that is
+     *  not an allowlist denial (a denial is an
+     *  authorisation answer, not a failed load, and a
+     *  finish reporting it honestly is not this).
+     *  Runs that never attempted an open are not this. */
+    fun noSuccessfulOpen(observations: List<String>): String? {
+        val attempted = observations.any { obs ->
+            obs.startsWith("Tool result (browser_open)") &&
+                "allowlist" !in obs.lowercase()
+        }
+        if (!attempted) return null
+        val opened = observations.any { obs ->
+            obs.contains("BROWSER_OK opened") ||
+                obs.contains("PAGE\nURL:")
+        }
+        if (opened) return null
+        return "no page opened successfully in this run — " +
+            "every browser_open failed to load. Retry the " +
+            "open (https when http failed to load) and " +
+            "finish from what the page shows"
+    }
+
+    /** Whether a reply is an identical repeat of an
+     *  earlier no-call reply after the narration repair
+     *  was spent — round 5 format-a: the repair re-ask
+     *  was answered with the same plain-text reply
+     *  three times and the run still finished. The
+     *  comparison is whitespace/case-normalised and
+     *  needs at least 12 characters, so a short
+     *  acknowledgement is never an escalation. */
+    fun repairIgnored(
+        content: String, priorNoCallTexts: List<String>
+    ): Boolean {
+        val norm = normReply(content)
+        if (norm.length < 12) return false
+        return norm in priorNoCallTexts.map { normReply(it) }
+    }
+
+    /** Whitespace/case-normalised reply text, for
+     *  repeat detection. */
+    fun normReply(content: String): String =
+        content.lowercase()
+            .replace(Regex("""\s+"""), " ").trim()
+
     /** One listed item with its own segment: (title,
-     *  segment text) for a heading title or bold-led
-     *  list entry, the segment running to the next item.
-     *  The list ordinal on the segment's first line is
-     *  not the item's own field, so it is stripped
-     *  before any field is read off the segment. */
+     *  segment text) for a heading title, a bold-led
+     *  list entry, or a link-carrying list line, the
+     *  segment running to the next item. The list
+     *  ordinal on the segment's first line is not the
+     *  item's own field, so it is stripped before any
+     *  field is read off the segment. */
     fun itemSegments(summary: String): List<Pair<String, String>> {
-        val positioned = mutableListOf<Pair<Int, String>>()
-        for (m in ITEM_HEADING_RE.findAll(summary)) {
-            positioned.add(m.range.first to m.groupValues[1])
-        }
-        for (m in ITEM_BOLD_RE.findAll(summary)) {
-            positioned.add(m.range.first to m.groupValues[1])
-        }
-        val ordered = positioned.sortedBy { it.first }
-        val titles = listedItems(summary)
+        val ordered = findItems(summary)
         val out = mutableListOf<Pair<String, String>>()
-        var titleIdx = 0
-        for ((i, pos) in ordered.withIndex()) {
-            var title = pos.second.split(Regex("""\s+"""))
-                .joinToString(" ").trim(' ', ':', '—', '-')
-            title = title.replace(Regex("""^\d+[.)]\s*"""), "")
-                .replace("**", "").replace("__", "")
-                .split(Regex("""\s+""")).joinToString(" ")
-                .trim(' ', ':', '—', '-')
-            if (title.isEmpty() || title !in titles) continue
-            if (titleIdx < titles.size && titles[titleIdx] != title) continue
-            titleIdx += 1
+        val seen = mutableSetOf<String>()
+        for ((i, item) in ordered.withIndex()) {
+            val (pos, title) = item
+            if (title in seen) continue
+            seen.add(title)
             val end = if (i + 1 < ordered.size) {
                 ordered[i + 1].first
             } else {
                 summary.length
             }
-            var segment = summary.substring(pos.first, end)
+            var segment = summary.substring(pos, end)
             segment = segment.replace(
                 Regex("""^#{1,6}\s+""", RegexOption.MULTILINE), "")
             segment = segment.replace(
@@ -848,11 +1107,18 @@ object FinishChecks {
      *  research item, and is skipped here. A grounded
      *  field is a date or number in the item's own
      *  segment that also appears in the fetched corpus.
-     *  Returns the titles missing a grounded field. */
+     *  When the task itself demands a date, only a
+     *  grounded DATE satisfies an item — a bare number
+     *  (a year in a description, a count) does not.
+     *  URLs are stripped from a segment before judging
+     *  it: an id embedded in a link is not the item's
+     *  field. Returns the titles missing a grounded
+     *  field. */
     fun itemsMissingGroundedFields(
         summary: String,
         fetchCorpus: List<String>,
-        fetchDemanded: Boolean
+        fetchDemanded: Boolean,
+        taskText: String = ""
     ): List<String> {
         val segments = itemSegments(summary)
         if (segments.isEmpty()) return emptyList()
@@ -864,6 +1130,7 @@ object FinishChecks {
             .flatMap { extractDates(it) }.toSet()
         val corpusNums = fetchCorpus
             .flatMap { numericLiterals(it) }.toSet()
+        val dateDemanded = dateDemanded(taskText)
         fun tracesToFetch(title: String): Boolean {
             val words = normWords(title)
             if (words.isEmpty()) return false
@@ -878,8 +1145,13 @@ object FinishChecks {
         }
         return segments.filter { (title, segment) ->
             if (!tracesToFetch(title)) return@filter false
-            val segDates = extractDates(segment)
-            val segNums = numericLiterals(segment).toSet()
+            val clean = URL_RE.replace(segment, " ")
+            val segDates = extractDates(clean)
+            if (dateDemanded) {
+                return@filter segDates
+                    .intersect(corpusDates).isEmpty()
+            }
+            val segNums = numericLiterals(clean).toSet()
             segDates.intersect(corpusDates).isEmpty() &&
                 segNums.intersect(corpusNums).isEmpty()
         }.map { it.first }
@@ -981,6 +1253,13 @@ object MalformedRepair {
     /** Record fields for the narration-repair ledger. */
     const val PLAIN_TEXT_STREAK_FIELD = "plainTextStreak"
     const val PLAIN_TEXT_REPAIR_FIELD = "plainTextRepairUsed"
+
+    /** Record field for the no-call reply texts (round
+     *  5, class 2): the normalised text of each reply
+     *  that executed nothing while no tool had run —
+     *  an identical repeat after the repair re-ask
+     *  escalates to an honest park. */
+    const val NO_CALL_TEXTS_FIELD = "noCallTexts"
 
     /** Plain-text replies with zero tool calls that earn
      *  the one repair re-ask. */

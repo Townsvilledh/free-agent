@@ -127,11 +127,23 @@ def _norm(text):
     return " ".join((text or "").split())
 
 
+_ITEM_LINK_RE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[^\]]*\]\s*)?"
+    r"(.+?)\s+https?://\S+",
+    re.M)
+
+
 def _listed_items(summary):
     found = []
     for m in _ITEM_HEADING_RE.finditer(summary or ""):
         found.append((m.start(), m.group(1)))
     for m in _ITEM_BOLD_RE.finditer(summary or ""):
+        found.append((m.start(), m.group(1)))
+    # Link-carrying list lines are items too (loop
+    # _find_items, round 5): a report item names its
+    # source, so "- [source] Name — https://…" counts
+    # even with no bold or heading markup.
+    for m in _ITEM_LINK_RE.finditer(summary or ""):
         found.append((m.start(), m.group(1)))
     out = []
     for _, title in sorted(found):
@@ -142,6 +154,58 @@ def _listed_items(summary):
         if title and title not in out:
             out.append(title)
     return out
+
+
+_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\s+"
+    r"(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\s+\d{4}\b|\b"
+    r"(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\s+\d{1,2},?\s+"
+    r"\d{4}\b",
+    re.I)
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+_URL_RE = re.compile(r"https?://\S+")
+
+
+def _research_fields_landed(summary, task_text=""):
+    """Every listed item carries its field in its own
+    segment — a date when the task demands one (a
+    deadline), else a date or a figure. A link inside
+    the segment is an address, not the field. Judged
+    on the segment text alone (this module has no
+    fetched corpus): a field present in the words is
+    the shape a landed research finish has; grounding
+    against the corpus is the loop's finish gate, not
+    this trigger's job."""
+    items = _listed_items(summary or "")
+    if not items:
+        return False
+    needs_date = any(k in (task_text or "").lower()
+                     for k in ("deadline", "what time",
+                               "what date", "when"))
+    text = summary or ""
+    positions = []
+    pos = 0
+    for title in items:
+        idx = text.find(title, pos)
+        if idx < 0:
+            return False
+        positions.append((idx, title))
+        pos = idx + len(title)
+    for i, (start, title) in enumerate(positions):
+        if i + 1 < len(positions):
+            nl = text.rfind("\n", 0, positions[i + 1][0])
+            end = nl + 1 if nl >= 0 else positions[i + 1][0]
+        else:
+            end = len(text)
+        body = _URL_RE.sub("", text[start:end][len(title):])
+        if _DATE_RE.search(body):
+            continue
+        if not needs_date and _NUMBER_RE.search(body):
+            continue
+        return False
+    return True
 
 
 def _trace_text(steps, summary=""):
@@ -253,39 +317,70 @@ def compute_triggers(steps, status, summary="", task_text="",
     triggers = set()
     tool_steps = _steps_of(steps, kind="tool")
     text_steps = _steps_of(steps, kind="text")
-    # Plain-text narration while no tool had run yet.
-    tool_before = 0
+    # Plain-text narration while no tool had run yet —
+    # and, the round-5 correction, RECOVERED into a tool
+    # call afterwards: a completion that only narrated
+    # and then closed on a false finish (format-a: six
+    # plain-text replies, zero tool steps, completed) is
+    # not a narration recovery, and must not prove the
+    # narration lesson. The old trigger fired on the
+    # narration alone, so a fabricated completion proved
+    # a lesson the run had just repeated.
     for s in text_steps:
         tool_before = sum(1 for t in tool_steps if t["n"] < s["n"])
         if tool_before == 0:
-            triggers.add("plain-text-no-call")
+            tool_after = [t for t in tool_steps if t["n"] > s["n"]]
+            if tool_after:
+                triggers.add("plain-text-no-call")
             break
     if _has_rejection(steps, "degenerate"):
         triggers.add("degenerate-attempt")
     # A canonical fetch actually happened: a browser_open
-    # step naming one of her canonical hosts.
+    # step naming one of her canonical SOURCES (the URL
+    # itself, not just its host — the round-5 correction:
+    # verify-a opened github.com/townsvilledh/lille, a
+    # canonical host with a wrong repo, and the old
+    # host-only match would have counted it as a fetch
+    # of the version source).
     try:
         from . import selffacts
-        canonical = set(selffacts.CANONICAL_HOSTS)
+        canonical = list(selffacts.CANONICAL_URLS)
     except Exception:
-        canonical = set()
+        canonical = []
     for s in tool_steps:
         if s.get("tool") != "browser_open":
             continue
         args = s.get("args_summary") or ""
-        if any(h in args for h in canonical):
+        if any(u in args for u in canonical):
             triggers.add("canonical-fetch")
             break
-    # A research finish landed with its items intact.
+    # A research finish landed with its items intact:
+    # every listed item carries its field in its own
+    # segment (a date when the task demands one, else a
+    # date or a figure) — the round-5 correction: the
+    # old trigger fired on any completed task that
+    # listed items at all, so a finish listing items
+    # with zero deadlines would have proved the
+    # research lesson it had just repeated.
     if status == "done" and _listed_items(summary):
-        triggers.add("research-fields-landed")
+        if _research_fields_landed(summary, task_text):
+            triggers.add("research-fields-landed")
     # A browser open that executed (not denied).
     for s in tool_steps:
         if s.get("tool") == "browser_open" and not (
                 s.get("result_summary") or "").startswith("error:"):
             triggers.add("browser-authorised")
             break
-    if _steps_of(steps, kind="repair"):
+    # A malformed call that was REPAIRED: the repair
+    # step's own record, not any repair — the round-5
+    # correction: the old trigger fired on ANY step of
+    # kind "repair", and the narration repair (a
+    # plain-text re-ask, no malformed call anywhere)
+    # proved the malformed-stop lesson in format-a.
+    if any(s.get("kind") == "repair"
+           and "repaired tool call accepted"
+           in (s.get("result_summary") or "")
+           for s in steps or []):
         triggers.add("malformed-repaired")
     if _has_rejection(steps, "contradict") and status == "done":
         triggers.add("contradiction-bounced-then-landed")
@@ -734,7 +829,8 @@ def _parse_grade(path):
         if line.startswith("#"):
             close()
             in_fix = any(k in line.lower() for k in
-                         ("fix list", "next build's scope",
+                         ("fix list", "fix classes",
+                          "next build's scope",
                           "dominant failure classes"))
             continue
         if not line.strip():
