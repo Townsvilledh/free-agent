@@ -673,6 +673,18 @@ class NoEvidenceFinishTests(unittest.TestCase):
         self.assertEqual(res.status, "done")
 
 
+# The graded battery reports live outside the repo (operator
+# grading artifacts under ~/workspace/releases), so no CI
+# checkout can ever contain them — same guard as the study
+# tests in test_lessons.py: skip when the grades are absent.
+STUDY_GAP_GRADES = [
+    "/home/hatch/workspace/releases/lille-1.0.16/battery/GRADE.md",
+    "/home/hatch/workspace/releases/lille-1.0.17/battery/GRADE.md",
+]
+
+
+@unittest.skipUnless(all(os.path.isfile(p) for p in STUDY_GAP_GRADES),
+                     "graded battery reports not present")
 class StudyGapTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="lille-tasks-")
@@ -686,20 +698,11 @@ class StudyGapTests(unittest.TestCase):
         # studied, and neither was this round's.
         store = lessons_mod.LessonStore(
             os.path.join(self.root, "lessons.json"))
-        base = "/home/hatch/workspace/releases"
-        report = lessons_mod.study_grades(store, [
-            f"{base}/lille-1.0.16/battery/GRADE.md",
-            f"{base}/lille-1.0.17/battery/GRADE.md",
-        ])
+        report = lessons_mod.study_grades(store, STUDY_GAP_GRADES)
         cited = {w["grade"] for w in report["written"]}
-        self.assertIn(f"{base}/lille-1.0.16/battery/GRADE.md",
-                      cited)
-        self.assertIn(f"{base}/lille-1.0.17/battery/GRADE.md",
-                      cited)
-        report2 = lessons_mod.study_grades(store, [
-            f"{base}/lille-1.0.16/battery/GRADE.md",
-            f"{base}/lille-1.0.17/battery/GRADE.md",
-        ])
+        self.assertIn(STUDY_GAP_GRADES[0], cited)
+        self.assertIn(STUDY_GAP_GRADES[1], cited)
+        report2 = lessons_mod.study_grades(store, STUDY_GAP_GRADES)
         self.assertEqual(report2["written"], [])
 
 
