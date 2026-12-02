@@ -26,6 +26,9 @@ One tap, on your phone:
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no account, **no API key — ever**.
 
+Prefer a download page? The invite page carries the same APK behind
+one Download button: https://townsvilledh.github.io/free-agent/invite.html
+
 Verify your download: the APK's SHA-256 is published in `SHA256SUMS.txt` on the `apk` branch, next to the file itself.
 
 **One requirement, up front: a Fluid name.** From v0.10 Lille
@@ -154,7 +157,9 @@ Push to the public repo → **Actions → build-apk** builds the debug APK for
 free and attaches it as a workflow artifact → download and install it on the
 A12. No Android SDK is needed on the phone or on any local machine. The
 `android/` scaffold is source-complete structure; the compiled `.apk` binary
-is produced by that workflow (see android/README.md).
+is produced by that workflow (see android/README.md). The built APK is also published to the repo's `apk`
+branch and served from the invite page above, so there is always a direct
+download without digging through workflow artifacts.
 
 ## Layout
 - `DESIGN.md` — evidence-based design principles (phone-as-computer, structural perception, macros, the non-LLM sentinel, quota transparency, verify-by-state)
