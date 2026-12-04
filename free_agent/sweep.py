@@ -34,6 +34,7 @@ Report shape (standard + coverage):
 
     # Lille — sweep report
     STATUS: DONE | BLOCKED
+    Yield: OK — N unique result(s), M new | THIN — reason
     Cost: $0 — keyless routes only
     When / Topic / Query phrasings used
     ## New (N)          — [surface] title — url
@@ -126,6 +127,35 @@ def surface_web(phrasings, http_get):
             if real not in seen and title:
                 seen.add(real)
                 items.append({"title": title, "url": real, "snippet": ""})
+    return items
+
+
+def surface_web_lite(phrasings, http_get):
+    """DuckDuckGo Lite — the second web surface (v1.0.19,
+    battery fix 6): the same web, a different endpoint.
+    html.duckduckgo.com answers nothing on some runs
+    (round 6 research-a checked only devpost / github /
+    hackernews); lite.duckduckgo.com serves result links
+    from this host. Same parsing shape as surface_web,
+    against the lite page's result-link anchors."""
+    items, seen = [], set()
+    for phrase in phrasings:
+        url = "https://lite.duckduckgo.com/lite/?" + \
+            urllib.parse.urlencode({"q": phrase})
+        status, body = http_get(url)
+        if status != 200:
+            raise SurfaceError(
+                f"DuckDuckGo Lite answered HTTP {status}")
+        for href, title in re.findall(
+                r"<a[^>]*href=\"([^\"]+)\"[^>]*"
+                r"class='result-link'>(.*?)</a>", body):
+            real = _unwrap_ddg(html_mod.unescape(href))
+            title = html_mod.unescape(
+                re.sub(r"<[^>]+>", "", title)).strip()
+            if real not in seen and title:
+                seen.add(real)
+                items.append({"title": title, "url": real,
+                              "snippet": ""})
     return items
 
 
@@ -222,6 +252,7 @@ def default_surfaces(http_get, http_json):
     SurfaceError with the coverage-note reason."""
     return [
         ("web (DuckDuckGo HTML)", lambda topic, phr: surface_web(phr, http_get)),
+        ("web (DuckDuckGo Lite)", lambda topic, phr: surface_web_lite(phr, http_get)),
         ("devpost", lambda topic, phr: surface_devpost(topic, http_json)),
         ("dorahacks", lambda topic, phr: surface_dorahacks(topic, http_get)),
         ("github", lambda topic, phr: surface_github(topic, http_json)),
@@ -333,8 +364,37 @@ def run_sweep(topic, workspace_root, surfaces=None, year=None,
     known.save()
 
     status = "DONE" if checked else "BLOCKED"
+    # (v1.0.19, battery fix 6) THIN YIELD: a sweep that
+    # finds nothing — or nothing but stale-dated items
+    # (round 6 research-a: one 2018 event, zero
+    # deadlines) — says so in the report and in the
+    # observation, instead of dressing an empty result
+    # as DONE and leaving the run to wait silently. An
+    # item is stale-dated when every year its title
+    # names is before this year; undated items are not
+    # stale, they are just undated.
+    year = time.gmtime(now).tm_year
+
+    def _stale_dated(item):
+        years = [int(y) for y in re.findall(
+            r"\b(?:19|20)\d{2}\b", item.get("title") or "")]
+        return bool(years) and all(y < year for y in years)
+
+    thin_reason = None
+    if not found:
+        thin_reason = "no surface returned any result"
+    elif all(_stale_dated(it) for it in found.values()):
+        thin_reason = (f"the only {len(found)} result(s) "
+                       f"are dated before {year}")
     lines = ["# Lille — sweep report",
              f"STATUS: {status}",
+             ("Yield: THIN — " + thin_reason + ". This sweep "
+              "found nothing current — report that plainly "
+              "instead of presenting the report as a "
+              "complete result.")
+             if thin_reason is not None else
+             (f"Yield: OK — {len(found)} unique result(s), "
+              f"{len(new_items)} new"),
              COST_LINE,
              f"When: {_iso(now)}",
              f"Topic: {topic}",
@@ -383,6 +443,8 @@ def run_sweep(topic, workspace_root, surfaces=None, year=None,
     summary = {"status": status, "new": len(new_items),
                "known": len(known_items), "checked": checked,
                "not_checked": not_checked, "phrasings": phrasings,
+               "thin": thin_reason is not None,
+               "thin_reason": thin_reason,
                "report_file": fn, "record_size": len(known)}
     return report, summary
 
@@ -393,6 +455,9 @@ def validate_sweep_report(text):
     problems = []
     if not re.search(r"^STATUS: (DONE|BLOCKED)$", text or "", re.M):
         problems.append("missing/invalid STATUS line")
+    if not re.search(r"^Yield: (OK|THIN) — ", text or "", re.M):
+        problems.append("missing Yield line (a thin sweep "
+                        "must say so, bar 9)")
     if COST_LINE not in (text or ""):
         problems.append("missing Cost line (bar 1)")
     if "Query phrasings used:" not in (text or ""):

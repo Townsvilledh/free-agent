@@ -299,6 +299,12 @@ _URL_RE = re.compile(r"https?://[^\s)\]<>\"']+")
 # code and printed the value. Only these can outrank a claim.
 EXECUTION_TOOLS = ("run_python", "run_tests")
 
+# Tools that FETCH a source: an executed step naming one of
+# these is a fetch attempt (a malformed, denied or written
+# call is not — nothing was fetched).
+_FETCH_TOOLS = ("browser_open", "browser_read", "web_search",
+                "sweep")
+
 
 def extract_dates(text):
     """All dates a text asserts, as (start, end, iso) spans —
@@ -704,13 +710,40 @@ def _segment_numbers(segment):
 _SEGMENT_SPLIT_RE = re.compile(r"[\n;]+|(?<=[.!?])\s+")
 
 
+def _anchor_number(segment, nums):
+    """The number a numeric segment's assertion is ABOUT:
+    its first number that is not a percentage. A rate
+    (0.5%) is a parameter shared by every sub-answer in
+    the segment, not the subject of any one of them —
+    anchoring on it matches the $30 fee against the $2
+    cap across amounts (round 6 numbers-a: the summary's
+    "0.5% … capped at $2: On $30, the fee is $0.15"
+    anchored on 0.5 and was bounced against the working's
+    "… capped at $2" result). The anchor is the first
+    amount or quantity the segment names; when every
+    number in the segment is a rate, the first number
+    stands."""
+    spans = [(a, b) for a, b, _ in extract_dates(segment)]
+    for m in _NUMBER_RE.finditer(segment):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        n = _norm_number(m.group(0))
+        if not n:
+            continue
+        if segment[m.end():m.end() + 2].lstrip().startswith("%"):
+            continue
+        return n
+    return nums[0] if nums else None
+
+
 def _assertion_segments(text):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
     carrying at least two numbers and at most twelve (a
     long table row asserts nothing single). The anchor is
-    the segment's first number — the quantity the
-    calculation starts from; the result is its last."""
+    the segment's first number that is not a percentage —
+    the amount the calculation is about (see
+    _anchor_number); the result is its last."""
     out = []
     for seg in _SEGMENT_SPLIT_RE.split(text or ""):
         seg = seg.strip()
@@ -719,17 +752,26 @@ def _assertion_segments(text):
         nums = _segment_numbers(seg)
         if len(nums) < 2 or len(nums) > 12:
             continue
-        out.append((nums[0], nums[-1], set(nums), seg))
+        out.append((_anchor_number(seg, nums), nums[-1],
+                    set(nums), seg))
     return out
 
 
 def number_contradiction(summary, state):
-    """(anchor, summary_value, other_value, quote) when a
-    summary segment and another segment — elsewhere in the
-    summary, or in the run's produced content — share an
-    anchor and at least one further number yet assert
-    different results: the numbers-a shape (headline
-    figures contradicted by the run's own closing working).
+    """(anchor, summary_value, other_value, other_segment,
+    summary_segment) when a summary segment and another
+    segment — elsewhere in the summary, or in the run's
+    produced content — share an anchor and at least one
+    further number yet assert different results: the
+    numbers-a shape (headline figures contradicted by
+    the run's own closing working). The anchor is the
+    amount the segment is about (see _anchor_number),
+    so values are compared per amount, not
+    first-number-vs-any-number: a finish stating the
+    capped value ("$15, which is capped at $2") answers
+    $2 for $3,000, and is not bounced against the $30
+    fee. Both segments are returned so the bounce can
+    name the actual values per part.
     """
     summary_segs = _assertion_segments(summary)
     if not summary_segs:
@@ -737,7 +779,7 @@ def number_contradiction(summary, state):
     others = list(summary_segs)
     for text in _produced_texts(state):
         others += _assertion_segments(text)
-    for i, (anchor, result, numset, _seg) in enumerate(summary_segs):
+    for i, (anchor, result, numset, seg) in enumerate(summary_segs):
         if result == anchor:
             continue
         for j, (o_anchor, o_result, o_numset, o_seg) in enumerate(others):
@@ -764,7 +806,7 @@ def number_contradiction(summary, state):
                 continue
             if result not in o_numset and o_result not in numset:
                 continue
-            return anchor, result, o_result, o_seg
+            return anchor, result, o_result, o_seg, seg
     return None
 
 
@@ -899,11 +941,23 @@ def finish_consistency(state, summary):
                 f"working says: \"{_summarise(quote, 160)}\"")
     num = number_contradiction(summary, state)
     if num:
-        anchor, mine, other, quote = num
-        return (f"for the calculation starting from "
-                f"{anchor}, your summary states {mine}, but "
-                f"your own working states {other}: "
-                f"\"{_summarise(quote, 160)}\"")
+        anchor, mine, other, quote, mine_seg = num
+        # The bounce names the actual values per part —
+        # both segments quoted, each with its answer —
+        # so the model can rephrase the summary to the
+        # value its steps show instead of repeating the
+        # identical finish (round 6 numbers-a: the old
+        # bounce garbled the mismatch as "your summary
+        # states 0.15, but your own working states 2"
+        # with no part named, and she re-sent the same
+        # finish verbatim).
+        return (f"for {anchor}, your summary says "
+                f"\"{_summarise(mine_seg, 160)}\" (answer "
+                f"{mine}), but your own working says "
+                f"\"{_summarise(quote, 160)}\" (answer "
+                f"{other}) — correct the summary to the "
+                "value your steps show for that part, or "
+                "redo the step that settles it")
     unsourced = unsourced_items(summary, state)
     if unsourced:
         return ("your report lists item(s) that no source "
@@ -1098,6 +1152,39 @@ def degenerate_finish(state, summary, outputs, guarded=False):
                 f"(\"{_summarise(steer, 120)}\") — a finish must "
                 "state what was done and what was found, in your "
                 "own words")
+    # (e) DEGENERATE REPETITION (v1.0.19, battery fix 1):
+    # the summary itself repeats one line three or more
+    # times — code-a's ~30x repeated line closed
+    # `completed` because the deterministic close never
+    # judged the summary's own shape. A finish whose
+    # summary is one line repeated is not a report, and
+    # the deterministic close must not rescue it. The
+    # second leg is the same shape across the run:
+    # files-b's line repeats once per reply, never three
+    # times inside one summary, but three times across
+    # the run's no-call replies — still degenerate,
+    # unless the summary carries a result (it names a
+    # file this run produced, or states a value the
+    # run's own steps computed), in which case it is a
+    # completion statement that happens to repeat an
+    # earlier narration line.
+    rep = _repeated_unit(summary)
+    if rep is None:
+        counts = state.get("no_call_unit_counts") or {}
+        for unit in _reply_units(summary):
+            if counts.get(unit, 0) >= _UNIT_REPEAT_THRESHOLD:
+                rep = (unit, counts[unit])
+                break
+        if rep is not None and _reply_carries_result(
+                state, summary):
+            rep = None
+    if rep is not None:
+        unit, count = rep
+        return ("the summary repeats the same line "
+                f"{count} times (\"{_summarise(unit, 120)}\") — "
+                "a finish must state what was done and what "
+                "was found, in your own words, not repeat "
+                "one line")
     claimed = [o for o in (outputs or [])
                if not os.path.basename(o or "").startswith("_lille_")]
     # (b) No answer carried. This rule is for a finish
@@ -1460,6 +1547,100 @@ def _norm_reply(content):
     one case, one spacing — the same words repeated are
     the same reply, whatever the wrapping."""
     return " ".join((content or "").split()).lower()
+
+
+# ---------- cross-step degenerate repetition (v1.0.19, fix 1) ----------
+# Battery round 6's narration changed shape again: code-a
+# closed `completed` with a ~30x repeated line as its
+# summary, and files-b looped "i can't get the files"
+# with tool calls interspersed, so the consecutive
+# plain-text counter never fired and no repair was
+# recorded. Two shapes, one mechanism: a repeated UNIT
+# — a normalised sentence/line — counted RUN-WIDE, not
+# per consecutive streak, and not only within one reply.
+# A unit is the model's own words, normalised the way
+# _norm_reply normalises a whole reply (one line, one
+# case, one spacing, a leading speaker label stripped);
+# no phrase is ever listed.
+
+_UNIT_MIN_LEN = 12
+_UNIT_REPEAT_THRESHOLD = 3
+
+
+def _norm_unit(unit):
+    """One sentence/line normalised for identity: lower
+    case, one spacing, a leading bullet or speaker label
+    ("Lille:", "Note:") stripped — the same words are
+    the same unit whatever the wrapping."""
+    text = " ".join((unit or "").split()).lower()
+    text = re.sub(r"^[-*•]\s*", "", text)
+    text = re.sub(r"^[a-z][a-z0-9_-]{0,20}:\s*", "", text)
+    return text.strip()
+
+
+def _reply_units(content):
+    """The normalised units of a no-call reply: its
+    sentences and lines, long enough to be a claim
+    (short acknowledgements never count)."""
+    units = []
+    for line in (content or "").splitlines():
+        for sent in re.split(r"(?<=[.!?])\s+", line):
+            norm = _norm_unit(sent)
+            if len(norm) >= _UNIT_MIN_LEN:
+                units.append(norm)
+    return units
+
+
+def _repeated_unit(text):
+    """(unit, count) for the most-repeated unit inside one
+    text, when it repeats at least three times — a single
+    reply (or finish summary) degenerating into one line
+    — else None."""
+    counts = {}
+    for unit in _reply_units(text):
+        counts[unit] = counts.get(unit, 0) + 1
+    best = None
+    for unit, count in counts.items():
+        if count >= _UNIT_REPEAT_THRESHOLD and (
+                best is None or count > best[1]):
+            best = (unit, count)
+    return best
+
+
+def _count_no_call_units(state, content):
+    """Count this no-call reply's units run-wide; returns
+    (unit, count) for the first unit to reach the repeat
+    threshold, else None. Occurrences are counted, not
+    replies — a single reply repeating one line thirty
+    times is already degenerate. The counts ride the
+    checkpoint, so a resumed run keeps them."""
+    counts = state.setdefault("no_call_unit_counts", {})
+    hit = None
+    for unit in _reply_units(content):
+        counts[unit] = counts.get(unit, 0) + 1
+        if counts[unit] >= _UNIT_REPEAT_THRESHOLD and hit is None:
+            hit = (unit, counts[unit])
+    return hit
+
+
+def _reply_carries_result(state, content):
+    """A no-call reply that states a result: it names a
+    file this run produced, or asserts a date or a
+    number — right or wrong (the finish gates judge
+    correctness; the date-correction close exists
+    precisely for a stated value the tool evidence
+    contradicts). Such a reply is a completion
+    statement, not narration — the repetition ladder
+    does not escalate it. A reply asserting nothing
+    at all is narration, however often repeated."""
+    low = (content or "").lower()
+    for rel in state.get("produced", []) or []:
+        base = os.path.basename(rel or "").lower()
+        if base and base in low:
+            return True
+    if extract_dates(content or ""):
+        return True
+    return bool(_asserted_numbers(content or ""))
 
 
 # ---------- pseudo-tool-call text (v1.0.15, class 3) ----------
@@ -2068,6 +2249,12 @@ class TaskLoop:
                 "premise_steered", False),
             "no_call_texts": list(
                 state.get("no_call_texts", [])),
+            # v1.0.19: the run-wide no-call unit counts
+            # (fix 1) ride the checkpoint for the same
+            # reason — a resumed run must not forget
+            # which lines it already repeated.
+            "no_call_unit_counts": dict(
+                state.get("no_call_unit_counts", {})),
             "browser_domains": state.get("browser_domains", []),
             "ts": self.clock(),
         }
@@ -2149,6 +2336,8 @@ class TaskLoop:
             # v1.0.18 ledgers (classes 1 + 2 + 5 + 7).
             "verify_steered": False, "premise_steered": False,
             "no_call_texts": [],
+            # v1.0.19 ledger (fix 1).
+            "no_call_unit_counts": {},
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -2221,6 +2410,10 @@ class TaskLoop:
                 "premise_steered", False),
             "no_call_texts": list(
                 snap.get("no_call_texts") or []),
+            # v1.0.19 ledger; pre-1.0.19 checkpoints simply
+            # start it empty.
+            "no_call_unit_counts": dict(
+                snap.get("no_call_unit_counts") or {}),
         }
         if state["baseline"] is None:
             state["baseline"] = self._snapshot(state["task_dir"])
@@ -2609,10 +2802,16 @@ class TaskLoop:
         tries a non-canonical host gets the canonical
         source named once, mid-run — the finish-time
         bounce never fires because she never finishes.
-        Fires once per run (the flag rides the
-        checkpoint); the source named is the task's own
-        subject (version.json for a version question, the
-        registry for a registry question)."""
+        (v1.0.19, fix 2) The steer must also fire on a
+        ZERO-FETCH stall: a verify-shaped task with no
+        fetch attempt at all by mid-run (round 6
+        verify-a: narration, a repair, then a
+        hallucinated tool — never one fetch) gets the
+        same steer, not only runs that already tried a
+        wrong host. Fires once per run (the flag rides
+        the checkpoint); the source named is the task's
+        own subject (version.json for a version
+        question, the registry for a registry question)."""
         if state.get("verify_steered"):
             return
         if not _verify_shaped(state):
@@ -2634,8 +2833,19 @@ class TaskLoop:
             and not any(h in (s.args_summary or "")
                         for h in selffacts.CANONICAL_HOSTS)
             for s in steps)
+        # (v1.0.19, fix 2) ZERO-FETCH STALL: the run has
+        # progressed (three recorded steps of any kind)
+        # without one fetch attempt — no browser_open,
+        # browser_read, web_search or sweep executed —
+        # so nothing has been fetched to steer from. A
+        # malformed or denied attempt is not an executed
+        # fetch, and a pseudo-call is not one either.
+        fetch_attempts = [s for s in tool_steps
+                          if s.tool in _FETCH_TOOLS]
+        zero_fetch_stall = (not fetch_attempts
+                            and len(steps) >= 3)
         if not (denied_browser or wrong_host_open
-                or len(tool_steps) >= 2):
+                or len(tool_steps) >= 2 or zero_fetch_stall):
             return
         state["verify_steered"] = True
         messages.append({"role": "user", "content":
@@ -2688,6 +2898,54 @@ class TaskLoop:
                          nudged=nudged,
                          narration_repairs=narration_repairs)
             self._checkpoint(state)
+
+        def escalate_repetition(rep_hit, content):
+            """(v1.0.19, battery fix 1) CROSS-STEP
+            DEGENERATE REPETITION: the same no-call line
+            repeated across the run — with tool calls
+            interspersed, so the consecutive counter never
+            fired — escalates on the narration ladder: one
+            repair re-ask while it is unspent, an honest
+            stop once it is spent. A reply that carries a
+            result is a completion statement, not
+            narration, and does not escalate. Returns
+            "repair", "stop", or None; the caller
+            continues or breaks on the return."""
+            nonlocal narration_repairs, nudged, result
+            if rep_hit is None:
+                return None
+            unit, count = rep_hit
+            if _reply_carries_result(state, content):
+                return None
+            if narration_repairs < TaskLoop.MAX_NARRATION_REPAIRS:
+                narration_repairs += 1
+                nudged = 0
+                record("repair", result_summary=
+                       "repeated no-call text across the run "
+                       f"(\"{_summarise(unit, 80)}\" x{count}); "
+                       "repair re-ask restating the tool format")
+                messages.append({"role": "assistant",
+                                 "content": content or ""})
+                messages.append({"role": "user", "content":
+                                TaskLoop.NARRATION_REPAIR_TEXT})
+                sync()
+                return "repair"
+            record("stop", result_summary=
+                   "degenerate repetition: the same no-call "
+                   f"line (\"{_summarise(unit, 80)}\") came back "
+                   f"{count} times across the run after the "
+                   "repair re-ask; stopping honestly")
+            result = TaskResult(
+                "stopped",
+                "Stopped: the same plain-text line came back "
+                "again after the repair re-ask restating the "
+                "tool format, so no real call is coming. "
+                "Nothing further was executed and no result "
+                "is claimed.",
+                task_dir, task_id, steps,
+                provider=reply.get("provider"))
+            sync()
+            return "stop"
 
         self._checkpoint(state)
         # RESUME STEER (v1.0.14): a resumed run is told, once,
@@ -3067,6 +3325,11 @@ class TaskLoop:
                         sync()
                         break
                     state.setdefault("no_call_texts", []).append(norm)
+                    # (v1.0.19, battery fix 1) Run-wide unit
+                    # counts: a written call repeated across
+                    # the run counts even with real tool
+                    # calls between the repeats.
+                    rep_hit = _count_no_call_units(state, content)
                     if not any(s.kind == "tool" for s in steps) \
                             and narration_repairs < \
                             TaskLoop.MAX_NARRATION_REPAIRS \
@@ -3083,6 +3346,17 @@ class TaskLoop:
                                         TaskLoop.NARRATION_REPAIR_TEXT})
                         sync()
                         continue
+                    # (v1.0.19, battery fix 1) The same
+                    # written line repeated across the run
+                    # escalates on the narration ladder even
+                    # when tool calls intersperse — the
+                    # consecutive counter above never sees
+                    # it.
+                    esc = escalate_repetition(rep_hit, content)
+                    if esc == "repair":
+                        continue
+                    if esc == "stop":
+                        break
                     if pseudo_count >= TaskLoop.MAX_PSEUDO_CALLS:
                         record("stop", result_summary=
                                "repeated pseudo-tool-call text; "
@@ -3107,6 +3381,13 @@ class TaskLoop:
                         "block {\"tool\": \"" + pseudo + "\", "
                         "\"args\": {...}}. Do not narrate "
                         "actions; execute them."})
+                    # (v1.0.19, fix 2) The mid-run verify
+                    # steer is evaluated here too: a
+                    # no-call iteration never reaches the
+                    # call-loop call site below, and a
+                    # zero-fetch stall is exactly a run of
+                    # no-call replies.
+                    self._maybe_verify_steer(state, messages)
                     sync()
                     continue
                 # No tool call at all: refusal? plain-text ending?
@@ -3150,6 +3431,11 @@ class TaskLoop:
                     break
                 if norm:
                     state.setdefault("no_call_texts", []).append(norm)
+                # (v1.0.19, battery fix 1) Run-wide unit
+                # counts: the same line repeated across the
+                # run counts even with real tool calls
+                # between the repeats.
+                rep_hit = _count_no_call_units(state, content)
                 # PENDING FINISH (v1.0.14, fix 1): a plain-text
                 # reply AFTER real tool work is her completion
                 # statement in words. Record it — summary in
@@ -3176,6 +3462,13 @@ class TaskLoop:
                         "evidence, and routes in the task that you have not tried "
                         "yet are still open to you."})
                     record("text", result_summary="plain-text reply; nudged to use tools/finish")
+                    # (v1.0.19, fix 2) The mid-run verify
+                    # steer is evaluated here too: a
+                    # no-call iteration never reaches the
+                    # call-loop call site below, and a
+                    # zero-fetch stall is exactly a run of
+                    # no-call replies.
+                    self._maybe_verify_steer(state, messages)
                     sync()
                     continue
                 # NARRATION REPAIR (v1.0.17, battery fix 2):
@@ -3199,6 +3492,18 @@ class TaskLoop:
                                     TaskLoop.NARRATION_REPAIR_TEXT})
                     sync()
                     continue
+                # (v1.0.19, battery fix 1) CROSS-STEP
+                # DEGENERATE REPETITION: the same line
+                # repeated across the run escalates on the
+                # narration ladder even when tool calls
+                # intersperse — the consecutive counter
+                # above never sees it (files-b looped "i
+                # can't get the files" between reads).
+                esc = escalate_repetition(rep_hit, content)
+                if esc == "repair":
+                    continue
+                if esc == "stop":
+                    break
                 done = self._try_deterministic_finish(state)
                 if done is not None:
                     result = done
@@ -3313,6 +3618,28 @@ class TaskLoop:
                 allowed, reason = self.sentinel.check(name, args, task_dir)
                 if not allowed:
                     obs = f"SENTINEL DENIED: {reason}"
+                    # (v1.0.19, battery fix 5) UNKNOWN-TOOL
+                    # HALLUCINATION: a call to a tool that
+                    # does not exist (round 6 verify-a's
+                    # `LFM`) must not end the run on the
+                    # bare denial — the denial re-asserts
+                    # the allowed tool list and invites a
+                    # repair into a real tool. A real tool
+                    # denied on its arguments (a domain
+                    # outside the allowlist) keeps its own
+                    # reason — the list would not repair it.
+                    if name not in tasktools.HANDLERS \
+                            and name != tasktools.FINISH:
+                        allowed_tools = ", ".join(
+                            sorted(tasktools.ALLOWLIST))
+                        obs += (f". No such tool exists — the "
+                                "tools you can call in this task "
+                                f"are: {allowed_tools}. Re-emit "
+                                "this step as a call to one of "
+                                "those tools, with arguments as "
+                                "valid JSON matching that tool's "
+                                "schema, or call finish with "
+                                "your answer.")
                     record("sentinel-denied", name,
                            tasktools.args_summary(name, args), obs)
                     self._observe(messages, c, obs)

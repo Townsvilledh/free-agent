@@ -701,11 +701,20 @@ def _h_sweep(task_dir, args):
                         for c in summary["checked"]) or "none"
     missed = ", ".join(n["surface"] for n in summary["not_checked"]) \
         or "none"
-    return (f"SWEEP_{summary['status']}: new={summary['new']} "
-            f"already_known={summary['known']} "
-            f"surfaces_checked=[{checked}] not_checked=[{missed}] "
-            "full report (with the mandatory coverage note) written "
-            "to sweep-report.md")
+    obs = (f"SWEEP_{summary['status']}: new={summary['new']} "
+           f"already_known={summary['known']} "
+           f"surfaces_checked=[{checked}] not_checked=[{missed}] "
+           "full report (with the mandatory coverage note) written "
+           "to sweep-report.md")
+    if summary.get("thin"):
+        # (v1.0.19, battery fix 6) A thin sweep says so in
+        # the observation itself — the model must report
+        # the thin yield plainly instead of waiting
+        # silently on a report that holds nothing current.
+        obs += (f" THIN SWEEP — {summary['thin_reason']}. "
+                "Say so plainly in your answer instead of "
+                "presenting this report as a complete result.")
+    return obs
 
 def _h_git_clone(task_dir, args):
     return gittools.clone(task_dir, args.get("url", ""))

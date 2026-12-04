@@ -358,10 +358,38 @@ object FinishChecks {
                 if (n.isNotEmpty()) nums.add(n)
             }
             if (nums.size < 2 || nums.size > 12) continue
-            out.add(Segment(nums.first(), nums.last(),
+            out.add(Segment(anchorNumber(stripped, nums), nums.last(),
                 nums.toSet(), seg))
         }
         return out
+    }
+
+    /** The number a numeric segment's assertion is ABOUT:
+     *  its first number that is not a percentage (v1.0.19,
+     *  battery fix 3 — the core's _anchor_number). A rate
+     *  (0.5%) is a parameter shared by every sub-answer in
+     *  the segment, not the subject of any one of them —
+     *  anchoring on it matches the $30 fee against the $2
+     *  cap across amounts (round 6 numbers-a: the summary's
+     *  "0.5% … capped at $2: On $30, the fee is $0.15"
+     *  anchored on 0.5 and was bounced against the working's
+     *  "… capped at $2" result). The anchor is the first
+     *  amount or quantity the segment names; when every
+     *  number in the segment is a rate, the first number
+     *  stands. */
+    private fun anchorNumber(
+        stripped: String, nums: List<String>
+    ): String {
+        for (m in NUMBER_RE.findAll(stripped)) {
+            var n = m.value.replace(",", "").trimEnd('.')
+            if ('.' in n) n = n.trimEnd('0').trimEnd('.')
+            if (n.isEmpty()) continue
+            val after = stripped.substring(m.range.last + 1)
+                .trimStart()
+            if (after.startsWith("%")) continue
+            return n
+        }
+        return nums.first()
     }
 
     /** The anchored-number contradiction between the
@@ -398,10 +426,13 @@ object FinishChecks {
                 ) {
                     continue
                 }
-                return "for the calculation starting from " +
-                    "${s.anchor}, your summary states " +
-                    "${s.result}, but your own working states " +
-                    "${o.result}: \"${o.text.take(160)}\""
+                return "for ${s.anchor}, your summary says " +
+                    "\"${s.text.take(160)}\" (answer " +
+                    "${s.result}), but your own working says " +
+                    "\"${o.text.take(160)}\" (answer " +
+                    "${o.result}) — correct the summary to the " +
+                    "value your steps show for that part, or " +
+                    "redo the step that settles it"
             }
         }
         return null
@@ -677,7 +708,14 @@ object FinishChecks {
      *  produced file paths to their contents.
      *  [taskText] feeds the demanded-figure/date
      *  branch of (b); callers that do not have it pass
-     *  "" and that branch stands down. */
+     *  "" and that branch stands down. (e) the summary
+     *  repeats one line three or more times — inside
+     *  itself, or across the run's no-call replies
+     *  ([noCallUnitCounts] carries the run-wide counts)
+     *  — unless the summary carries a result (it names
+     *  a file this run produced, or states a value),
+     *  in which case it is a completion statement that
+     *  happens to repeat an earlier narration line. */
     fun degenerateReason(
         summary: String,
         claimedOutputs: List<String>,
@@ -685,7 +723,8 @@ object FinishChecks {
         producedContents: Map<String, String>,
         observations: List<String>,
         steerTexts: List<String>,
-        taskText: String = ""
+        taskText: String = "",
+        noCallUnitCounts: Map<String, Int> = emptyMap()
     ): String? {
         if (summary.isBlank()) {
             return "your finish summary is empty — a finish " +
@@ -697,6 +736,43 @@ object FinishChecks {
                 "own steer text (\"${echo.take(120)}\") instead " +
                 "of reporting what this task produced — a " +
                 "steer is not a report"
+        }
+        // (e) DEGENERATE REPETITION (v1.0.19, battery
+        // fix 1): the summary itself repeats one line
+        // three or more times — code-a's repeated line
+        // closed `completed` because the deterministic
+        // close never judged the summary's own shape. The
+        // second leg is the same shape across the run:
+        // files-b's line repeats once per reply, never
+        // three times inside one summary, but three times
+        // across the run's no-call replies — still
+        // degenerate, unless the summary carries a result
+        // (it names a file this run produced, or states a
+        // value), in which case it is a completion
+        // statement that happens to repeat an earlier
+        // narration line.
+        var rep = repeatedUnit(summary)
+        if (rep == null) {
+            for (unit in replyUnits(summary)) {
+                val count = noCallUnitCounts[unit] ?: 0
+                if (count >= UNIT_REPEAT_THRESHOLD) {
+                    rep = unit to count
+                    break
+                }
+            }
+            if (rep != null &&
+                replyCarriesResult(summary, producedOutputs)
+            ) {
+                rep = null
+            }
+        }
+        if (rep != null) {
+            val (unit, count) = rep
+            return "the summary repeats the same line " +
+                "$count times (\"${unit.take(120)}\") — a " +
+                "finish must state what was done and what " +
+                "was found, in your own words, not repeat " +
+                "one line"
         }
         if (claimedOutputs.isEmpty()) {
             val assertedDates = extractDates(summary)
@@ -1064,6 +1140,142 @@ object FinishChecks {
         content.lowercase()
             .replace(Regex("""\s+"""), " ").trim()
 
+    // ---- v1.0.19 (battery round 6, class 1): CROSS-STEP
+    // DEGENERATE REPETITION. The consecutive counter
+    // never saw round 6's files-b — the same narration
+    // line returned once per reply, with real tool calls
+    // interspersed — and code-a's completion statement
+    // repeated one line ~30 times inside a single reply.
+    // The unit is one sentence or line of a no-call
+    // reply, normalised (lower case, one spacing, a
+    // leading bullet or speaker label stripped) and long
+    // enough to be a claim; short acknowledgements never
+    // count. The core's _reply_units / _repeated_unit /
+    // _count_no_call_units / _reply_carries_result, kept
+    // literal here. ----
+
+    /** A unit must be at least this long to count. */
+    const val UNIT_MIN_LEN = 12
+
+    /** Occurrences of one unit that make it degenerate. */
+    const val UNIT_REPEAT_THRESHOLD = 3
+
+    /** One sentence/line normalised for identity: lower
+     *  case, one spacing, a leading bullet or speaker
+     *  label ("Lille:", "Note:") stripped — the same
+     *  words are the same unit whatever the wrapping. */
+    fun normUnit(unit: String): String {
+        var text = unit.lowercase()
+            .replace(Regex("""\s+"""), " ").trim()
+        text = text.replace(Regex("""^[-*•]\s*"""), "")
+        text = text.replace(
+            Regex("""^[a-z][a-z0-9_-]{0,20}:\s*"""), "")
+        return text.trim()
+    }
+
+    /** The normalised units of a no-call reply: its
+     *  sentences and lines, long enough to be a claim. */
+    fun replyUnits(content: String): List<String> {
+        val out = mutableListOf<String>()
+        for (line in content.split("\n")) {
+            for (sent in line.split(
+                Regex("""(?<=[.!?])\s+"""))) {
+                val norm = normUnit(sent)
+                if (norm.length >= UNIT_MIN_LEN) out.add(norm)
+            }
+        }
+        return out
+    }
+
+    /** (unit, count) for the most-repeated unit inside one
+     *  text, when it repeats at least three times — a
+     *  single reply (or finish summary) degenerating
+     *  into one line — else null. */
+    fun repeatedUnit(text: String): Pair<String, Int>? {
+        val counts = linkedMapOf<String, Int>()
+        for (unit in replyUnits(text)) {
+            counts[unit] = (counts[unit] ?: 0) + 1
+        }
+        var best: Pair<String, Int>? = null
+        for ((unit, count) in counts) {
+            if (count >= UNIT_REPEAT_THRESHOLD &&
+                (best == null || count > best.second)
+            ) {
+                best = unit to count
+            }
+        }
+        return best
+    }
+
+    /** A no-call reply that states a result: it names a
+     *  file this run produced, or asserts a date or a
+     *  number — right or wrong (the finish gates judge
+     *  correctness; the date-correction close exists
+     *  precisely for a stated value the tool evidence
+     *  contradicts). Such a reply is a completion
+     *  statement, not narration — the repetition ladder
+     *  does not escalate it. A reply asserting nothing
+     *  at all is narration, however often repeated. */
+    fun replyCarriesResult(
+        content: String, producedOutputs: List<String>
+    ): Boolean {
+        val low = content.lowercase()
+        if (producedOutputs.any { rel ->
+                val base = rel.substringAfterLast('/')
+                base.isNotEmpty() && base.lowercase() in low
+            }
+        ) return true
+        if (extractDates(content).isNotEmpty()) return true
+        return numericLiterals(content).isNotEmpty()
+    }
+
+    /** Count this no-call reply's units run-wide; returns
+     *  (unit, count) for the first unit to reach the
+     *  repeat threshold, else null. Occurrences are
+     *  counted, not replies — a single reply repeating
+     *  one line thirty times is already degenerate. The
+     *  counts ride the record, so a resumed run keeps
+     *  them. */
+    fun countNoCallUnits(
+        counts: MutableMap<String, Int>, content: String
+    ): Pair<String, Int>? {
+        var hit: Pair<String, Int>? = null
+        for (unit in replyUnits(content)) {
+            val n = (counts[unit] ?: 0) + 1
+            counts[unit] = n
+            if (n >= UNIT_REPEAT_THRESHOLD && hit == null) {
+                hit = unit to n
+            }
+        }
+        return hit
+    }
+
+    /** Whether the run has stalled with zero fetch
+     *  attempts by mid-run (v1.0.19, battery fix 2 —
+     *  the core's zero-fetch trigger for the verify
+     *  steer): no executed fetch step (browser open /
+     *  read, web search) and at least six messages on
+     *  the record (three steps in). Malformed, denied
+     *  and pseudo calls are not fetch attempts — only
+     *  a tool result from a fetch tool counts. */
+    fun zeroFetchStall(
+        observations: List<String>, messageCount: Int
+    ): Boolean {
+        if (messageCount < 6) return false
+        return observations.none { obs ->
+            val isFetch = obs.startsWith("Tool result (browser_open)") ||
+                obs.startsWith("Tool result (browser_read)") ||
+                obs.startsWith("Tool result (web_search)")
+            if (!isFetch) return@none false
+            // A sentinel denial is an authorisation answer,
+            // not a fetch attempt — the run still stalled
+            // with zero fetches.
+            val body = obs.substringAfter("): ", "")
+            !(body.startsWith("error: SENTINEL") ||
+                "allowlist" in body.lowercase())
+        }
+    }
+
     /** One listed item with its own segment: (title,
      *  segment text) for a heading title, a bold-led
      *  list entry, or a link-carrying list line, the
@@ -1260,6 +1472,14 @@ object MalformedRepair {
      *  an identical repeat after the repair re-ask
      *  escalates to an honest park. */
     const val NO_CALL_TEXTS_FIELD = "noCallTexts"
+
+    /** Record field for the run-wide no-call unit counts
+     *  (v1.0.19, battery fix 1): the occurrence count of
+     *  each sentence/line unit across the run's no-call
+     *  replies — a line that returns across replies,
+     *  even with tool calls interspersed, escalates
+     *  the way a consecutive repeat does. */
+    const val NO_CALL_UNIT_COUNTS_FIELD = "noCallUnitCounts"
 
     /** Plain-text replies with zero tool calls that earn
      *  the one repair re-ask. */

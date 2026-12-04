@@ -1462,7 +1462,9 @@ class TaskRunner(private val context: Context) {
                     producedContentsFor(id, producedNow),
                     finishObservations,
                     FinishChecks.loopSteerTexts(messages, text),
-                    text
+                    text,
+                    noCallUnitCounts =
+                        noCallUnitCountsOf(store.get(id) ?: task)
                 )
                 if (degenerate != null) {
                     if (!bounceFinishOnce(
@@ -2119,16 +2121,46 @@ class TaskRunner(private val context: Context) {
             MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, false)
         val prior = noCallTextsOf(freshRecord)
         val norm = FinishChecks.normReply(content)
+        // Cross-step repetition (v1.0.19, battery fix 1):
+        // count this reply's units run-wide — a line that
+        // returns across replies, even with tool calls
+        // interspersed, is the files-b shape the
+        // consecutive counter never saw. The counts ride
+        // the record, so a resumed run keeps them.
+        val counts = noCallUnitCountsOf(freshRecord).toMutableMap()
+        val repHit = FinishChecks.countNoCallUnits(counts, content)
         store.update(id) {
             it.put(MalformedRepair.PLAIN_TEXT_STREAK_FIELD, streak)
             val arr = JSONArray()
             for (t in prior) arr.put(t)
             if (norm.isNotEmpty()) arr.put(norm)
             it.put(MalformedRepair.NO_CALL_TEXTS_FIELD, arr)
+            val countsObj = JSONObject()
+            for ((unit, n) in counts) countsObj.put(unit, n)
+            it.put(MalformedRepair.NO_CALL_UNIT_COUNTS_FIELD, countsObj)
         }
         if (repaired &&
             FinishChecks.repairIgnored(content, prior)
         ) return NoCallOutcome.PARK
+        // A repeated unit escalates the way an ignored
+        // repair does — one repair re-ask while the grant
+        // is unspent, an honest park after it — unless
+        // the reply carries a result (it names a file
+        // this run produced, or states a date or a
+        // number): a completion statement, not narration.
+        if (repHit != null &&
+            !FinishChecks.replyCarriesResult(
+                content, PendingFinish.produced(freshRecord))
+        ) {
+            if (!repaired) {
+                store.update(id) {
+                    it.put(
+                        MalformedRepair.PLAIN_TEXT_REPAIR_FIELD, true)
+                }
+                return NoCallOutcome.REPAIR
+            }
+            return NoCallOutcome.PARK
+        }
         if (streak >= MalformedRepair.PLAIN_TEXT_REPAIR_AFTER &&
             !repaired
         ) {
@@ -2148,6 +2180,22 @@ class TaskRunner(private val context: Context) {
         for (i in 0 until arr.length()) {
             val t = arr.optString(i)
             if (t.isNotEmpty()) out.add(t)
+        }
+        return out
+    }
+
+    /** The run-wide no-call unit counts from a record. */
+    private fun noCallUnitCountsOf(
+        record: JSONObject
+    ): Map<String, Int> {
+        val obj = record.optJSONObject(
+            MalformedRepair.NO_CALL_UNIT_COUNTS_FIELD)
+            ?: return emptyMap()
+        val out = mutableMapOf<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optInt(k)
         }
         return out
     }
@@ -2182,9 +2230,14 @@ class TaskRunner(private val context: Context) {
      *  Fires once per run (record flag), when no
      *  canonical URL has been fetched yet and any of: a
      *  browser step was denied, a browser_open landed
-     *  on a non-canonical host, or at least two tool
-     *  steps ran without a canonical fetch. Returns
-     *  true when a steer was appended. */
+     *  on a non-canonical host, at least two tool
+     *  steps ran without a canonical fetch, or (v1.0.19,
+     *  battery fix 2) the run has stalled with zero
+     *  fetch attempts by mid-run — the class-5 steer
+     *  must fire on no-attempt stalls, not only
+     *  wrong-host attempts (round 6 verify-a narrated
+     *  with no fetch at all). Returns true when a steer
+     *  was appended. */
     private fun maybeVerifySteer(
         id: String, task: JSONObject, text: String,
         messages: JSONArray
@@ -2208,7 +2261,11 @@ class TaskRunner(private val context: Context) {
                     it.lowercase() in obs.lowercase()
                 }
         }
-        if (!denied && !nonCanonicalOpen && observations.size < 2) {
+        val zeroFetchStall = FinishChecks.zeroFetchStall(
+            observations, messages.length())
+        if (!denied && !nonCanonicalOpen && !zeroFetchStall &&
+            observations.size < 2
+        ) {
             return false
         }
         messages.put(JSONObject().put("role", "user").put(
@@ -2351,7 +2408,8 @@ class TaskRunner(private val context: Context) {
                 FinishChecks.loopSteerTexts(
                     task.optJSONArray("messages") ?: JSONArray(),
                     task.optString("text")),
-                task.optString("text")
+                task.optString("text"),
+                noCallUnitCounts = noCallUnitCountsOf(task)
             ) != null
         ) {
             return false
@@ -2816,7 +2874,7 @@ class TaskRunner(private val context: Context) {
                     if (files.isEmpty()) "(empty)" else files.joinToString("\n")
                 }
                 "web_search" -> webSearch(args.optString("query"))
-                else -> "error: unknown tool: $name"
+                else -> TaskTools.unknownToolRepair(name)
             }
         } catch (e: Exception) {
             "error: ${e.javaClass.simpleName}: ${e.message}"
@@ -3054,7 +3112,7 @@ class TaskRunner(private val context: Context) {
                             "— on the calendar."
                     }
                 }
-                else -> "error: unknown tool: $name"
+                else -> TaskTools.unknownToolRepair(name)
             }
         } catch (e: SecurityException) {
             "error: the calendar permission is not granted on this " +
@@ -3147,7 +3205,7 @@ class TaskRunner(private val context: Context) {
                         else -> refusal
                     }
                 }
-                else -> "error: unknown tool: $name"
+                else -> TaskTools.unknownToolRepair(name)
             }
         } catch (e: Exception) {
             "error: ${e.javaClass.simpleName}: ${e.message}"
@@ -3186,7 +3244,7 @@ class TaskRunner(private val context: Context) {
                             ""
                         }
                 }
-                else -> "error: unknown tool: $name"
+                else -> TaskTools.unknownToolRepair(name)
             }
         } catch (e: Exception) {
             "error: ${e.javaClass.simpleName}: ${e.message}"
@@ -3615,7 +3673,7 @@ class TaskRunner(private val context: Context) {
                 "x_read_feed" -> xReadFeed(id, domains, args)
                 "x_search" -> xSearch(id, domains, args)
                 "x_post" -> xPost(id, task, domains, args)
-                else -> "error: unknown tool: $name"
+                else -> TaskTools.unknownToolRepair(name)
             }
         } catch (e: BrowserException) {
             "error: ${e.message}"

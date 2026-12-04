@@ -703,6 +703,20 @@ object TaskTools {
             "tasks; this task has no X lane. Use the browser " +
             "tools on the sites this job names instead."
 
+    /** The repair a hallucinated tool name hears
+     *  (v1.0.19, battery fix 5 — the core's
+     *  sentinel-denied repair): a call to a tool not on
+     *  the allowlist re-asserts the allowed tool list
+     *  and invites a repair into a real tool, instead
+     *  of ending the run on a bare denial. */
+    fun unknownToolRepair(name: String): String =
+        "error: SENTINEL — No such tool exists: $name. The " +
+            "tools you can call in this task are: " +
+            ALL_TOOL_NAMES.sorted().joinToString(", ") + ". " +
+            "Re-emit this step as a call to one of those " +
+            "tools, with arguments as valid JSON matching " +
+            "that tool's schema, or call finish with your answer."
+
     /** The Plan-mode refusal (v1.0.4): a mutating tool was
      *  called while the task is still in PLAN mode. The
      *  offered registry already omits these tools — this

@@ -151,6 +151,153 @@ class TestCoverageNote(unittest.TestCase):
         self.assertTrue(os.path.isfile(path))
 
 
+class TestThinYield(unittest.TestCase):
+    """v1.0.19 battery fix 6: a sweep that finds nothing —
+    or nothing but stale-dated items — says so in its
+    report (Yield line) and its summary, instead of
+    becoming a silent wait."""
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="lille-sweep-")
+
+    def tearDown(self):
+        shutil.rmtree(self.ws, ignore_errors=True)
+
+    def test_only_stale_results_are_thin(self):
+        stale = [{"title": "Smart India Hackathon 2018",
+                  "url": "https://example.org/sih-2018", "snippet": ""}]
+        report, s = sw.run_sweep("hackathons", self.ws,
+                                 surfaces=fake_surfaces(web_items=stale))
+        self.assertTrue(s["thin"])
+        self.assertIn("dated before", s["thin_reason"])
+        self.assertIn("Yield: THIN", report)
+        self.assertEqual(sw.validate_sweep_report(report), [])
+
+    def test_no_results_at_all_are_thin(self):
+        report, s = sw.run_sweep("hackathons", self.ws,
+                                 surfaces=fake_surfaces())
+        self.assertTrue(s["thin"])
+        self.assertIn("no surface returned any result", s["thin_reason"])
+        self.assertIn("Yield: THIN", report)
+        self.assertEqual(sw.validate_sweep_report(report), [])
+
+    def test_fresh_results_are_ok(self):
+        report, s = sw.run_sweep("hackathons", self.ws,
+                                 surfaces=fake_surfaces(web_items=ITEMS_A))
+        self.assertFalse(s["thin"])
+        self.assertIn("Yield: OK", report)
+        self.assertEqual(sw.validate_sweep_report(report), [])
+
+    def test_mixed_stale_and_fresh_is_ok(self):
+        items = [{"title": "Smart India Hackathon 2018",
+                  "url": "https://example.org/sih-2018",
+                  "snippet": ""}] + ITEMS_A
+        report, s = sw.run_sweep("hackathons", self.ws,
+                                 surfaces=fake_surfaces(web_items=items))
+        self.assertFalse(s["thin"])
+        self.assertIn("Yield: OK", report)
+
+    def test_validator_rejects_missing_yield_line(self):
+        report, _ = sw.run_sweep("hackathons", self.ws,
+                                 surfaces=fake_surfaces(web_items=ITEMS_A))
+        broken = report.replace("\nYield: OK", "")
+        problems = sw.validate_sweep_report(broken)
+        self.assertTrue(any("Yield" in p for p in problems), problems)
+
+
+LITE_HTML = (
+    "<html><body>"
+    "<a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg="
+    "https%3A%2F%2Fexample.org%2Fx&rut=abc\" "
+    "class='result-link'>Example X</a>"
+    "<a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg="
+    "https%3A%2F%2Fexample.org%2Fy&rut=def\" "
+    "class='result-link'>Example Y</a>"
+    "</body></html>")
+
+
+class TestLiteSurface(unittest.TestCase):
+    """v1.0.19 battery fix 6: DuckDuckGo Lite as the
+    second web surface — the same web, a different
+    endpoint, for runs where the main DDG endpoint
+    answers nothing."""
+
+    def test_ddg_lite_parses_result_links(self):
+        def http_get(url):
+            self.assertTrue(url.startswith(
+                "https://lite.duckduckgo.com/lite/?q="))
+            return 200, LITE_HTML
+        items = sw.surface_web_lite(["hackathons 2026"], http_get)
+        self.assertEqual(
+            [(i["title"], i["url"]) for i in items],
+            [("Example X", "https://example.org/x"),
+             ("Example Y", "https://example.org/y")])
+
+    def test_ddg_lite_empty_page_returns_nothing(self):
+        items = sw.surface_web_lite(
+            ["hackathons 2026"], lambda url: (200, "<html></html>"))
+        self.assertEqual(items, [])
+
+    def test_ddg_lite_error_is_a_surface_error(self):
+        with self.assertRaises(sw.SurfaceError):
+            sw.surface_web_lite(
+                ["hackathons 2026"], lambda url: (403, "blocked"))
+
+    def test_lite_is_in_default_surfaces(self):
+        names = [name for name, _ in sw.default_surfaces(
+            lambda url: (200, ""), lambda url: {})]
+        self.assertIn("web (DuckDuckGo Lite)", names)
+        self.assertLess(names.index("web (DuckDuckGo HTML)"),
+                        names.index("web (DuckDuckGo Lite)"))
+
+
+class TestSweepHandlerThinObservation(unittest.TestCase):
+    """v1.0.19 battery fix 6: the sweep tool's observation
+    names a thin sweep, so the model reports it plainly
+    instead of presenting the report as a complete result."""
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="lille-sweep-")
+        self.task_dir = os.path.join(self.root, "task")
+        os.makedirs(self.task_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_thin_sweep_observation_names_thin(self):
+        from free_agent import tasktools
+        from unittest import mock
+        report = ("# Lille — sweep report\nSTATUS: DONE\n"
+                  "Yield: THIN — no surface returned any result.\n")
+        summary = {"status": "DONE", "new": 0, "known": 0,
+                   "checked": [{"surface": "web", "count": 0}],
+                   "not_checked": [], "thin": True,
+                   "thin_reason": "no surface returned any result"}
+        with mock.patch("free_agent.sweep.run_sweep",
+                        return_value=(report, summary)):
+            obs = tasktools._h_sweep(
+                self.task_dir, {"topic": "hackathons"})
+        self.assertIn("THIN SWEEP", obs)
+        self.assertIn("no surface returned any result", obs)
+        self.assertIn("Say so plainly", obs)
+        with open(os.path.join(self.task_dir,
+                               "sweep-report.md")) as f:
+            self.assertEqual(f.read(), report)
+
+    def test_ok_sweep_observation_has_no_thin_warning(self):
+        from free_agent import tasktools
+        from unittest import mock
+        report = ("# Lille — sweep report\nSTATUS: DONE\n"
+                  "Yield: OK — 1 unique result(s), 1 new\n")
+        summary = {"status": "DONE", "new": 1, "known": 0,
+                   "checked": [{"surface": "web", "count": 1}],
+                   "not_checked": [], "thin": False,
+                   "thin_reason": None}
+        with mock.patch("free_agent.sweep.run_sweep",
+                        return_value=(report, summary)):
+            obs = tasktools._h_sweep(
+                self.task_dir, {"topic": "hackathons"})
+        self.assertNotIn("THIN SWEEP", obs)
+
+
 class TestSurfaceParsers(unittest.TestCase):
     def test_ddg_unwrap(self):
         href = ("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fx"
