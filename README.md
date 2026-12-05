@@ -21,15 +21,10 @@ built for free by GitHub Actions and installed from a direct APK download
 
 One tap, on your phone:
 
-**https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/app-debug.apk**
+**https://drive.google.com/uc?id=1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download**
 
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no account, **no API key — ever**.
-
-Prefer a download page? The invite page carries the same APK behind
-one Download button: https://townsvilledh.github.io/free-agent/invite.html
-
-Verify your download: the APK's SHA-256 is published in `SHA256SUMS.txt` on the `apk` branch, next to the file itself.
 
 **One requirement, up front: a Fluid name.** From v0.10 Lille
 opens with a login — your **Fluid username** (LOGIN.md). You
@@ -123,7 +118,7 @@ python -m unittest discover tests -v
 
 ## Muse-twin roadmap — capability status (honest, updated per release)
 Lille's scope is "everything Muse has that the app needs — only the
-style/face differs". Status as of **v0.13**. The complete honest map —
+style/face differs". Status as of **v0.12**. The complete honest map —
 including everything NOT built — is [PARITY.md](PARITY.md).
 
 | Muse capability | Lille status |
@@ -142,10 +137,10 @@ including everything NOT built — is [PARITY.md](PARITY.md).
 | Fallback routing (every capability, 4–5 routes deep, cooldowns, honest queueing) | **Built (v0.2, text + search; v0.12 text chain deepened)** — the Fallback Law, see ROUTES.md; text now has TWO genuinely keyless live routes (Pollinations + AI Horde) in app and core; image/voice chains defined with honest gaps |
 | Gmail + Calendar access | **Built in core (v0.13)** — loop tools for search/read (Gmail) and list/get (Calendar) under read-only OAuth scopes, token only in the encrypted vault, one-time host setup (`--google-connect`); everything returned is redacted host-side and bodies reach the model only as ≤500-char snippets plus host-extracted plain links. Send/create exist but are disabled by default behind three gates (host flag + per-action approval + token write scope). Not yet live-proven against a real account (MAIL.md) |
 | Long-term memory (SOUL/USER/MEMORY files) | Built (core) — loaded into the system prompt; on-device sync planned |
-| Scheduled / autonomous jobs | **Built (v0.7)** — the Proactivity Law as machinery: a commitments register (pending results with machine-checkable landing conditions + deadlines), proactive passes (due checks, idle pickup of queued tasks, waiting-task resumes) writing DONE / LANDED / BLOCKED reports to an outbox unprompted, on two lanes — on-device WorkManager periodic passes and the scheduled Actions lane `lille-proactive.yml` (non-private only; state on the `lille-state` branch). Reports surface in-chat — "While you were away" in the conversation, with a state mark on the chat list row — plus the commitments register (PROACTIVITY.md) |
+| Scheduled / autonomous jobs | **Built (v0.7)** — the Proactivity Law as machinery: a commitments register (pending results with machine-checkable landing conditions + deadlines), proactive passes (due checks, idle pickup of queued tasks, waiting-task resumes) writing DONE / LANDED / BLOCKED reports to an outbox unprompted, on two lanes — on-device WorkManager periodic passes and the scheduled Actions lane `lille-proactive.yml` (non-private only; state on the `lille-state` branch). The app's Tasks screen shows the "While you were away" reports + the commitments register (PROACTIVITY.md) |
 | Approval gates (send/post/delete/money) | Built (core policy) — Android approval sheet shipped for wallet money (v0.12, WALLET.md); other action classes remain core-policy |
 | Autonomous tool use (plan → act → observe → verified finish) | **Built in Python core (v0.3)** — tool-call loop with native + text-fallback tool calls, deterministic Sentinel, sandboxed code/file tools, live-proven end-to-end (`live-tests/2026-11-24-v03-proof.md`, LOOP.md) |
-| Background / offline tasks (works while the user is away) | **Built (v0.4)** — durable checkpointed task engine in core (`--task/--resume/--tasks/--pause/--cancel`; waiting_network/waiting_route instead of fake failures) AND in the app (in-chat task state, WorkManager foreground workers, boot recovery, `needs_runner` spec export for code tasks). Runner lane for fully-offline completion: `lille-task.yml` on Actions, non-private only (OFFLINE.md, `live-tests/2026-11-24-v04-proof.md`) |
+| Background / offline tasks (works while the user is away) | **Built (v0.4)** — durable checkpointed task engine in core (`--task/--resume/--tasks/--pause/--cancel`; waiting_network/waiting_route instead of fake failures) AND in the app (Tasks screen, WorkManager foreground workers, boot recovery, `needs_runner` spec export for code tasks). Runner lane for fully-offline completion: `lille-task.yml` on Actions, non-private only (OFFLINE.md, `live-tests/2026-11-24-v04-proof.md`) |
 | Files on device / workspace tools | Built in core (v0.3, sandboxed task dirs); on-device note files inside the app sandbox (v0.4 task runner) |
 | Repo work (clone / read / edit / test / diff / commit / push) | **Built in core (v0.5)** — deterministic git wrappers, never a raw shell: github-only clone, auto-detected `run_tests`, secret-scan commit block (pattern name reported, value never), push gated to spec-authorised branches only |
 | Spec-following (spec pack in → shipped-with-proof report out) | **Built in core (v0.5)** — `--spec spec.md [--repo …]`; criteria graded deterministically from trace + git evidence; report is SHIPPED / BLOCKED / NEEDS ETHURAM with the `Cost: $0 — keyless routes only` line on every report (BENCHMARK.md bar 1). Core + runner-lane for now; not in the app yet |
@@ -157,9 +152,7 @@ Push to the public repo → **Actions → build-apk** builds the debug APK for
 free and attaches it as a workflow artifact → download and install it on the
 A12. No Android SDK is needed on the phone or on any local machine. The
 `android/` scaffold is source-complete structure; the compiled `.apk` binary
-is produced by that workflow (see android/README.md). The built APK is also published to the repo's `apk`
-branch and served from the invite page above, so there is always a direct
-download without digging through workflow artifacts.
+is produced by that workflow (see android/README.md).
 
 ## Layout
 - `DESIGN.md` — evidence-based design principles (phone-as-computer, structural perception, macros, the non-LLM sentinel, quota transparency, verify-by-state)
@@ -173,7 +166,7 @@ download without digging through workflow artifacts.
 - `OFFLINE.md` — the v0.4 background/offline task modes (A: user away, B: network drops, C: fully-offline runner lane) and the honest Android limits
 - `free_agent/loop.py` — plan-act-observe loop; `free_agent/tasktools.py` — tools + Sentinel; `free_agent/sandbox.py` — confined execution
 - `free_agent/taskstore.py` — durable task engine (v0.4): persistent store, per-step checkpoints, kill/resume, waiting-state classification
-- `android/` — Android app (v0.4; live keyless chat + attachments picker + durable background task engine, in-chat; built by Actions)
+- `android/` — Android app (v0.4; live keyless chat + attachments picker + durable background Tasks screen; built by Actions)
 - `.github/workflows/build-apk.yml` — free APK build + Python/Android tests on Actions
 - `.github/workflows/lille-task.yml` — runner lane: one non-private durable task per dispatch, artifact `lille-task-<id>` (OFFLINE.md mode C)
 - `.github/workflows/agent-jobs.yml` — scheduled non-private jobs on Actions

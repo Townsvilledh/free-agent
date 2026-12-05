@@ -22,7 +22,7 @@ Workers can relay. Oracle is an *optional* extra at the end.
 ## 1. Get the APK (built free by GitHub Actions)
 Open this link on your phone and install what downloads:
 
-**https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/app-debug.apk**
+**https://drive.google.com/uc?id=1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download**
 
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no SDK. Every build since v0.9.2

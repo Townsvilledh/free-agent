@@ -9,7 +9,7 @@ consolidated final release, not as its own version.*
 Every Lille user gets a personal invite link:
 
 ```
-https://townsvilledh.github.io/free-agent/invite.html?ref=<name>
+https://bitcoin-or-nothing.pages.dev/invite?ref=<name>
 ```
 
 The link, its landing page (`docs/invite.html`) and the share
