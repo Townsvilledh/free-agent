@@ -76,6 +76,8 @@ object SelfFacts {
      *  (FluidGate.REGISTRY_SOURCES is the home of this
      *  list; these constants exist so the host set below
      *  can be derived without an import cycle in tests). */
+    const val NAMES_REGISTRY_MIRROR_CLOUDFLARE_PAGES =
+        "https://fluid-wallet.pages.dev/names.json"
     const val NAMES_REGISTRY_MIRROR_GITHUB_RAW =
         "https://raw.githubusercontent.com/Townsvilledh/fluid-wallet/gh-pages/names.json"
     const val NAMES_REGISTRY_MIRROR_JSDELIVR =
@@ -107,6 +109,7 @@ object SelfFacts {
     fun canonicalHosts(): List<String> = listOf(
         APK_VERSION_URL, APK_DOWNLOAD_URL, REPO_URL,
         LANDING_URL, NAMES_REGISTRY_URL,
+        NAMES_REGISTRY_MIRROR_CLOUDFLARE_PAGES,
         NAMES_REGISTRY_MIRROR_GITHUB_RAW,
         NAMES_REGISTRY_MIRROR_JSDELIVR
     ).map { hostOf(it) }.distinct().sorted()
@@ -119,6 +122,7 @@ object SelfFacts {
     fun canonicalUrls(): List<String> = listOf(
         APK_VERSION_URL, APK_DOWNLOAD_URL,
         NAMES_REGISTRY_URL, REPO_URL, LANDING_URL,
+        NAMES_REGISTRY_MIRROR_CLOUDFLARE_PAGES,
         NAMES_REGISTRY_MIRROR_GITHUB_RAW,
         NAMES_REGISTRY_MIRROR_JSDELIVR
     ).distinct()

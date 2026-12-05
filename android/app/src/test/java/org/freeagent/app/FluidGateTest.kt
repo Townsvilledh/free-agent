@@ -307,6 +307,11 @@ class FluidGateTest {
         assertTrue(
             FluidGate.REGISTRY_SOURCES.any { it.contains("cdn.jsdelivr.net") }
         )
+        assertTrue(
+            FluidGate.REGISTRY_SOURCES.any {
+                it == "https://fluid-wallet.pages.dev/names.json"
+            }
+        )
         // The frozen Netlify snapshot must never be a source again.
         assertTrue(
             FluidGate.REGISTRY_SOURCES.none { it.contains("netlify") }

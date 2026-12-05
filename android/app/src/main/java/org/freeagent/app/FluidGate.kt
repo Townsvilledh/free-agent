@@ -34,7 +34,16 @@ object FluidGate {
     /** Live mirrors of the SAME published registry file, on
      *  independent hosts/CDNs: the fluid-wallet repo's gh-pages
      *  branch served raw from GitHub, and the same file via the
-     *  jsDelivr CDN. (townsvilledh.github.io/fluid-wallet/
+     *  jsDelivr CDN — plus the same file served from the Fluid
+     *  site itself on Cloudflare Pages (fluid-wallet.pages.dev/
+     *  names.json, deployed with the site's dist/). The
+     *  Cloudflare copy was verified live 2026-12-05:
+     *  byte-identical to the local names.json (63 names).
+     *  It refreshes only on Fluid releases, while the
+     *  processor publishes to gh-pages every 5 minutes —
+     *  [resolveAcrossSources] still protects a just-published
+     *  name, since a valid body lacking it never settles the
+     *  lookup. (townsvilledh.github.io/fluid-wallet/
      *  names.json is NOT a mirror: GitHub Pages 301-redirects it
      *  to the canonical custom domain, so it fails exactly when
      *  the canonical host does — verified live 2026-11-27.)
@@ -57,13 +66,16 @@ object FluidGate {
      *  copy settle a just-published name as not-found). */
     const val REGISTRY_MIRROR_GITHUB_RAW =
         "https://raw.githubusercontent.com/Townsvilledh/fluid-wallet/gh-pages/names.json"
+    const val REGISTRY_MIRROR_CLOUDFLARE_PAGES =
+        "https://fluid-wallet.pages.dev/names.json"
     const val REGISTRY_MIRROR_JSDELIVR =
         "https://cdn.jsdelivr.net/gh/Townsvilledh/fluid-wallet@gh-pages/names.json"
 
     /** Every registry source, in the order the login glue
      *  tries them: canonical first, then the live mirrors. */
     val REGISTRY_SOURCES: List<String> = listOf(
-        REGISTRY_URL, REGISTRY_MIRROR_GITHUB_RAW, REGISTRY_MIRROR_JSDELIVR
+        REGISTRY_URL, REGISTRY_MIRROR_CLOUDFLARE_PAGES,
+        REGISTRY_MIRROR_GITHUB_RAW, REGISTRY_MIRROR_JSDELIVR
     )
 
     /** Fetch policy for one source (the glue applies it):

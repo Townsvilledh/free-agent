@@ -39,8 +39,10 @@
             </intent-filter>
             <!-- Referrals (REFERRALS.md): invite links. The
                  https filter is a verified App Link
-                 (docs/.well-known/assetlinks.json is served
-                 from the same Pages site); the lille://
+                 (assetlinks.json is served from the hub,
+                 bitcoin-or-nothing.pages.dev/.well-known/;
+                 the old GitHub Pages copy stays as the
+                 fallback for reinstatement); the lille://
                  scheme is the landing page's open-in-app
                  path for copies where verification is not in
                  place. Both land in MainActivity, which hands
@@ -51,8 +53,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="townsvilledh.github.io"
-                    android:pathPrefix="/free-agent/invite" />
+                    android:host="bitcoin-or-nothing.pages.dev"
+                    android:pathPrefix="/invite" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

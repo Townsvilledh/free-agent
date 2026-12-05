@@ -36,11 +36,15 @@ APK_DOWNLOAD_URL = ("https://drive.google.com/uc?id="
 LANDING_URL = "https://bitcoin-or-nothing.pages.dev/"
 
 # The Fluid names registry and its independent mirrors — the
-# same three sources FluidGate.kt validates on the device
-# (canonical + GitHub raw gh-pages + jsDelivr; the Netlify
-# copy is frozen and deliberately absent).
+# same sources FluidGate.kt validates on the device
+# (canonical + Cloudflare Pages + GitHub raw gh-pages +
+# jsDelivr; the Netlify copy is frozen and deliberately
+# absent). The Cloudflare copy (fluid-wallet.pages.dev,
+# deployed with the Fluid site) was verified live
+# 2026-12-05: byte-identical to the local names.json.
 NAMES_REGISTRY_URL = "https://fluidwallet.dpdns.org/names.json"
 NAMES_REGISTRY_MIRRORS = [
+    "https://fluid-wallet.pages.dev/names.json",
     "https://raw.githubusercontent.com/Townsvilledh/"
     "fluid-wallet/gh-pages/names.json",
     "https://cdn.jsdelivr.net/gh/Townsvilledh/"
