@@ -428,8 +428,8 @@ class Lille117Test {
         val summary = "The latest version is 1.0.12."
         val observations = listOf(
             "Tool result (browser_open): BROWSER_OK opened " +
-                "https://raw.githubusercontent.com/Townsvilledh/" +
-                "free-agent/apk/version.json"
+                "https://bitcoin-or-nothing.pages.dev/" +
+                "lille/version.json"
         )
         assertNull(
             FinishChecks.verifyFetchMissing(

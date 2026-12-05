@@ -36,7 +36,7 @@ object UpdateNotify {
                     )
                 )
             }
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UpdateCheck.APK_URL))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UpdateCheck.downloadUrl(remote)))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val pending = PendingIntent.getActivity(
                 context, NOTIFICATION_ID, intent,

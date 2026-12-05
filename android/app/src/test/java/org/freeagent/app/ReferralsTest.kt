@@ -28,7 +28,7 @@ class ReferralsTest {
     @Test
     fun inviteLinkCarriesTheNormalisedName() {
         assertEquals(
-            "https://townsvilledh.github.io/free-agent/invite.html?ref=ethuram",
+            "https://bitcoin-or-nothing.pages.dev/invite?ref=ethuram",
             Referrals.inviteLink("@Ethuram")
         )
     }
@@ -56,13 +56,13 @@ class ReferralsTest {
         assertEquals(
             "alice",
             Referrals.referrerFromUri(
-                "https://townsvilledh.github.io/free-agent/invite.html?ref=Alice"
+                "https://bitcoin-or-nothing.pages.dev/invite?ref=Alice"
             )
         )
         assertEquals(
             "alice",
             Referrals.referrerFromUri(
-                "https://townsvilledh.github.io/free-agent/invite.html?utm=x&ref=%40alice"
+                "https://bitcoin-or-nothing.pages.dev/invite?utm=x&ref=%40alice"
             )
         )
     }
@@ -78,12 +78,12 @@ class ReferralsTest {
         assertNull(Referrals.referrerFromUri("https://example.com/?ref=alice"))
         assertNull(
             Referrals.referrerFromUri(
-                "https://townsvilledh.github.io/free-agent/invite.html"
+                "https://bitcoin-or-nothing.pages.dev/invite"
             )
         )
         assertNull(
             Referrals.referrerFromUri(
-                "https://townsvilledh.github.io/free-agent/invite.html?ref="
+                "https://bitcoin-or-nothing.pages.dev/invite?ref="
             )
         )
         assertNull(Referrals.referrerFromUri("lille://invite"))

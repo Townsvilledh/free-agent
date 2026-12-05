@@ -647,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                     startActivity(
                         Intent(
                             Intent.ACTION_VIEW,
-                            Uri.parse(UpdateCheck.APK_URL)
+                            Uri.parse(UpdateCheck.downloadUrl(remote))
                         )
                     )
                 }

@@ -344,8 +344,8 @@ class GroundingTests(unittest.TestCase):
         ]
         self.assertEqual(ungrounded_urls(
             "from https://example.com/page and "
-            "https://raw.githubusercontent.com/Townsvilledh/"
-            "free-agent/apk/version.json", messages), [])
+            "https://bitcoin-or-nothing.pages.dev/lille/version.json",
+            messages), [])
         self.assertEqual(ungrounded_urls(
             "from https://fluidnames.com/", messages),
             ["https://fluidnames.com/"])

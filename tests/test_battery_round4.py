@@ -402,8 +402,8 @@ class VerifyFetchTests(unittest.TestCase):
                 native("finish", {"summary":
                     "The latest version is 1.0.12.", "outputs": []}),
                 native("browser_open", {"url":
-                    "https://raw.githubusercontent.com/Townsvilledh/"
-                    "free-agent/apk/version.json"}),
+                    "https://bitcoin-or-nothing.pages.dev/"
+                    "lille/version.json"}),
                 native("finish", {"summary":
                     "The latest version is 1.0.12 (versionCode "
                     "35), read from version.json.", "outputs": []}),

@@ -18,17 +18,23 @@ package org.freeagent.app
  *
  * Pure constants + string composition; pinned by
  * Lille114Test.
+ *
+ * 1.0.20 (2026-12-05): distribution moved off GitHub —
+ * the account flag took Pages and raw links down, so
+ * the version file and the APK now live on the
+ * Cloudflare hub and Google Drive. The names-registry
+ * URLs are untouched by the move.
  */
 object SelfFacts {
 
     const val REPO = "Townsvilledh/free-agent"
     const val REPO_URL = "https://github.com/Townsvilledh/free-agent"
     const val APK_VERSION_URL =
-        "https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/version.json"
+        "https://bitcoin-or-nothing.pages.dev/lille/version.json"
     const val APK_DOWNLOAD_URL =
-        "https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/app-debug.apk"
+        "https://drive.google.com/uc?id=1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download"
     const val LANDING_URL =
-        "https://townsvilledh.github.io/free-agent/"
+        "https://bitcoin-or-nothing.pages.dev/"
     const val NAMES_REGISTRY_URL =
         "https://fluidwallet.dpdns.org/names.json"
 

@@ -208,8 +208,8 @@ class Lille119Test {
             FinishChecks.zeroFetchStall(
                 listOf(
                     "Tool result (browser_open): BROWSER_OK " +
-                        "opened https://raw.githubusercontent.com/" +
-                        "Townsvilledh/free-agent/apk/version.json"
+                        "opened https://bitcoin-or-nothing.pages.dev/" +
+                        "lille/version.json"
                 ),
                 7
             )

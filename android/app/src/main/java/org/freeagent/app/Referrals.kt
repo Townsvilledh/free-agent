@@ -48,10 +48,12 @@ import java.net.URLEncoder
  */
 object Referrals {
 
-    /** The invite landing page (docs/invite.html, served by
-     *  GitHub Pages from the repo's docs/ folder). */
+    /** The invite landing page (the Cloudflare hub's
+     *  /invite route, served by Pages — no .html; the
+     *  old docs/invite.html on GitHub Pages is dead
+     *  while the account flag stands). */
     const val LANDING_URL =
-        "https://townsvilledh.github.io/free-agent/invite.html"
+        "https://bitcoin-or-nothing.pages.dev/invite"
 
     /** The custom-scheme twin of the landing link, for the
      *  "open in the app" path when Lille is installed. */

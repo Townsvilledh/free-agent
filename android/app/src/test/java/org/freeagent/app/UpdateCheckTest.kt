@@ -31,6 +31,41 @@ class UpdateCheckTest {
         assertEquals(v17, parsed)
     }
 
+    // 1.0.20: the hub's version.json carries the release's
+    // own apkUrl (a per-release Drive link). It parses
+    // when present and stays null when absent — an older
+    // hub file without it still parses.
+    @Test
+    fun parsesThePerReleaseApkUrl() {
+        val parsed = UpdateCheck.parse(
+            """{"versionCode": 43, "versionName": "1.0.20", """ +
+                """"apkUrl": "https://drive.google.com/uc?id=X&export=download"}"""
+        )
+        assertEquals(
+            UpdateCheck.RemoteVersion(
+                43, "1.0.20",
+                "https://drive.google.com/uc?id=X&export=download"
+            ),
+            parsed
+        )
+        assertNull(UpdateCheck.parse(
+            """{"versionCode": 17, "versionName": "0.12.1"}"""
+        )!!.apkUrl)
+    }
+
+    @Test
+    fun downloadUrlPrefersTheReleaseLinkAndFallsBack() {
+        val withUrl = UpdateCheck.RemoteVersion(
+            43, "1.0.20", "https://drive.google.com/uc?id=X&export=download"
+        )
+        assertEquals(
+            "https://drive.google.com/uc?id=X&export=download",
+            UpdateCheck.downloadUrl(withUrl)
+        )
+        assertEquals(UpdateCheck.APK_URL, UpdateCheck.downloadUrl(v17))
+        assertEquals(UpdateCheck.APK_URL, UpdateCheck.downloadUrl(null))
+    }
+
     @Test
     fun malformedBodiesAreNoInformationNotVersions() {
         assertNull(UpdateCheck.parse(""))
@@ -98,8 +133,8 @@ class UpdateCheckTest {
     }
 
     @Test
-    fun distributionUrlsPointAtTheApkBranch() {
-        assertTrue(UpdateCheck.VERSION_URL.endsWith("/apk/version.json"))
-        assertTrue(UpdateCheck.APK_URL.endsWith("/apk/app-debug.apk"))
+    fun distributionUrlsPointAtTheHubAndDrive() {
+        assertTrue(UpdateCheck.VERSION_URL.endsWith("/lille/version.json"))
+        assertTrue(UpdateCheck.APK_URL.contains("drive.google.com"))
     }
 }

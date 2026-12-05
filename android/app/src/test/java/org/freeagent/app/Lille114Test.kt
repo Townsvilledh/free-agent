@@ -173,8 +173,8 @@ class Lille114Test {
     fun selfFactsCarryTheCanonicalSources() {
         val line = SelfFacts.sheetLine()
         assertTrue(line.contains(
-            "https://raw.githubusercontent.com/Townsvilledh/" +
-                "free-agent/apk/version.json"))
+            "https://bitcoin-or-nothing.pages.dev/" +
+                "lille/version.json"))
         assertTrue(line.contains(
             "https://fluidwallet.dpdns.org/names.json"))
         assertTrue(line.contains(

@@ -345,10 +345,10 @@ class Lille118Test {
                 task, summary,
                 listOf(
                     "Tool result (browser_open): BROWSER_OK opened " +
-                        "https://raw.githubusercontent.com/" +
-                        "Townsvilledh/free-agent/apk/version.json\n" +
-                        "URL: https://raw.githubusercontent.com/" +
-                        "Townsvilledh/free-agent/apk/version.json"
+                        "https://bitcoin-or-nothing.pages.dev/" +
+                        "lille/version.json\n" +
+                        "URL: https://bitcoin-or-nothing.pages.dev/" +
+                        "lille/version.json"
                 )
             )
         )

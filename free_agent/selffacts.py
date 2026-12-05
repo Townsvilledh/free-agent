@@ -21,16 +21,19 @@ Rules that ride on these facts:
   ungrounded — the loop rejects it (loop._check_finish).
 """
 
-# Her code and distribution (the apk branch is the published
-# line: app-debug.apk + version.json, written by CI from
-# build.gradle — UpdateCheck.kt polls the same URL).
+# Her code and distribution (1.0.20, 2026-12-05): GitHub
+# Pages and raw links are down while the account flag
+# stands, so the version file lives on the Cloudflare hub
+# and the APK downloads from Google Drive — UpdateCheck.kt
+# polls the same URL and downloads the release's own apkUrl
+# from version.json when one is present.
 REPO_URL = "https://github.com/Townsvilledh/free-agent"
 REPO_NAME = "Townsvilledh/free-agent"
-APK_VERSION_URL = ("https://raw.githubusercontent.com/"
-                   "Townsvilledh/free-agent/apk/version.json")
-APK_DOWNLOAD_URL = ("https://raw.githubusercontent.com/"
-                    "Townsvilledh/free-agent/apk/app-debug.apk")
-LANDING_URL = "https://townsvilledh.github.io/free-agent/"
+APK_VERSION_URL = ("https://bitcoin-or-nothing.pages.dev/"
+                   "lille/version.json")
+APK_DOWNLOAD_URL = ("https://drive.google.com/uc?id="
+                    "1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download")
+LANDING_URL = "https://bitcoin-or-nothing.pages.dev/"
 
 # The Fluid names registry and its independent mirrors — the
 # same three sources FluidGate.kt validates on the device

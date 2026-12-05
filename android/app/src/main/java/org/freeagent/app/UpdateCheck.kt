@@ -7,11 +7,16 @@ import org.json.JSONObject
  *
  * Lille is sideloaded (no store), so without this the
  * user hears about a new version only if someone tells
- * them. The distribution branch carries a tiny
- * version.json next to the APK ({versionCode,
- * versionName}, refreshed by the build workflow at
- * publish time); the app compares it against the
- * installed build:
+ * them. Distribution moved off GitHub in 1.0.20 (the
+ * account flag of 2026-12-05 took Pages and raw links
+ * down): version.json lives on the Cloudflare hub at
+ * /lille/version.json, and the APK downloads from
+ * Google Drive. The hub file carries {versionCode,
+ * versionName, apkUrl} — apkUrl is the per-release
+ * Drive link, refreshed at publish time; the app
+ * compares the remote code against the installed
+ * build and downloads from the release's own apkUrl,
+ * falling back to the APK_URL constant below.
  *
  * - remote versionCode > installed → an update exists.
  * - Checks are throttled to once per 6 hours (the stamps
@@ -29,33 +34,49 @@ import org.json.JSONObject
 object UpdateCheck {
 
     const val VERSION_URL =
-        "https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/version.json"
+        "https://bitcoin-or-nothing.pages.dev/lille/version.json"
 
-    /** The one-tap install link — the same URL every
-     *  release ships to (stable signing line: it installs
-     *  OVER the installed app, data intact). */
+    /** The one-tap install link — the fallback default
+     *  (the 1.0.12 Drive file). A release's own apkUrl
+     *  from version.json wins wherever one is known —
+     *  see downloadUrl(). */
     const val APK_URL =
-        "https://raw.githubusercontent.com/Townsvilledh/free-agent/apk/app-debug.apk"
+        "https://drive.google.com/uc?id=1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download"
 
     const val THROTTLE_MS = 6L * 60L * 60L * 1000L
 
-    data class RemoteVersion(val versionCode: Int, val versionName: String)
+    data class RemoteVersion(
+        val versionCode: Int,
+        val versionName: String,
+        val apkUrl: String? = null
+    )
 
     /** Parse a version.json body. Null on anything that
      *  isn't exactly the expected shape — a captive-portal
      *  HTML page or a truncated fetch must read as "no
-     *  information", never as a version. */
+     *  information", never as a version. apkUrl is
+     *  optional: an older hub file without it still
+     *  parses, and the download falls back to APK_URL. */
     fun parse(body: String): RemoteVersion? {
         return try {
             val json = JSONObject(body)
             val code = json.optInt("versionCode", -1)
             val name = json.optString("versionName", "")
             if (code <= 0 || name.isBlank()) null
-            else RemoteVersion(code, name)
+            else RemoteVersion(
+                code, name,
+                json.optString("apkUrl", "").takeIf { it.isNotBlank() }
+            )
         } catch (e: Exception) {
             null
         }
     }
+
+    /** The download URL for a remote version: the
+     *  release's own apkUrl when version.json carried
+     *  one, else the APK_URL fallback default. */
+    fun downloadUrl(remote: RemoteVersion?): String =
+        remote?.apkUrl ?: APK_URL
 
     fun isUpdateAvailable(installedCode: Int, remote: RemoteVersion?): Boolean =
         remote != null && remote.versionCode > installedCode
