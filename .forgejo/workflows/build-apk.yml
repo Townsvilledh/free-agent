@@ -44,7 +44,7 @@ jobs:
 
       - name: Upload Python test log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v3
         with:
           name: python-tests-log
           path: python-tests.log
@@ -66,6 +66,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+
+      - name: Set up Android SDK
+        # Codeberg's default runner image carries no Android SDK
+        # (GitHub's ubuntu-latest has one preinstalled), so install
+        # it here: cmdline-tools + platform + build-tools for API 34.
+        uses: android-actions/setup-android@v3
 
       - name: Run Android unit tests
         working-directory: android
@@ -103,7 +109,9 @@ jobs:
           cat version.json
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        # upload-artifact v4 is not supported on Forgejo (GHES error);
+        # v3 is the Forgejo-compatible line.
+        uses: actions/upload-artifact@v3
         with:
           name: freeagent-debug-apk
           path: |
