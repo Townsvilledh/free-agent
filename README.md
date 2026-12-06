@@ -118,7 +118,7 @@ python -m unittest discover tests -v
 
 ## Muse-twin roadmap — capability status (honest, updated per release)
 Lille's scope is "everything Muse has that the app needs — only the
-style/face differs". Status as of **v0.12**. The complete honest map —
+style/face differs". Status as of **v0.13**. The complete honest map —
 including everything NOT built — is [PARITY.md](PARITY.md).
 
 | Muse capability | Lille status |
