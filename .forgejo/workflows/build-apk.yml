@@ -67,11 +67,24 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Set up Android SDK
-        # Codeberg's default runner image carries no Android SDK
-        # (GitHub's ubuntu-latest has one preinstalled), so install
-        # it here: cmdline-tools + platform + build-tools for API 34.
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        # Forgejo's action mirror does not carry android-actions/
+        # setup-android (run 9341466 failed at job setup on it), so
+        # install the SDK by hand: cmdline-tools from Google, then
+        # platform + build-tools for API 34.
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd "$ANDROID_HOME/cmdline-tools"
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d tmp
+          mv tmp/cmdline-tools latest
+          rm -rf tmp cmdline-tools.zip
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Run Android unit tests
         working-directory: android
