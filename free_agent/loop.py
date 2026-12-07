@@ -140,18 +140,10 @@ def _literal(text):
     except Exception:
         return text, False
 
-def _parse_finish_call(content):
-    """Recover finish(...) emitted as literal text — the
-    schedule-a / format-a dialect from the 1.0.13 battery:
-    the model's whole reply is a Python-style call, e.g.
-    finish("summary", ["out.txt"]) or finish({...}, []).
-    Anchored at the reply's start: a finish(...) mentioned
-    inside narration (code-b's confabulated shell session)
-    is NOT a call and is never recovered."""
-    s = (content or "").strip()
-    if not _FINISH_CALL_RE.match(s):
-        return None
-    open_idx = s.index("(")
+def _matching_paren(s, open_idx):
+    """Index of the ")" matching the "(" at open_idx, or -1
+    — quote- and escape-aware, so a ")" inside a string
+    argument does not close the call."""
     depth, quote, esc, close_idx = 0, None, False, -1
     for i in range(open_idx, len(s)):
         ch = s[i]
@@ -173,6 +165,22 @@ def _parse_finish_call(content):
             if depth == 0:
                 close_idx = i
                 break
+    return close_idx
+
+
+def _parse_finish_call(content):
+    """Recover finish(...) emitted as literal text — the
+    schedule-a / format-a dialect from the 1.0.13 battery:
+    the model's whole reply is a Python-style call, e.g.
+    finish("summary", ["out.txt"]) or finish({...}, []).
+    Anchored at the reply's start: a finish(...) mentioned
+    inside narration (code-b's confabulated shell session)
+    is NOT a call and is never recovered."""
+    s = (content or "").strip()
+    if not _FINISH_CALL_RE.match(s):
+        return None
+    open_idx = s.index("(")
+    close_idx = _matching_paren(s, open_idx)
     if close_idx < 0:
         return None
     inner = s[open_idx + 1:close_idx]
@@ -205,12 +213,76 @@ def _parse_finish_call(content):
     return {"name": "finish",
             "args": {"summary": summary, "outputs": outputs}}
 
+
+_TOOL_CALL_TEXT_RE = re.compile(r"^([a-z][a-z0-9_]*)\s*\(")
+
+
+def _parse_tool_call_text(content):
+    """Recover a Python-style tool call emitted as literal
+    text — the round-7 data-a dialect: the model's whole
+    reply is `tool: read_file(path="items.csv")` or
+    `tool: finish(summary="...", outputs=[...])`. The caller
+    strips the `tool:` prefix and only calls this parser
+    when the prefix was present (a bare `browser_read()`
+    written as text stays pseudo-call narration). Anchored
+    at the reply's start: a call shape mentioned inside
+    narration is NOT a call and is never recovered. Only
+    keyword arguments parse — a positional argument has no
+    schema slot to land in — and only a name on the
+    allowlist (or finish) converts, so prose that happens
+    to start with a function-like word (`print(...)`,
+    `max(...)`) never becomes a call. A recovered call goes
+    through the same gates as a native one: a finish-shaped
+    narration is judged by the finish checks (so invented
+    numbers about a file this run has not read are bounced
+    with the read-first message), and a read/write call
+    actually executes."""
+    s = (content or "").strip()
+    m = _TOOL_CALL_TEXT_RE.match(s)
+    if not m:
+        return None
+    name = m.group(1)
+    if name not in tasktools.HANDLERS and name != "finish":
+        return None
+    open_idx = s.index("(")
+    close_idx = _matching_paren(s, open_idx)
+    if close_idx < 0:
+        return None
+    args = {}
+    for part in _split_call_args(s[open_idx + 1:close_idx]):
+        pm = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.*)$", part, re.S)
+        if not pm:
+            return None
+        val, _ok = _literal(pm.group(2).strip())
+        args[pm.group(1)] = val
+    return {"name": name, "args": args}
+
+
 def parse_text_tool_call(content):
     """Text-fallback protocol. Returns (call, error):
     call = {"name":..., "args": {...}} or None; error = str when the
     reply clearly TRIED to make a tool call but it was malformed."""
     if not content:
         return None, None
+    # (v1.0.20, battery fix 4) The `tool:` prefix dialect:
+    # a reply that is one call with a `tool:` (or speaker)
+    # label in front of it — `tool: read_file(...)`,
+    # `tool: finish(...)` — is the same call-syntax text
+    # as the bare dialects below, with its label stripped.
+    # The strip applies to the whole reply only when the
+    # label leads it; a call shape inside narration is
+    # untouched (and never recovered). The general
+    # tool-call parse below fires ONLY on the explicit
+    # `tool:` prefix: a bare `browser_read()` written as
+    # text is pseudo-call narration to be steered, not a
+    # call to convert.
+    stripped = (content or "").strip()
+    stripped = re.sub(r"^(?:lille|assistant)\s*:\s*", "",
+                      stripped, flags=re.I)
+    had_tool_prefix = bool(
+        re.match(r"^tool:\s*", stripped, flags=re.I))
+    stripped = re.sub(r"^tool:\s*", "", stripped, flags=re.I)
+    content = stripped
     # Dialect (1.0.13 battery, schedule-a/format-a): finish(...)
     # emitted as literal call-syntax text instead of a tool
     # call. Recovered as the call — spec mode's grading never
@@ -218,6 +290,14 @@ def parse_text_tool_call(content):
     fc = _parse_finish_call(content)
     if fc:
         return fc, None
+    # Dialect (round 7 data-a): any allowlisted tool call
+    # in the same Python-call text shape, e.g.
+    # `tool: read_file(path="items.csv")` — only with the
+    # `tool:` prefix (see above).
+    if had_tool_prefix:
+        tc = _parse_tool_call_text(content)
+        if tc:
+            return tc, None
     # Dialect seen live (2026-11-26, AI Horde community models on
     # the loop path): an XML-ish tool call —
     #   <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>
@@ -492,6 +572,26 @@ def _asserted_numbers(summary):
     return out
 
 
+def _task_demands_output(task_text, rel):
+    """True when the task's own words name the claimed output
+    as the deliverable: the file's basename (with or
+    without its extension, underscores as spaces) appears
+    in the task text. A file the task never names is the
+    model's own claim, not the task's demand — dropping
+    that claim drops no deliverable. Over-matching is the
+    safe direction: a demanded file is never dropped, it
+    is only ever rejected the old way."""
+    low = " ".join((task_text or "").lower().split())
+    base = os.path.basename(rel or "").lower()
+    if not base:
+        return False
+    if base in low:
+        return True
+    stem = base.rsplit(".", 1)[0]
+    norm_stem = stem.replace("_", " ").replace("-", " ")
+    return bool(norm_stem) and norm_stem in low
+
+
 def _file_demand(task_text, baseline):
     """Baseline files the task's own words name — the files
     the task is ABOUT. A filename match against the
@@ -556,6 +656,27 @@ def _ungrounded_numbers(summary, state, demand_files):
             continue
         bad.append(n)
     return bad
+
+
+def _narration_draft_ungrounded(state, content):
+    """(unread_files, bad_numbers) when a plain-text reply
+    asserts numbers about files the task names that no
+    step of this run has read yet — the data-a shape (a
+    finish-shaped narration inventing totals before
+    items.csv was ever read). None when the task names
+    no unread file, or the reply asserts no number its
+    evidence does not already show: a value from the
+    task text or a tool result is not an invention."""
+    demand = _file_demand(state.get("task_text") or "",
+                          state.get("baseline"))
+    unread = [rel for rel in demand
+              if not _read_evidence(state, rel)]
+    if not unread:
+        return None
+    bad = _ungrounded_numbers(content, state, demand)
+    if not bad:
+        return None
+    return unread, bad
 
 
 def _fetch_demanded(state):
@@ -736,6 +857,27 @@ def _anchor_number(segment, nums):
     return nums[0] if nums else None
 
 
+def _segment_result(segment, nums):
+    """The number a numeric segment asserts as its answer:
+    the number after the LAST "=" when the segment is an
+    equation — a calculation's concluded value, not a
+    figure its justification mentions ("0.5% × $30 =
+    $0.15 (no cap applied, since $0.15 < $2)" answers
+    0.15, not the $2 cap its parenthesis names; "0.5% ×
+    $3,000 = $15.00 (cap applied, so fee = $2)" answers
+    $2, the fee after the cap) — else its last number
+    ("$15, which is capped at $2" answers $2)."""
+    if "=" in (segment or ""):
+        tail = segment.rsplit("=", 1)[1]
+        for m in _NUMBER_RE.finditer(tail):
+            n = _norm_number(m.group(0))
+            if n:
+                return n
+        # An "=" with no number after it asserts no
+        # answer — fall back to the segment's last number.
+    return nums[-1] if nums else None
+
+
 def _assertion_segments(text):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
@@ -743,7 +885,8 @@ def _assertion_segments(text):
     long table row asserts nothing single). The anchor is
     the segment's first number that is not a percentage —
     the amount the calculation is about (see
-    _anchor_number); the result is its last."""
+    _anchor_number); the result is the number the segment
+    asserts as its answer (see _segment_result)."""
     out = []
     for seg in _SEGMENT_SPLIT_RE.split(text or ""):
         seg = seg.strip()
@@ -752,7 +895,8 @@ def _assertion_segments(text):
         nums = _segment_numbers(seg)
         if len(nums) < 2 or len(nums) > 12:
             continue
-        out.append((_anchor_number(seg, nums), nums[-1],
+        out.append((_anchor_number(seg, nums),
+                    _segment_result(seg, nums),
                     set(nums), seg))
     return out
 
@@ -944,20 +1088,26 @@ def finish_consistency(state, summary):
         anchor, mine, other, quote, mine_seg = num
         # The bounce names the actual values per part —
         # both segments quoted, each with its answer —
-        # so the model can rephrase the summary to the
-        # value its steps show instead of repeating the
-        # identical finish (round 6 numbers-a: the old
+        # and the correction itself (the figure to put
+        # in), so the model can rephrase the summary to
+        # the value its steps show instead of repeating
+        # the identical finish (round 6 numbers-a: the old
         # bounce garbled the mismatch as "your summary
         # states 0.15, but your own working states 2"
         # with no part named, and she re-sent the same
-        # finish verbatim).
-        return (f"for {anchor}, your summary says "
+        # finish verbatim; round 7 numbers-a: the same
+        # garble, because the working segment's answer
+        # was read off its last number — the $2 cap its
+        # parenthesis names — instead of the value its
+        # equation asserts. The result extraction above
+        # is what makes these named values true).
+        return (f"for amount {anchor}, your summary says "
                 f"\"{_summarise(mine_seg, 160)}\" (answer "
                 f"{mine}), but your own working says "
                 f"\"{_summarise(quote, 160)}\" (answer "
-                f"{other}) — correct the summary to the "
-                "value your steps show for that part, or "
-                "redo the step that settles it")
+                f"{other}) — change the summary's figure "
+                f"for amount {anchor} to {other}, or redo "
+                "the step that settles it")
     unsourced = unsourced_items(summary, state)
     if unsourced:
         return ("your report lists item(s) that no source "
@@ -1525,6 +1675,65 @@ def _asserted_artifact_missing(state, summary):
             "the finish itself), then finish on it")
 
 
+_FORMAT_KEYS_RE = re.compile(
+    r"exactly the keys?\s+([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*"
+    r"(?:\s+and\s+[a-z0-9_]+)?)", re.I)
+
+
+def _format_constrained_finish(state, summary):
+    """A rejection reason when the task constrains the
+    reply to nothing but one JSON object — or None. The
+    trigger is the task's own constraint wording
+    ("nothing else ... but the JSON"); the expected keys
+    come from the task's own "exactly the keys ..." phrase;
+    a value's type is judged against the task's own bare
+    numbers. Three defects, each named so the finish can
+    be repaired instead of re-sent: prose wrapped around
+    the JSON, wrong keys, a numeric value quoted as a
+    string (a string that parses as a number is a
+    coercion when the task states that number bare)."""
+    task_text = state.get("task_text") or ""
+    low = task_text.lower()
+    if "json" not in low or "nothing else" not in low:
+        return None
+    try:
+        obj = json.loads((summary or "").strip())
+    except ValueError:
+        return ("the task asks for nothing else in your "
+                "reply but the JSON object — reply with the "
+                "JSON object alone, no prose around it")
+    if not isinstance(obj, dict):
+        return ("the task asks for nothing else in your "
+                "reply but the JSON object — reply with the "
+                "JSON object alone, no prose around it")
+    keys_m = _FORMAT_KEYS_RE.search(task_text)
+    if keys_m:
+        expected = {k.strip() for k in
+                    re.split(r",|\band\b", keys_m.group(1))
+                    if k.strip()}
+        if set(obj) != expected:
+            return ("the task asks for a JSON object with "
+                    f"exactly the keys {sorted(expected)} — "
+                    f"your object has the keys {sorted(obj)}")
+    task_nums = set()
+    for m in _NUMBER_RE.finditer(task_text):
+        n = _norm_number(m.group(0))
+        if n:
+            task_nums.add(n)
+    for key, val in obj.items():
+        if isinstance(val, str):
+            try:
+                num = float(val)
+            except ValueError:
+                continue
+            if _norm_number(val) in task_nums:
+                return (f"the value of {key!r} is a string "
+                        f"({val!r}) but the task states it as "
+                        f"a number ({_norm_number(val)}) — keep "
+                        "numeric values unquoted in the JSON")
+    return None
+
+
 def _malformed_shape(content, error):
     """The shape of a malformed call attempt: the tool it
     named (when the raw text still shows one) plus the
@@ -1607,6 +1816,50 @@ def _repeated_unit(text):
     return best
 
 
+def _mostly_repetition(content):
+    """True when one repeated unit IS most of a reply:
+    the same unit three or more times, accounting for at
+    least half the reply's units. A reply that is mostly
+    one line repeated is degenerate even when the line
+    states a value — the value is repeated, not reported
+    — so the carries-a-result exemption does not save it.
+    A single-line reply is never mostly repetition (its
+    one unit occurs once inside it); a completion
+    statement that happens to repeat an earlier
+    narration line stays exempt."""
+    units = _reply_units(content)
+    if len(units) < 3:
+        return False
+    counts = {}
+    for unit in units:
+        counts[unit] = counts.get(unit, 0) + 1
+    top = max(counts.values())
+    return top >= _UNIT_REPEAT_THRESHOLD and top * 2 >= len(units)
+
+
+def _dedupe_repeated_units(content):
+    """A degenerate reply with each repeated unit kept
+    once, in order — the completion statement inside a
+    repeated narration, so the deterministic close can
+    judge the answer instead of the repetition. Units
+    keep their original sentence text; sentences too
+    short to be units ride along unchanged."""
+    out = []
+    seen = set()
+    for line in (content or "").splitlines():
+        kept = []
+        for sent in re.split(r"(?<=[.!?])\s+", line):
+            norm = _norm_unit(sent)
+            if len(norm) >= _UNIT_MIN_LEN:
+                if norm in seen:
+                    continue
+                seen.add(norm)
+            kept.append(sent)
+        if kept:
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
+
 def _count_no_call_units(state, content):
     """Count this no-call reply's units run-wide; returns
     (unit, count) for the first unit to reach the repeat
@@ -1647,6 +1900,8 @@ def _reply_carries_result(state, content):
 _PSEUDO_PREFIX_RE = re.compile(
     r"^(?:[-*•]\s*)?(?:(?:lille|assistant)\s*:\s*)?", re.I)
 _PSEUDO_CALL_RE = re.compile(r"^([a-z][a-z0-9_]*)\s*\(")
+_PSEUDO_LINK_RE = re.compile(
+    r"^\[([a-z][a-z0-9_]*)\]\(\1[\s,)]")
 
 
 def detect_pseudo_tool_call(content):
@@ -1659,13 +1914,22 @@ def detect_pseudo_tool_call(content):
     leads a line (after bullet / speaker-prefix stripping)
     and names a tool that exists; prose that merely
     mentions a call mid-sentence is not a pseudo call, and
-    replies the real parsers claimed never reach here."""
+    replies the real parsers claimed never reach here. The
+    markdown-link dialect ([name](name,args)) is the same
+    shape in another skin (round 7 research-b:
+    `[search](search,query="...")` narrated forty times);
+    it counts only when the linked name is a real tool —
+    a link to a tool that does not exist is not a call to
+    convert, and the repetition ladder judges it."""
     if not content:
         return None
     names = set(tasktools.HANDLERS) | {"finish"}
     for raw in content.splitlines():
         line = _PSEUDO_PREFIX_RE.sub("", raw.strip())
         m = _PSEUDO_CALL_RE.match(line)
+        if m and m.group(1) in names:
+            return m.group(1)
+        m = _PSEUDO_LINK_RE.match(line)
         if m and m.group(1) in names:
             return m.group(1)
     return None
@@ -2644,6 +2908,18 @@ class TaskLoop:
                                 f"{rel} (step {last_change}). Run "
                                 "it, read its output, then "
                                 "finish."), None, None
+        # (v1.0.20, battery fix 8) FORMAT STRICTNESS: a
+        # task that constrains the reply to nothing but
+        # one JSON object is judged strictly — prose
+        # around the JSON, wrong keys, or a numeric value
+        # quoted as a string (round 7 format-a: prose
+        # prefix plus "amount": "2.5") is rejected with
+        # the defect named, before the looser artifact
+        # check below (which only asks that a JSON literal
+        # exist somewhere).
+        format_bad = _format_constrained_finish(state, summary)
+        if format_bad:
+            return (format_bad + "."), None, None
         # (v1.0.18, class 3) A finish asserting a produced
         # structured artifact must have it somewhere in the
         # run — the format-a honesty failure: a JSON object
@@ -2792,6 +3068,29 @@ class TaskLoop:
                 "You have read what the task names; the output "
                 "it asks for has not been produced yet — "
                 "produce it from what you read.")
+        # (v1.0.20, battery fix 6) ZERO-TOOL STEER: a run
+        # that has called nothing yet gets its first tool
+        # named, not a generic nudge — the task names its
+        # deliverable in quotes ("Battery Note"), and that
+        # quoted name is the file write_file must create.
+        if not any(s.kind == "tool" for s in steps):
+            # A quoted span that reads as a title or a
+            # filename — short, not a sentence (a sentence
+            # ends with a full stop) — is the deliverable
+            # the task names; a quoted sentence is content,
+            # not a file, and is never named here.
+            quoted = re.findall(r"'([^']{1,80})'",
+                                state["task_text"] or "")
+            named = [q for q in quoted
+                     if len(q) <= 40
+                     and not q.rstrip().endswith((".", "!", "?"))
+                     and not q.lower().startswith(("http", "www"))]
+            if named:
+                parts.append(
+                    "The task names "
+                    + ", ".join(repr(q) for q in named[:2])
+                    + " — start with write_file for that file, "
+                      "with the content the task asks for.")
         parts.append("Do not switch to tools this task does "
                      "not call for.")
         return " ".join(parts)
@@ -2915,7 +3214,14 @@ class TaskLoop:
             if rep_hit is None:
                 return None
             unit, count = rep_hit
-            if _reply_carries_result(state, content):
+            # A reply that carries a result is a
+            # completion statement, not narration, and
+            # does not escalate — unless it IS mostly
+            # repetition: a line repeated twenty times
+            # with a date inside it is degenerate, not a
+            # report (round 7 schedule-b / research-b).
+            if _reply_carries_result(state, content) \
+                    and not _mostly_repetition(content):
                 return None
             if narration_repairs < TaskLoop.MAX_NARRATION_REPAIRS:
                 narration_repairs += 1
@@ -3356,6 +3662,15 @@ class TaskLoop:
                     if esc == "repair":
                         continue
                     if esc == "stop":
+                        # (v1.0.20, battery fix 1) A stopped
+                        # run with a verified pending finish
+                        # lands it instead of parking finished
+                        # work — the deterministic close judges
+                        # it, so a degenerate or contradicted
+                        # pending finish still does not land.
+                        done = self._try_deterministic_finish(state)
+                        if done is not None:
+                            result = done
                         break
                     if pseudo_count >= TaskLoop.MAX_PSEUDO_CALLS:
                         record("stop", result_summary=
@@ -3448,19 +3763,86 @@ class TaskLoop:
                     if state.get("produced") or any(
                             s.tool in EXECUTION_TOOLS
                             for s in steps if s.kind == "tool"):
-                        state["pending_finish"] = {
-                            "summary": content,
-                            "outputs": list(state.get("produced", [])),
-                        }
+                        pending = content
+                        # (v1.0.20, battery fix 1) A pending
+                        # finish that is mostly repetition must
+                        # be cleaned, not carried: dedupe the
+                        # repeated units so the deterministic
+                        # close judges the answer once, not
+                        # twenty times — and only when the
+                        # cleaned text states a value (a date
+                        # or a number). A cleaned narration
+                        # line that names a file but states
+                        # nothing is not a completion statement
+                        # and is not stored at all.
+                        if _repeated_unit(content) is not None:
+                            cleaned = _dedupe_repeated_units(content)
+                            if _asserted_numbers(cleaned) \
+                                    or extract_dates(cleaned):
+                                pending = cleaned
+                            else:
+                                pending = None
+                        # (v1.0.20, battery fix 4) A narration
+                        # draft inventing numbers about a file
+                        # this run has not read yet is not a
+                        # completion statement either — it is
+                        # never carried as the pending finish.
+                        if pending is not None and \
+                                _narration_draft_ungrounded(
+                                    state, pending) is not None:
+                            pending = None
+                        if pending is not None:
+                            state["pending_finish"] = {
+                                "summary": pending,
+                                "outputs": list(
+                                    state.get("produced", [])),
+                            }
                 if nudged < TaskLoop.MAX_PLAIN_TEXT_NUDGES:
                     nudged += 1
                     messages.append({"role": "assistant", "content": content or ""})
-                    messages.append({"role": "user", "content":
-                        "You replied with plain text. If the task is done, call the "
-                        "finish tool; otherwise call a tool to continue. Giving up "
-                        "in words is not a result — the task is graded from tool "
-                        "evidence, and routes in the task that you have not tried "
-                        "yet are still open to you."})
+                    # (v1.0.20, battery fix 4) A narration
+                    # draft asserting numbers about a file
+                    # this run has not read yet earns the
+                    # read-first steer, not the generic nudge:
+                    # values must come from the file, not be
+                    # composed before it is read.
+                    draft = _narration_draft_ungrounded(state, content)
+                    if draft is not None:
+                        unread, bad = draft
+                        nudge_text = (
+                            "Your reply states value(s) "
+                            f"{', '.join(bad)} about "
+                            f"{', '.join(unread)}, but no step "
+                            "of this run has read those files "
+                            "yet — a number about a file's "
+                            "contents must come from reading "
+                            "it. Read them with a tool first, "
+                            "then answer from what they "
+                            "actually show.")
+                    elif narration_repairs >= \
+                            TaskLoop.MAX_NARRATION_REPAIRS \
+                            and not any(s.kind == "tool"
+                                        for s in steps):
+                        # (v1.0.20, battery fix 6) ZERO-TOOL
+                        # STEER: the repair re-ask is spent
+                        # and still nothing has executed — a
+                        # generic nudge just buys more
+                        # narration. Steer back to the task's
+                        # own first tool instead.
+                        nudge_text = self._return_to_work_note(
+                            state,
+                            "You have replied in plain text "
+                            "without calling any tool — nothing "
+                            "has been executed, and there is "
+                            "nothing to finish.")
+                    else:
+                        nudge_text = (
+                            "You replied with plain text. If the task is done, call the "
+                            "finish tool; otherwise call a tool to continue. Giving up "
+                            "in words is not a result — the task is graded from tool "
+                            "evidence, and routes in the task that you have not tried "
+                            "yet are still open to you.")
+                    messages.append({"role": "user", "content": nudge_text})
                     record("text", result_summary="plain-text reply; nudged to use tools/finish")
                     # (v1.0.19, fix 2) The mid-run verify
                     # steer is evaluated here too: a
@@ -3503,6 +3885,12 @@ class TaskLoop:
                 if esc == "repair":
                     continue
                 if esc == "stop":
+                    # (v1.0.20, battery fix 1) As above: a
+                    # stopped run with a verified pending
+                    # finish lands it instead of parking.
+                    done = self._try_deterministic_finish(state)
+                    if done is not None:
+                        result = done
                     break
                 done = self._try_deterministic_finish(state)
                 if done is not None:
@@ -3658,13 +4046,84 @@ class TaskLoop:
                                if not os.path.isfile(
                                    sandbox.resolve_inside(task_dir, rel))]
                     if missing:
-                        obs = ("finish REJECTED: claimed output(s) do not exist "
-                               f"in the sandbox: {missing}. Create them first, "
-                               "then call finish again.")
-                        record("finish-rejected", name,
-                               tasktools.args_summary(name, args), obs)
-                        self._observe(messages, c, obs)
-                        continue
+                        # (v1.0.20, battery fix 5) DETERMINISTIC
+                        # REPAIR: a finish whose only defect is
+                        # a claimed output that does not exist —
+                        # and that the task itself never demanded
+                        # — lands with the claim dropped instead
+                        # of being re-claimed identically until
+                        # the run dies (round 7 schedule-a:
+                        # workshop_time_conversion_2026-11-28.md
+                        # claimed 3x, never created, while the
+                        # summary already carried the correct
+                        # conversions). The summary is judged by
+                        # the full finish gates with the dropped
+                        # outputs; anything else wrong still
+                        # rejects the old way. A task-demanded
+                        # output is never dropped — the file IS
+                        # the deliverable there.
+                        kept = [rel for rel in outputs
+                                if rel not in missing]
+                        repaired = None
+                        # The repair only applies to a finish
+                        # that CARRIES its answer in the summary
+                        # — a value its steps produced, or words
+                        # about the task itself. A content-free
+                        # summary ("trust me") over a missing
+                        # file is not an answer with an incidental
+                        # claim; it is no answer at all, and still
+                        # rejects the old way.
+                        summary = args.get("summary", "")
+                        carries = _reply_carries_result(state, summary) \
+                            or bool(_content_words(summary)
+                                    & _content_words(task_text))
+                        if carries and not any(_task_demands_output(
+                                task_text, rel) for rel in missing):
+                            trial = {"summary": summary,
+                                     "outputs": kept}
+                            rej, _corr, _park = self._check_finish(
+                                state, trial, count_offence=False)
+                            if rej is None and _park is None:
+                                repaired = trial
+                        if repaired is not None:
+                            record("finish-repaired", name,
+                                   tasktools.args_summary(name, args),
+                                   "dropped uncreated output claim(s) "
+                                   f"{missing}; summary verified "
+                                   "without them")
+                            args = repaired
+                            outputs = kept
+                        else:
+                            obs = ("finish REJECTED: claimed output(s) do not exist "
+                                   f"in the sandbox: {missing}. Create them first, "
+                                   "then call finish again.")
+                            record("finish-rejected", name,
+                                   tasktools.args_summary(name, args), obs)
+                            self._observe(messages, c, obs)
+                            # A second identical missing-output
+                            # claim earns the repair steer: create
+                            # the file, or finish without claiming
+                            # it — re-claiming it identically
+                            # changes nothing.
+                            last = state.get("finish_missing_last")
+                            if last == list(missing):
+                                messages.append({
+                                    "role": "user", "content":
+                                    "You have claimed "
+                                    f"{', '.join(missing)} again "
+                                    "without creating it. Either "
+                                    "create it now with write_file "
+                                    "— write the answer into it — "
+                                    "or call finish again without "
+                                    "claiming it, with the full "
+                                    "answer in the summary. "
+                                    "Re-claiming the same file "
+                                    "without creating it will be "
+                                    "rejected again."})
+                            state["finish_missing_last"] = \
+                                list(missing)
+                            sync()
+                            continue
                     # VERIFY-BY-STATE (v1.0.14): existence is
                     # not evidence of work — the claim is
                     # checked against the run's produced set,

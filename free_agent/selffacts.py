@@ -21,7 +21,7 @@ Rules that ride on these facts:
   ungrounded — the loop rejects it (loop._check_finish).
 """
 
-# Her code and distribution (1.0.20, 2026-12-05): GitHub
+# Her code and distribution (1.0.21, 2026-12-07): GitHub
 # Pages and raw links are down while the account flag
 # stands, so the version file lives on the Cloudflare hub
 # and the APK downloads from Google Drive — UpdateCheck.kt

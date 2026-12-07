@@ -159,6 +159,33 @@ def surface_web_lite(phrasings, http_get):
     return items
 
 
+def _parse_month_day_year(text):
+    """'Dec 15, 2026' -> '2026-12-15'; None when the text
+    is not a month-day-year date."""
+    for fmt in ("%b %d, %Y", "%B %d, %Y"):
+        try:
+            return time.strftime(
+                "%Y-%m-%d", time.strptime(text.strip(), fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def _devpost_deadline(dates):
+    """The submission deadline from Devpost's submission-
+    period range: the END of the range ('Nov 02 - Dec 15,
+    2026' -> 2026-12-15). A single date stands as itself;
+    an unparsable range states no deadline."""
+    if not dates:
+        return None
+    parts = [p.strip() for p in str(dates).split(" - ")]
+    for part in reversed(parts):
+        iso = _parse_month_day_year(part)
+        if iso:
+            return iso
+    return None
+
+
 def surface_devpost(topic, http_json):
     q = urllib.parse.urlencode(
         {"search": keywords(topic)}) + "&status[]=upcoming&status[]=open"
@@ -170,6 +197,14 @@ def surface_devpost(topic, http_json):
             url = f"https://devpost.com/hackathons/{h['id']}"
         loc = (h.get("displayed_location") or {}).get("location", "")
         items.append({"title": h.get("title", ""), "url": url,
+                      # (v1.0.20, battery fix 7) The deadline
+                      # rides the item: Devpost's API states
+                      # the submission period, and its end IS
+                      # the deadline — a sweep that lists events
+                      # without deadlines never had the data to
+                      # give one. The report states it per item.
+                      "deadline": _devpost_deadline(
+                          h.get("submission_period_dates")),
                       "snippet": f"{loc} · {h.get('open_state', '')}".strip(" ·")})
     return items
 
@@ -313,6 +348,31 @@ class KnownItems:
 
 # ---------- the sweep ----------
 
+# Surfaces whose results are EVENTS: their items must state
+# a deadline status in the report (a deadline from the
+# source, or "not stated by the source"). Any other
+# surface's items are not events and carry no deadline
+# status — a web link is not an event.
+EVENT_SURFACES = {"devpost", "dorahacks"}
+
+
+def _deadline_suffix(item):
+    """Per-event deadline status, stated explicitly: the
+    deadline when the source supplied one; 'not stated by
+    the source' for an event listing that did not. A sweep
+    report with events but no deadlines must not be the
+    end state — the status is printed on the item itself,
+    so a finish that lists the event can ground its
+    deadline (or say plainly that the source states none)."""
+    surfaces = set(item.get("surfaces") or [])
+    if not surfaces & EVENT_SURFACES:
+        return ""
+    deadline = item.get("deadline")
+    if deadline:
+        return f" — Deadline: {deadline}"
+    return " — Deadline: not stated by the source"
+
+
 def _iso(ts):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
@@ -404,10 +464,12 @@ def run_sweep(topic, workspace_root, surfaces=None, year=None,
     lines.append(f"## New ({len(new_items)})")
     lines += [f"- [{', '.join(it['surfaces'])}] {it['title']} — {it['url']}"
               + (f" — {it['snippet']}" if it.get("snippet") else "")
+              + _deadline_suffix(it)
               for it in new_items] or ["- (none)"]
     lines.append("")
     lines.append(f"## Already known ({len(known_items)})")
     lines += [f"- [{', '.join(it['surfaces'])}] {it['title']} — {it['url']}"
+              + _deadline_suffix(it)
               for it in known_items] or ["- (none)"]
     lines.append("")
     lines.append("## Coverage note")
@@ -426,6 +488,21 @@ def run_sweep(topic, workspace_root, surfaces=None, year=None,
                  f"results were already in the known-items record "
                  f"(record now holds {len(known)} items across all "
                  "sweeps).")
+    # (v1.0.20, battery fix 7) Deadline status at a glance:
+    # how many of the listed EVENTS carry a deadline from
+    # their source, and how many state none — the aggregate
+    # of the per-item statuses above.
+    event_items = [it for it in found.values()
+                   if set(it.get("surfaces") or []) & EVENT_SURFACES]
+    if event_items:
+        with_deadline = [it for it in event_items
+                        if it.get("deadline")]
+        lines.append(
+            f"Deadlines: {len(with_deadline)} of "
+            f"{len(event_items)} event item(s) carry a "
+            "deadline from their source; "
+            f"{len(event_items) - len(with_deadline)} state "
+            "none.")
     if status == "BLOCKED":
         lines.append("Blocker: no surface could be checked at all — "
                      "the sweep reports that plainly instead of "

@@ -483,11 +483,27 @@ def h_browser_open(task_dir, args):
         return (f"error: domain {domain_of(url)!r} is not in this "
                 "task's browser allowlist "
                 f"({', '.join(effective_domains()) or 'none authorised'})")
+    retried = False
     try:
         state = _rpc("open", url=url,
                      settle=float(args.get("settle") or 4))
     except BrowserError as e:
-        return f"error: {e}"
+        # (v1.0.20, battery fix 9) A DRIVER TIMEOUT is a
+        # transient load failure, not an answer: the open
+        # is retried once, the same shape as the https
+        # retry below (round 7 verify-a died on a single
+        # CDP timeout on Page.navigate). Any other driver
+        # error returns as before. The retry falls through
+        # to the same chrome-error and domain guards as a
+        # first-attempt open.
+        if "timeout" not in str(e).lower():
+            return f"error: {e}"
+        try:
+            state = _rpc("open", url=url,
+                         settle=float(args.get("settle") or 4))
+        except BrowserError as e2:
+            return f"error: {e2}"
+        retried = True
     # (v1.0.18, class 4) A load that lands on the
     # browser's error page is retried once over https
     # when the request was http: the plain-http open of
@@ -512,7 +528,8 @@ def h_browser_open(task_dir, args):
     guard = _domain_guard(state)
     if guard and not state.get("challenge"):
         return guard
-    return _fmt_state(state, f"BROWSER_OK opened {url}")
+    note = " (retried once after a driver timeout)" if retried else ""
+    return _fmt_state(state, f"BROWSER_OK opened {url}{note}")
 
 
 def h_browser_read(task_dir, args):
