@@ -30,7 +30,7 @@ only, exactly as v0.8 graded it.
 """
 import json, os, re, time
 
-from . import sandbox
+from . import sandbox, tasktools
 from .loop import (TaskLoop, TaskResult, WaitingNetworkError,
                    WaitingRouteError, TaskPausedSignal)
 
@@ -168,6 +168,18 @@ class TaskEngine:
                         pace_seconds=self.pace_seconds,
                         on_checkpoint=on_checkpoint,
                         control_check=control_check,
+                        # v1.0.22: plain tasks send the schema
+                        # subset their own words call for (the
+                        # token diet — spec runs have subsetted
+                        # since v0.8; the --task path never did,
+                        # and the full 38-tool set was 55–70%
+                        # of every battery call's input). The
+                        # loop escalates to the full set on the
+                        # first out-of-subset call, so this is a
+                        # wire optimisation, never a capability
+                        # cut.
+                        tool_names=tasktools.task_tool_names(
+                            rec["text"]),
                         lessons_path=self.lessons_path)
 
     def _drive(self, rec, loop, starter):

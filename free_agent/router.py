@@ -199,6 +199,7 @@ class Router:
         self.route_wait_budget = 40.0
         self.cooldowns = {}                               # provider -> unlock ts
         self.fail_counts = {}                             # provider -> consecutive failures (v0.12 health: escalates the cooldown; a success clears it)
+        self.call_log = {}                                # provider -> [call ts] inside the budget window (v1.0.22 per-route budgeting)
 
     # ---------- transport ----------
     def _http_transport(self, provider, messages):
@@ -412,7 +413,8 @@ class Router:
         (content + tool_calls). Tool calls need a whole body, so the
         loop path does not stream. Returns (status, message|None,
         retry_after)."""
-        body = {"model": provider.models[0], "messages": messages}
+        body = {"model": provider.models[0], "messages": messages,
+                "max_tokens": getattr(provider, "max_tokens", 2000)}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -476,6 +478,89 @@ class Router:
             provider.models.append(provider.models.pop(0))
             return True
         return False
+
+    # ---------- route health persistence (v1.0.22) ----------
+    def health_snapshot(self):
+        """The route-health state as plain data (provider ->
+        unlock ts, provider -> consecutive fail count).
+        Cooldowns used to be per-process memory: every new
+        task process re-walked into the same cooling routes
+        and paid a fresh 429 round-trip before falling
+        through (battery rounds 1–7). The loop persists this
+        snapshot beside the task store and restores it into
+        the next process's router, so the fall-through is
+        already known before the first call."""
+        return {"cooldowns": dict(self.cooldowns),
+                "fail_counts": dict(self.fail_counts),
+                "call_log": {k: list(v)
+                             for k, v in self.call_log.items()}}
+
+    def restore_health(self, snap):
+        """Merge a persisted health snapshot into this
+        router. A later unlock time wins (the longer rest is
+        the safer belief); fail counts take the max. Entries
+        already past their unlock are dropped — a route whose
+        rest has expired is re-probed, as the Fallback Law
+        prescribes. Malformed snapshots are ignored."""
+        if not isinstance(snap, dict):
+            return
+        now = self.clock()
+        for name, unlock in (snap.get("cooldowns") or {}).items():
+            try:
+                unlock = float(unlock)
+            except (TypeError, ValueError):
+                continue
+            if unlock > now and unlock > self.cooldowns.get(name, 0):
+                self.cooldowns[name] = unlock
+        for name, fails in (snap.get("fail_counts") or {}).items():
+            try:
+                fails = int(fails)
+            except (TypeError, ValueError):
+                continue
+            if fails > self.fail_counts.get(name, 0):
+                self.fail_counts[name] = fails
+        for name, stamps in (snap.get("call_log") or {}).items():
+            merged = list(self.call_log.get(name, []))
+            for t in stamps or []:
+                try:
+                    t = float(t)
+                except (TypeError, ValueError):
+                    continue
+                if now - t < self.BUDGET_WINDOW_SECONDS:
+                    merged.append(t)
+            merged.sort()
+            self.call_log[name] = merged[-1000:]
+
+    # ---------- per-route call budgeting (v1.0.22) ----------
+    BUDGET_WINDOW_SECONDS = 3600
+
+    def _budget_unlock(self, provider):
+        """A provider may carry a documented hourly call
+        budget (ProviderCfg.hourly_budget — e.g. Kilo's
+        200 req/hr/IP anonymous cap). Return the moment the
+        oldest in-window call ages out when the budget is
+        spent, else None. Budgeting rotates the walk to the
+        next route BEFORE the cap is hit — the battery
+        starved for seven rounds by discovering caps as 429
+        walls; spreading across independent pools is the
+        structural fix (router audit + hunt #3, 2026-12-07)."""
+        budget = getattr(provider, "hourly_budget", 0) or 0
+        if budget <= 0:
+            return None
+        now = self.clock()
+        log = [t for t in self.call_log.get(provider.name, [])
+               if now - t < self.BUDGET_WINDOW_SECONDS]
+        self.call_log[provider.name] = log
+        if len(log) >= budget:
+            return log[0] + self.BUDGET_WINDOW_SECONDS
+        return None
+
+    def _record_call(self, name):
+        now = self.clock()
+        log = [t for t in self.call_log.get(name, [])
+               if now - t < self.BUDGET_WINDOW_SECONDS]
+        log.append(now)
+        self.call_log[name] = log[-1000:]
 
     def _wait_out_recovery(self, result, category, waits, waited_for=()):
         """True when this queued result should be waited out
@@ -542,7 +627,13 @@ class Router:
                 self.audit.append(RouteEvent(p.name, category, "cooldown-skip"))
                 unlock_times.append(unlock)
                 continue
+            budget_unlock = self._budget_unlock(p)
+            if budget_unlock is not None:
+                self.audit.append(RouteEvent(p.name, category, "budget-skip"))
+                unlock_times.append(budget_unlock)
+                continue
             while True:
+                self._record_call(p.name)
                 if getattr(p, "kind", "openai") == "horde":
                     # Raw-completion route: it cannot honour NATIVE
                     # tool calls, but the loop's text protocol (one
@@ -721,8 +812,14 @@ class Router:
                 self.audit.append(RouteEvent(p.name, category, "cooldown-skip"))
                 unlock_times.append(unlock)
                 continue
+            budget_unlock = self._budget_unlock(p)
+            if budget_unlock is not None:
+                self.audit.append(RouteEvent(p.name, category, "budget-skip"))
+                unlock_times.append(budget_unlock)
+                continue
 
             while True:
+                self._record_call(p.name)
                 status, text, retry_after = self._dispatch(p, messages)
                 if status == 404 and self._rotate_model(p):
                     self.audit.append(RouteEvent(p.name, category,

@@ -34,13 +34,14 @@ class TestRouterFallback(unittest.TestCase):
 
 class TestKeylessProvider(unittest.TestCase):
     def test_keyless_is_default_first_and_needs_no_key(self):
-        # Zero keys anywhere in the environment: the keyless provider must
-        # still be first and enabled, and chat must succeed through it.
+        # Zero keys anywhere in the environment: the keyless chain must
+        # still lead (Kilo first since v1.0.22) and be enabled, and
+        # chat must succeed through it.
         import unittest.mock as mock
         with mock.patch.dict(os.environ, {}, clear=True):
             cfg = Config.from_env()
         first = cfg.providers[0]
-        self.assertEqual(first.name, "keyless-pollinations")
+        self.assertEqual(first.name, "keyless-kilo")
         self.assertTrue(first.enabled)
         self.assertTrue(first.keyless)
         self.assertEqual(first.key(), "")
@@ -53,9 +54,9 @@ class TestKeylessProvider(unittest.TestCase):
             calls.append(p.name); return 200, "keyless-ok"
         r = Router(cfg, transport=transport)
         out = r.chat([{"role": "user", "content": "hi"}])
-        self.assertEqual(out["provider"], "keyless-pollinations")
+        self.assertEqual(out["provider"], "keyless-kilo")
         self.assertEqual(out["text"], "keyless-ok")
-        self.assertEqual(calls, ["keyless-pollinations"])
+        self.assertEqual(calls, ["keyless-kilo"])
 
     def test_keyless_402_falls_through_to_next(self):
         keyless = ProviderCfg("keyless-pollinations", "https://text.pollinations.ai/openai",
@@ -471,13 +472,18 @@ class TestHordeRoute(unittest.TestCase):
         self.assertNotIn("keyless-pollinations", r.cooldowns)
 
     def test_default_config_has_horde_second_and_keyless(self):
+        # Name kept from the pair era; the pin is now the
+        # v1.0.22 keyless chain (hunt #3): six independent
+        # pools, Kilo first, AI Horde last.
         import unittest.mock as mock
         with mock.patch.dict(os.environ, {}, clear=True):
             cfg = Config.from_env()
         names = [p.name for p in cfg.providers]
-        self.assertEqual(names[0], "keyless-pollinations")
-        self.assertEqual(names[1], "ai-horde")
-        horde = cfg.providers[1]
+        self.assertEqual(names[:6], [
+            "keyless-kilo", "keyless-blockrun", "keyless-chat",
+            "keyless-freeai", "keyless-pollinations", "ai-horde",
+        ])
+        horde = {p.name: p for p in cfg.providers}["ai-horde"]
         self.assertTrue(horde.enabled)
         self.assertTrue(horde.keyless)
         self.assertEqual(horde.kind, "horde")
@@ -565,7 +571,8 @@ class TestOwnKeyRoutes(unittest.TestCase):
         self.assertEqual(walked, [
             "groq", "gemini-free", "cerebras", "openrouter-free",
             "agentrouter", "custom-openai",
-            "keyless-pollinations", "ai-horde",
+            "keyless-kilo", "keyless-blockrun", "keyless-chat",
+            "keyless-freeai", "keyless-pollinations", "ai-horde",
         ])
 
     def test_walk_order_no_keys_keyless_leads(self):
@@ -573,7 +580,10 @@ class TestOwnKeyRoutes(unittest.TestCase):
         cfg = self._cfg({})
         walked = [p.name for p in effective_providers(cfg.providers)
                   if p.enabled]
-        self.assertEqual(walked, ["keyless-pollinations", "ai-horde"])
+        self.assertEqual(walked, [
+            "keyless-kilo", "keyless-blockrun", "keyless-chat",
+            "keyless-freeai", "keyless-pollinations", "ai-horde",
+        ])
 
     def test_router_tries_own_key_first(self):
         cfg = self._cfg({"GROQ_API_KEY": "dummy-key-value"})
@@ -601,10 +611,10 @@ class TestOwnKeyRoutes(unittest.TestCase):
         r = Router(cfg, transport=transport)
         r.horde_transport = lambda p, m: (0, "", None)
         out = r.chat([{"role": "user", "content": "hi"}])
-        self.assertEqual(out["provider"], "keyless-pollinations")
+        self.assertEqual(out["provider"], "keyless-kilo")
         self.assertEqual(out["text"], "from-keyless")
         self.assertEqual(
-            calls, ["groq", "keyless-pollinations"],
+            calls, ["groq", "keyless-kilo"],
             "a rate-limited own key falls through silently to "
             "the keyless fallback, in that order",
         )
@@ -632,10 +642,11 @@ class TestOwnKeyRoutes(unittest.TestCase):
     def test_route_table_matches_the_same_order(self):
         from free_agent.routes import ROUTE_TABLES
         names = [name for name, _s, _k in ROUTE_TABLES["text"]]
-        self.assertEqual(names[:9], [
+        self.assertEqual(names, [
             "groq", "gemini-free", "cerebras", "openrouter-free",
             "agentrouter", "custom-openai", "cloudflare-workers-ai",
-            "keyless-pollinations", "ai-horde",
+            "keyless-kilo", "keyless-blockrun", "keyless-chat",
+            "keyless-freeai", "keyless-pollinations", "ai-horde",
         ])
         own = {name: key for name, _s, key in ROUTE_TABLES["text"]}
         for name in self.OWN_KEY_ENVS.values():

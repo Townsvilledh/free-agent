@@ -835,6 +835,69 @@ MAIL_TOOLS = ("gmail_search", "gmail_read", "gmail_send")
 CALENDAR_TOOLS = ("calendar_list", "calendar_get", "calendar_create")
 
 
+# ---------- per-task schema subsets for plain tasks (v1.0.22) ----------
+# The full 38-tool schema set is ~16.8 KB of JSON resent on
+# EVERY model call — 55–70% of a battery call's input, against
+# the same daily token pools the work itself draws from
+# (router audit 2026-12-07). Spec runs have subsetted since
+# v0.8 (specmode.spec_tool_names); plain --task runs never
+# did. This derivation is the same signal discipline over a
+# plain task's own words: the core set always rides, and each
+# tool group joins when the job's words call for its class.
+# It is a WIRE optimisation, never a capability cut: the
+# Sentinel's allowlist is unchanged, and the loop escalates
+# to the full schema set the first time a call names a real
+# tool outside the subset (loop: schemas_escalated), so a
+# class the words did not predict costs one wider call,
+# never a failed task.
+_TASK_MAIL_SIGNAL = _re.compile(r"\bgmail\b|\binbox\b|\bemail\b|\be-mail\b")
+_TASK_CALENDAR_SIGNAL = _re.compile(r"\bcalendar\b")
+_TASK_BROWSER_SIGNAL = _re.compile(
+    r"\bbrowser\b|\bweb ?page\b|\bwebsite\b|\blog ?in\b|\bsign ?in\b"
+    r"|\bopen https?://|\bvisit https?://")
+_TASK_X_SIGNAL = _re.compile(
+    r"\bx\.com\b|\btwitter\b|\btweet\w*\b|\bx (feed|search|post|account|profile)\b")
+_TASK_GIT_SIGNAL = _re.compile(
+    r"\bgit\b|\bclone\b|\brepositor\w*\b|run_tests|test suite|unit tests|"
+    r"push to\b|commit the\b")
+_TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
+
+
+def task_tool_names(task_text):
+    """The tool subset a plain task sends (v1.0.22): CORE
+    always; BROWSER when the job points at pages (a derived
+    browser domain, or browser words); X with BROWSER when
+    the job is about X; VIDEO on video signals; GIT on repo
+    signals; SWEEP on sweep/opportunity signals; MAIL and
+    CALENDAR on their signals — the same word-precise
+    discipline spec_tool_names applies to spec sections."""
+    text = task_text or ""
+    hay = text.lower()
+    names = list(CORE_TOOLS)
+    if derive_browser_domains(text) or _TASK_BROWSER_SIGNAL.search(hay):
+        names += BROWSER_TOOLS
+    if _TASK_X_SIGNAL.search(hay):
+        if not any(n in names for n in BROWSER_TOOLS):
+            names += BROWSER_TOOLS
+        names += X_TOOLS
+    if "video" in hay or ".mp4" in hay:
+        names += VIDEO_TOOLS
+    if _TASK_SWEEP_SIGNAL.search(hay):
+        names += SWEEP_TOOLS
+    if _TASK_MAIL_SIGNAL.search(hay):
+        names += MAIL_TOOLS
+    if _TASK_CALENDAR_SIGNAL.search(hay):
+        names += CALENDAR_TOOLS
+    if _TASK_GIT_SIGNAL.search(hay):
+        names += GIT_TOOLS
+    seen, out = set(), []
+    for n in names:
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
+
+
 def schemas_for(names):
     """The subset of TOOL_SCHEMAS whose function name is in
     `names` (order preserved). None -> the full set."""

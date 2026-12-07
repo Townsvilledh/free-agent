@@ -45,18 +45,22 @@ the wait, and a plain all-routes-down message after its retries.
 
 ## Capability chains
 
-### 1. Text / brain — IMPLEMENTED (Python router + the app; keyless routes 1–2 since v0.12, the own-key door since v0.12.1)
+### 1. Text / brain — IMPLEMENTED (Python router + the app; keyless routes 1–2 since v0.12, BlockRun added v1.0.22, the own-key door since v0.12.1)
 | # | Route | Key | Known public limits | Status |
 |---|---|---|---|---|
-| 1 | Pollinations (keyless) | none | ~1 concurrent, ~45s between requests per IP; **hard cap 100 replies/day per IP** (402 FREE_LIMIT, resets 00:00 UTC — live re-confirmed 2026-11-26); on shared/carrier IPs the cap is shared with strangers; best-effort | **live** |
-| 2 | AI Horde (keyless) | none (public anonymous key) | Queue-based community compute: tens of seconds to minutes per answer; community models, quality varies; raw completions only — no chat format, **no native tool calls** (since the 2026-11-26 loop-path fix it also serves complete() via the loop's fenced-JSON text protocol, catalogue rendered as text) | **live (v0.12)** — fallback of last resort: chat, and the tool-call path via the text protocol |
-| 3 | Groq | own key (optional) | Per-model: GPT-OSS 120B ~200k tokens/day (provider docs) | **live (v0.12.1)** — own key only; default model `openai/gpt-oss-120b` (the earlier `llama-3.3-70b-versatile` default 404s model_not_found on the owner's account — verified live 2026-11-26; fixed in v1.0.2) |
-| 4 | Gemini free tier | own key (optional) | Per-model caps shown in AI Studio; change frequently | **live (v0.12.1)** — own key only; default model `gemini-flash-latest` |
-| 5 | Cerebras | own key (optional) | Free tier ~1M tokens/day, ~30 req/min (provider docs) | **live (v0.12.1)** — own key only; default model `llama-3.3-70b` |
-| 6 | OpenRouter `:free` | own key (optional) | ~50 requests/day on free models without credit purchase | **live (v0.12.1)** — own key only; default model `openrouter/free` |
-| 7 | AgentRouter | own key (optional) | Premium models in daily batch quotas (402 when a batch is gone); DeepSeek-class effectively unlimited | **live (v0.12.1)** — own key only; default model `claude-opus-4-8` |
-| 8 | Custom OpenAI-compatible endpoint | own key (optional) | The user's own server: their limits, their trust decision | **live (v0.12.1)** — own key + base URL only; user's model name or `default` |
-| 9 | Cloudflare Workers AI | own token (optional) | Free tier ~10,000 neurons/day | stub — core config only, no models wired |
+| 1 | Kilo Gateway (keyless) | none | Documented **200 requests/hour per IP** for the anonymous free lane (wired as an hourly budget in the router — it rotates before the cap); free lineup rotates; served by NVIDIA free endpoints, which log prompts (public-relay class) | **live (v1.0.22)** — PRIMARY keyless route: 550B-class (`nvidia/nemotron-3-ultra-550b-a55b:free` → `kilo-auto/free` → `nvidia/nemotron-3.5-lightning:free`); tool calls proven live 2026-12-07 (hunt #3) |
+| 2 | BlockRun (keyless) | none | Shared free-capacity pool that DRAINS: 429 `FREE_MODEL_FAILED` spells with Retry-After, plus per-IP rate limits; free model lineup rotates (/models is the truth; the gateway may silently substitute — the response's `model` field says what served); reasoning models (generous output cap wired) | **live (v1.0.22)** — directly behind Kilo, **never load-bearing**: pool-drained answers demote it like any other route; tool calls proven live 2026-12-07 (hunt #3) |
+| 3 | ch.at (keyless) | none | ~100 req/min (third-party catalogues); demo-grade endpoint — may vanish or tighten without notice | **live (v1.0.22)** — opportunistic mid-chain fallback; self-reports its model as `gpt-4o`, an **UNVERIFIED identity**: untrusted-model route, general tasks only, never privacy-classed content |
+| 4 | free.ai (keyless) | none | No cap seen; capacity unproven (small self-hosted vLLM box) | **live (v1.0.22)** — late-chain fallback; the `qwen7b` alias serves Qwen3-30B-A3B-Instruct (weak-to-mid; above AI Horde on latency, below Kilo/BlockRun/ch.at on competence) |
+| 5 | Pollinations (keyless) | none | ~1 concurrent, ~45s between requests per IP; **hard cap 100 replies/day per IP** (402 FREE_LIMIT, resets 00:00 UTC — live re-confirmed 2026-11-26); on shared/carrier IPs the cap is shared with strangers; best-effort | **live** |
+| 6 | AI Horde (keyless) | none (public anonymous key) | Queue-based community compute: tens of seconds to minutes per answer; community models, quality varies; raw completions only — no chat format, **no native tool calls** (since the 2026-11-26 loop-path fix it also serves complete() via the loop's fenced-JSON text protocol, catalogue rendered as text) | **live (v0.12)** — fallback of last resort: chat, and the tool-call path via the text protocol |
+| 7 | Groq | own key (optional) | Per-model: GPT-OSS 120B ~200k tokens/day (provider docs) | **live (v0.12.1)** — own key only; default model `openai/gpt-oss-120b` (the earlier `llama-3.3-70b-versatile` default 404s model_not_found on the owner's account — verified live 2026-11-26; fixed in v1.0.2) |
+| 8 | Gemini free tier | own key (optional) | Per-model caps shown in AI Studio; change frequently | **live (v0.12.1)** — own key only; default model `gemini-flash-latest` |
+| 9 | Cerebras | own key (optional) | Free tier ~1M tokens/day, ~30 req/min (provider docs) | **live (v0.12.1)** — own key only; default model `llama-3.3-70b` |
+| 10 | OpenRouter `:free` | own key (optional) | ~50 requests/day on free models without credit purchase | **live (v0.12.1)** — own key only; default model `openrouter/free` |
+| 11 | AgentRouter | own key (optional) | Premium models in daily batch quotas (402 when a batch is gone); DeepSeek-class effectively unlimited | **live (v0.12.1)** — own key only; default model `claude-opus-4-8` |
+| 12 | Custom OpenAI-compatible endpoint | own key (optional) | The user's own server: their limits, their trust decision | **live (v0.12.1)** — own key + base URL only; user's model name or `default` |
+| 13 | Cloudflare Workers AI | own token (optional) | Free tier ~10,000 neurons/day | stub — core config only, no models wired |
 | — | Local Ollama | none | Your hardware | trusted **private** path only — deliberately not a public-traffic fallback |
 
 Cooldowns in code: Pollinations 45s (or its Retry-After), AI Horde

@@ -2076,6 +2076,35 @@ class TaskLoop:
             router = Router(config)
             self.router = router
             self.model_call = self._router_model_call(router)
+            # v1.0.22: route health persists across processes
+            # (route_health.json beside the task store) — a
+            # fresh task process restores the cooldowns the
+            # last one earned instead of re-paying a 429
+            # round-trip against every cooling route.
+            self._load_route_health()
+
+    # ---------- route health persistence (v1.0.22) ----------
+    @property
+    def _route_health_path(self):
+        return os.path.join(self.workspace_root, "route_health.json")
+
+    def _load_route_health(self):
+        try:
+            with open(self._route_health_path) as f:
+                self.router.restore_health(json.load(f))
+        except Exception:
+            pass  # no file yet, or unreadable: health starts fresh
+
+    def _persist_route_health(self):
+        if self.router is None:
+            return
+        try:
+            tmp = self._route_health_path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.router.health_snapshot(), f)
+            os.replace(tmp, self._route_health_path)
+        except Exception:
+            pass  # persistence must never kill the loop
 
     # ---------- default model call: Router-backed ----------
     @staticmethod
@@ -2449,6 +2478,10 @@ class TaskLoop:
 
     # ---------- checkpointing (v0.4 durable tasks) ----------
     def _checkpoint(self, state):
+        # v1.0.22: every checkpoint also persists the router's
+        # health, so the NEXT process (the next battery task,
+        # a resume) inherits the cooldowns this one earned.
+        self._persist_route_health()
         if self.on_checkpoint is None:
             return
         # v1.0.15 (class 1): fold the router's audit tail
@@ -2519,6 +2552,11 @@ class TaskLoop:
             # which lines it already repeated.
             "no_call_unit_counts": dict(
                 state.get("no_call_unit_counts", {})),
+            # v1.0.22: the schema-escalation flag rides the
+            # checkpoint — a resumed run keeps the full set
+            # its earlier segment escalated to.
+            "schemas_escalated": state.get(
+                "schemas_escalated", False),
             "browser_domains": state.get("browser_domains", []),
             "ts": self.clock(),
         }
@@ -2602,6 +2640,11 @@ class TaskLoop:
             "no_call_texts": [],
             # v1.0.19 ledger (fix 1).
             "no_call_unit_counts": {},
+            # v1.0.22: schema-subset escalation — set the
+            # first time a call names a real tool outside the
+            # sent subset (or an unknown tool earns its
+            # repair); the loop then sends the full set.
+            "schemas_escalated": False,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -2678,7 +2721,13 @@ class TaskLoop:
             # start it empty.
             "no_call_unit_counts": dict(
                 snap.get("no_call_unit_counts") or {}),
+            # v1.0.22: a segment that already escalated to
+            # the full schema set keeps it after resume.
+            "schemas_escalated": bool(
+                snap.get("schemas_escalated", False)),
         }
+        if state["schemas_escalated"]:
+            self.tool_names = None
         if state["baseline"] is None:
             state["baseline"] = self._snapshot(state["task_dir"])
         state["_last_fp"] = self._snapshot(state["task_dir"])
@@ -3197,6 +3246,18 @@ class TaskLoop:
                          nudged=nudged,
                          narration_repairs=narration_repairs)
             self._checkpoint(state)
+
+        def escalate_schemas():
+            """(v1.0.22) Widen the sent schema set to the
+            FULL set for the rest of the run. The per-task
+            subset is a token diet, never a capability cut:
+            the first call that names a real tool outside
+            the subset (or an unknown tool earning its
+            repair) escalates, and the flag rides the
+            checkpoint so a resumed run keeps the full set."""
+            if self.tool_names is not None:
+                self.tool_names = None
+            state["schemas_escalated"] = True
 
         def escalate_repetition(rep_hit, content):
             """(v1.0.19, battery fix 1) CROSS-STEP
@@ -3943,6 +4004,17 @@ class TaskLoop:
                     if cleaned in tasktools.HANDLERS or cleaned == "finish":
                         name = cleaned
                         c = dict(c, name=cleaned)
+                # (v1.0.22) SCHEMA ESCALATION: a call naming a
+                # REAL tool outside the sent subset widens the
+                # wire set to the full schemas from the next
+                # call on — the subset is a token diet, never a
+                # capability cut (the Sentinel's allowlist never
+                # narrowed). This call executes now, as called.
+                if (name in tasktools.HANDLERS
+                        or name == tasktools.FINISH) \
+                        and self.tool_names is not None \
+                        and name not in self.tool_names:
+                    escalate_schemas()
                 args = c.get("args") or {}
                 if c.get("malformed"):
                     # MALFORMED-CALL RECOVERY (v1.0.16,
@@ -4018,6 +4090,14 @@ class TaskLoop:
                     # reason — the list would not repair it.
                     if name not in tasktools.HANDLERS \
                             and name != tasktools.FINISH:
+                        # (v1.0.22) The unknown-tool repair
+                        # re-asserts the allowed list — with
+                        # schema subsets on the wire, the
+                        # repair also ESCALATES: the next call
+                        # carries the full set, so the list
+                        # below is the set she will actually
+                        # see, not just the set that exists.
+                        escalate_schemas()
                         allowed_tools = ", ".join(
                             sorted(tasktools.ALLOWLIST))
                         obs += (f". No such tool exists — the "
