@@ -81,8 +81,16 @@ ROUTE_TABLES = {
         ("duckduckgo-instant", "live", "none"),
         ("wikipedia-api", "live", "none"),
         ("openlibrary-api", "live", "none"),
+        # (v1.0.23) The open-query route: DuckDuckGo HTML +
+        # Lite result links, the sweep's own web surfaces
+        # reused as the web_search fallback. The instant /
+        # factual three answer only instant questions — every
+        # open-ended query died on them (battery round 8) —
+        # so the web surfaces are live members of this chain
+        # now, not candidates.
+        ("duckduckgo-html", "live", "none"),
+        ("duckduckgo-lite", "live", "none"),
         ("brave-search-free", "candidate", "own-key"),
-        ("duckduckgo-html", "candidate", "none"),  # fragile scraping; off by default
     ],
     "voice_stt": [
         ("android-ondevice-speech", "planned", "none"),  # route #1 for the app
@@ -119,6 +127,8 @@ RATE_LIMIT_NOTES = {
     "cloudflare-workers-ai": "Free tier ~10,000 neurons/day.",
     "pollinations-image": "Keyless; free images carry a small logo; results cached by URL (treat as public).",
     "duckduckgo-instant": "Keyless Instant Answers API; returns instant answers only, not full web results; be gentle (no published quota).",
+    "duckduckgo-html": "Keyless; DuckDuckGo HTML result links (the sweep's web surface, reused as the web_search fallback for open queries). Fragile scraping — flaky per request from some hosts; Lite is the second surface.",
+    "duckduckgo-lite": "Keyless; DuckDuckGo Lite result links — the second web surface, same role as HTML.",
     "wikipedia-api": "Keyless; standard Wikimedia API etiquette / rate limits apply.",
     "openlibrary-api": "Keyless; be gentle (no published quota for casual use).",
 }

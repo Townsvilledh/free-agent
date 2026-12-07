@@ -164,7 +164,7 @@ TOOL_SCHEMAS = [
             "required": ["code"]}}},
     {"type": "function", "function": {
         "name": "web_search",
-        "description": "Search the public web via the keyless search chain. Returns an answer snippet or an honest no-result.",
+        "description": "Search the public web via the keyless search chain: an instant/factual answer when one exists, else top web result links for open queries. Returns an answer snippet or result links, or an honest no-result.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {

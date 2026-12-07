@@ -50,7 +50,7 @@ the wait, and a plain all-routes-down message after its retries.
 |---|---|---|---|---|
 | 1 | Kilo Gateway (keyless) | none | Documented **200 requests/hour per IP** for the anonymous free lane (wired as an hourly budget in the router — it rotates before the cap); free lineup rotates; served by NVIDIA free endpoints, which log prompts (public-relay class) | **live (v1.0.22)** — PRIMARY keyless route: 550B-class (`nvidia/nemotron-3-ultra-550b-a55b:free` → `kilo-auto/free` → `nvidia/nemotron-3.5-lightning:free`); tool calls proven live 2026-12-07 (hunt #3) |
 | 2 | BlockRun (keyless) | none | Shared free-capacity pool that DRAINS: 429 `FREE_MODEL_FAILED` spells with Retry-After, plus per-IP rate limits; free model lineup rotates (/models is the truth; the gateway may silently substitute — the response's `model` field says what served); reasoning models (generous output cap wired) | **live (v1.0.22)** — directly behind Kilo, **never load-bearing**: pool-drained answers demote it like any other route; tool calls proven live 2026-12-07 (hunt #3) |
-| 3 | ch.at (keyless) | none | ~100 req/min (third-party catalogues); demo-grade endpoint — may vanish or tighten without notice | **live (v1.0.22)** — opportunistic mid-chain fallback; self-reports its model as `gpt-4o`, an **UNVERIFIED identity**: untrusted-model route, general tasks only, never privacy-classed content |
+| 3 | ch.at (keyless) | none | ~100 req/min (third-party catalogues); demo-grade endpoint — may vanish or tighten without notice; **text-only: rejects native tool calls with 400 `unsupported_tools`, so the router serves it through the text protocol (tool catalogue as text, like AI Horde)** | **live (v1.0.22, text-only since v1.0.23)** — opportunistic mid-chain fallback; self-reports its model as `gpt-4o`, an **UNVERIFIED identity**: untrusted-model route, general tasks only, never privacy-classed content |
 | 4 | free.ai (keyless) | none | No cap seen; capacity unproven (small self-hosted vLLM box) | **live (v1.0.22)** — late-chain fallback; the `qwen7b` alias serves Qwen3-30B-A3B-Instruct (weak-to-mid; above AI Horde on latency, below Kilo/BlockRun/ch.at on competence) |
 | 5 | Pollinations (keyless) | none | ~1 concurrent, ~45s between requests per IP; **hard cap 100 replies/day per IP** (402 FREE_LIMIT, resets 00:00 UTC — live re-confirmed 2026-11-26); on shared/carrier IPs the cap is shared with strangers; best-effort | **live** |
 | 6 | AI Horde (keyless) | none (public anonymous key) | Queue-based community compute: tens of seconds to minutes per answer; community models, quality varies; raw completions only — no chat format, **no native tool calls** (since the 2026-11-26 loop-path fix it also serves complete() via the loop's fenced-JSON text protocol, catalogue rendered as text) | **live (v0.12)** — fallback of last resort: chat, and the tool-call path via the text protocol |
@@ -277,8 +277,9 @@ carrier IP. The task engine already had this discipline
 | 1 | DuckDuckGo Instant Answers API | none | No published quota — be gentle. **Instant answers only, not full web results** | **live** |
 | 2 | Wikipedia API | none | Wikimedia API etiquette/limits | **live** (factual lookups) |
 | 3 | Open Library API | none | No published quota — be gentle | **live** (books) |
-| 4 | Brave Search free tier | own key | Free tier with monthly credit (provider's terms) | candidate |
-| 5 | DuckDuckGo HTML | none | Scraping: fragile, can break or block at any time | candidate — off by default |
+| 4 | DuckDuckGo HTML | none | Scraping: fragile, flaky per request from some hosts — Lite is the second surface | **live (v1.0.23)** — the open-query route: result links for any query, the sweep's web surface reused as the `web_search` fallback (battery round 8: the instant/factual three answered nothing for open queries) |
+| 5 | DuckDuckGo Lite | none | Same web, a different endpoint | **live (v1.0.23)** — second web surface, tried when HTML answers nothing |
+| 6 | Brave Search free tier | own key | Free tier with monthly credit (provider's terms) | candidate |
 
 ### 4. Voice — STT (speech in)
 | # | Route | Key | Notes | Status |

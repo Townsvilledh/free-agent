@@ -42,6 +42,20 @@ class ProviderCfg:
     # of discovering it as a 429 wall (Kilo's anonymous lane
     # documents 200 req/hr/IP). 0 = unbudgeted.
     hourly_budget: int = 0
+    # (v1.0.23, battery fix 8) False when the route cannot
+    # honour NATIVE tool calls at all: the router serves it
+    # through the loop's text protocol instead (tool
+    # catalogue rendered as text, no API tools parameter).
+    # ch.at 400s native tool calls with unsupported_tools.
+    native_tools: bool = True
+    # (v1.0.23, battery fix 8) True when a 402 from this
+    # route means a DAILY quota that resets at 00:00 UTC:
+    # the route rests until the reset instead of the
+    # escalating minutes (Pollinations: 100 replies/day/IP).
+    # A Retry-After, when the transport reports one, still
+    # wins over the reset.
+    quota_resets_daily: bool = False
+
     def key(self):
         if self.keyless or not self.api_key_env:
             return ""
@@ -127,10 +141,18 @@ class Config:
             # like every keyless route). Demo-grade: assume
             # it can vanish or tighten without notice; a
             # failure demotes it like any other route.
+            # (v1.0.23, battery fix 8) TEXT-ONLY: the endpoint
+            # answers plain chat but rejects native tool calls
+            # with HTTP 400 unsupported_tools (live-proven
+            # 2026-12-07; it 400'd all 36 tool-call walks of
+            # battery round 8 while the probe's tools=None call
+            # passed) — native_tools=False serves it through
+            # the loop's text protocol, like AI Horde.
             ProviderCfg("keyless-chat", "https://ch.at", "",
                         ["gpt-4o"], trusted_for_private=False,
                         chat_path="/v1/chat/completions",
-                        keyless=True, cooldown_seconds=60),
+                        keyless=True, cooldown_seconds=60,
+                        native_tools=False),
             # KEYLESS (v1.0.22, hunt #3): free.ai's self-hosted
             # free lane. NO auth (live-proven: 2/2 probes).
             # The "qwen7b" alias is what the lane answers to;
@@ -149,10 +171,16 @@ class Config:
             # (OpenAI-compatible). Anonymous limits are real (~1 concurrent
             # request, ~45s between requests per IP, 402 + Retry-After
             # beyond that) — the router falls through on 402/429.
+            # (v1.0.23, battery fix 8) The 402 is a DAILY cap
+            # (100 replies/day/IP, resets 00:00 UTC — the
+            # shared egress IP is usually already over it, so
+            # the route 402s all round): quota_resets_daily
+            # rests it until the reset instead of re-trying
+            # every few minutes.
             # It is a PUBLIC endpoint => NOT trusted for private content.
             ProviderCfg("keyless-pollinations", "https://text.pollinations.ai/openai", "",
                         ["openai"], trusted_for_private=False, chat_path="", keyless=True,
-                        cooldown_seconds=45),
+                        cooldown_seconds=45, quota_resets_daily=True),
             # FALLBACK OF LAST RESORT (v0.12, live-verified keyless
             # 2026-11-26 — ROUTES.md): AI Horde, the community
             # compute pool. The anonymous key "0000000000" is the

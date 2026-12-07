@@ -70,6 +70,22 @@ class Step:
     tool: str = ""
     args_summary: str = ""
     result_summary: str = ""
+    # (v1.0.23, battery fix 6) The full tool-result text,
+    # capped — the record a grader judges against. The
+    # 300-char result_summary and the model's compacted
+    # history both lose the fetched page/JSON text, so a
+    # wrong-figure finish could neither be proven
+    # fabrication nor cleared (round 8 browser-a /
+    # verify-b). The full text rides the checkpoint and
+    # the task log; the finish gates read it too (see
+    # _observation_corpus).
+    result_full: str = ""
+
+
+# Cap for a preserved full tool result: a fetched page or
+# registry JSON fits; an unbounded dump does not bloat the
+# task record.
+RESULT_FULL_CAP = 20000
 
 @dataclass
 class TaskResult:
@@ -548,6 +564,66 @@ def ungrounded_urls(summary, messages):
 
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
+# (v1.0.23, battery fix 1) A dotted VERSION is one token,
+# not numbers: "1.0.12" is a versionName, and reading it as
+# the numbers 1.0 and 12 let the consistency checker bounce
+# a finish that named versionCode 35 beside it (round 8
+# verify-a: "version 1.0.12 (versionCode 35)" was read as
+# one calculation about amount 1 answering 35, against
+# "1.0.12 meets the criterion" answering 12). A version
+# token has three or more dotted components — a two-part
+# decimal ("2.5") is still a number.
+_VERSION_RE = re.compile(r"\d+(?:\.\d+){2,}")
+
+# (v1.0.23, battery fix 1) Number-words ARE values: a task
+# that states "three" and a finish that states "3" agree —
+# round 8 summary-b's finish was rejected for the digit 3
+# although the task text states "three". Single words only
+# (zero–nineteen, the tens); "one hundred" is two words and
+# stays out — a count that big is always stated as digits
+# in the evidence the checker judges.
+_NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_NUMBER_WORD_RE = re.compile(
+    r"\b(zero|one|two|three|four|five|six|seven|eight|nine|"
+    r"ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
+    r"sixty|seventy|eighty|ninety)\b", re.I)
+
+_ONES = ("", "one", "two", "three", "four", "five", "six",
+         "seven", "eight", "nine")
+_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen",
+          "fifteen", "sixteen", "seventeen", "eighteen",
+          "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty",
+         "sixty", "seventy", "eighty", "ninety")
+
+
+def _number_word_form(n):
+    """The number-word for a small integer (0–99), or None
+    when it has none — the reverse of _NUMBER_WORDS, for
+    grounding a digit against evidence that states the
+    word ("3" against a task that says "three")."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return None
+    if n < 0 or n > 99:
+        return None
+    if n < 10:
+        return _ONES[n] or "zero"
+    if n < 20:
+        return _TEENS[n - 10]
+    tens, ones = divmod(n, 10)
+    return _TENS[tens] + ("-" + _ONES[ones] if ones else "")
+
 
 def _norm_number(tok):
     t = (tok or "").replace(",", "").rstrip(".")
@@ -556,20 +632,61 @@ def _norm_number(tok):
     return t
 
 
-def _asserted_numbers(summary):
-    """Numeric literals a summary asserts, excluding the
-    ones inside date assertions (dates have their own
-    grounding check — extract_dates / date_contradiction)."""
-    text = summary or ""
-    spans = [(a, b) for a, b, _ in extract_dates(text)]
-    out = []
+def _number_spans(text, words=True):
+    """(start, end, normalised) for every numeric value in
+    a text, in order: digit literals and (unless words is
+    False) number-words, excluding the ones inside date
+    assertions and inside dotted version tokens. One
+    helper for every judge that reads numbers — the
+    consistency segments, the asserted numbers, and the
+    evidence side of the grounding check — so a value is
+    the same value on both sides."""
+    text = text or ""
+    date_spans = [(a, b) for a, b, _ in extract_dates(text)]
+    version_spans = [(m.start(), m.end())
+                     for m in _VERSION_RE.finditer(text)]
+
+    def _excluded(start):
+        return any(a <= start < b for a, b in date_spans) \
+            or any(a <= start < b for a, b in version_spans)
+
+    found = []
     for m in _NUMBER_RE.finditer(text):
-        if any(a <= m.start() < b for a, b in spans):
+        if _excluded(m.start()):
             continue
         n = _norm_number(m.group(0))
-        if n and n not in out:
-            out.append(n)
-    return out
+        if n:
+            found.append((m.start(), m.end(), n))
+    if words:
+        for m in _NUMBER_WORD_RE.finditer(text):
+            if _excluded(m.start()):
+                continue
+            found.append((m.start(), m.end(),
+                          str(_NUMBER_WORDS[m.group(0).lower()])))
+    found.sort()
+    return found
+
+
+def _numbers_in_text(text):
+    """The set of numeric values a text states (digits and
+    number-words, versions and dates excluded)."""
+    return {n for _, _, n in _number_spans(text)}
+
+
+def _asserted_numbers(summary):
+    """Digit literals a summary asserts, excluding the ones
+    inside date assertions (dates have their own grounding
+    check — extract_dates / date_contradiction) and inside
+    dotted versions (a versionName is one token, not two
+    numbers). Digit-only on purpose: a number-word in
+    prose ("one of the wallets") is not an asserted value
+    — the degenerate check's no-answer rule reads this
+    set, and prose "one" must not let an empty summary
+    pass. Number-words are values for the consistency
+    segments and for the evidence side of grounding
+    (see _number_spans / _ungrounded_numbers)."""
+    return list(dict.fromkeys(
+        n for _, _, n in _number_spans(summary or "", words=False)))
 
 
 def _task_demands_output(task_text, rel):
@@ -605,13 +722,74 @@ def _file_demand(task_text, baseline):
     return sorted(out)
 
 
+def _step_result_full(step):
+    """The step record's preserved full tool-result text
+    (class 6), whether the step is a Step or a dict."""
+    if isinstance(step, dict):
+        return step.get("result_full") or ""
+    return getattr(step, "result_full", "") or ""
+
+
+def _observation_corpus(state):
+    """Every tool observation this run produced: the ones
+    in the message history, PLUS the step record's
+    preserved full results. History compaction stubs old
+    observations in the messages to fit the route's
+    request limit — the record is the evidence that
+    survives, so a figure fetched early in the run still
+    grounds a finish (and still convicts one)."""
+    texts = list(_observation_texts(state.get("messages") or []))
+    for s in state.get("steps") or []:
+        full = _step_result_full(s)
+        if full:
+            texts.append(full)
+    return texts
+
+
+def _evidence_texts(state):
+    """Every text the finish gates may judge evidence by:
+    the observation corpus, plus the task text."""
+    return _observation_corpus(state) + [state.get("task_text") or ""]
+
+
+_NO_RESULT_MARKERS = (
+    "No live keyless search route",
+    "No result from any search route",
+    "SWEEP_BLOCKED",
+    "THIN SWEEP",
+)
+
+
+def _successful_fetch_observed(state):
+    """True when a fetch step of this run actually returned
+    content — a BROWSER_OK open, a page read, a search
+    with results, a non-thin sweep. An error observation
+    or an honest no-result is not a fetch: a run whose
+    searches all failed may still answer from knowledge,
+    but a run that DID fetch is judged against what it
+    fetched (class 3)."""
+    for obs in _observation_texts(state.get("messages") or [],
+                                  _FETCH_TOOLS):
+        text = (obs or "").strip()
+        if not text or text.startswith("error:"):
+            continue
+        if any(m in text for m in _NO_RESULT_MARKERS):
+            continue
+        return True
+    return False
+
+
 def _read_evidence(state, rel):
     """True when an executed step of this run read the file:
     a read_file step naming it, or an observation carrying
     its content (an execution step that printed it)."""
     for s in state["steps"]:
-        if s.kind == "tool" and s.tool == "read_file" \
-                and rel in (s.args_summary or ""):
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        args = s.args_summary if hasattr(s, "args_summary") \
+            else s.get("args_summary")
+        if kind == "tool" and tool == "read_file" \
+                and rel in (args or ""):
             return True
     try:
         path = sandbox.resolve_inside(state["task_dir"], rel)
@@ -623,39 +801,190 @@ def _read_evidence(state, rel):
     if not probe:
         return True  # an empty file holds nothing to fabricate
     probe = probe[:60]
-    for obs in _observation_texts(state["messages"]):
+    for obs in _observation_corpus(state):
         if probe in " ".join(obs.split()):
             return True
     return False
+
+
+def _evidence_numbers(state, demand_files):
+    """The set of numeric values the run's evidence states:
+    tool observations (history + preserved full results),
+    the task text, and demanded files actually read.
+    Values are compared as VALUES — a normalised number
+    token, not a substring — so "3" is not grounded by
+    "35" or "30" (round 8 verify-b: the count 3 passed
+    the old substring check because the fetched registry
+    fragment contains "3" inside addresses and keys)."""
+    nums = set()
+    for text in _evidence_texts(state):
+        nums |= _numbers_in_text(text)
+    for rel in demand_files:
+        if _read_evidence(state, rel):
+            try:
+                path = sandbox.resolve_inside(state["task_dir"], rel)
+                with open(path, "r", errors="replace") as f:
+                    nums |= _numbers_in_text(f.read())
+            except Exception:
+                pass
+    return nums
 
 
 def _ungrounded_numbers(summary, state, demand_files):
     """Numeric literals the summary asserts that appear in
     NO evidence: no tool observation, not the task text,
     and not the content of a demanded file this run
-    actually read."""
+    actually read. A digit is also grounded by its
+    number-word in the evidence ("3" against a task that
+    states "three" — round 8 summary-b)."""
     nums = _asserted_numbers(summary)
     if not nums:
         return []
-    allowed = ("\n".join(_observation_texts(state["messages"]))
-               + "\n" + (state["task_text"] or "")).replace(",", "")
-    read_contents = []
+    allowed = _evidence_numbers(state, demand_files)
+    evidence_text = "\n".join(_evidence_texts(state))
+    bad = []
+    for n in nums:
+        if n in allowed:
+            continue
+        word = _number_word_form(n)
+        if word and re.search(r"\b" + re.escape(word) + r"\b",
+                              evidence_text, re.I):
+            continue
+        bad.append(n)
+    return bad
+
+
+def _count_assertions(summary):
+    """(number, noun, span) per count the summary asserts:
+    a digit or number-word followed (within two words) by
+    a plural noun — "exactly 3 names", "three concrete
+    differences", "5 rows". Dates and dotted versions are
+    not counts."""
+    text = summary or ""
+    out = []
+    words = ("zero|one|two|three|four|five|six|seven|eight|"
+             "nine|ten|eleven|twelve|thirteen|fourteen|"
+             "fifteen|sixteen|seventeen|eighteen|nineteen|"
+             "twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+             "ninety")
+    pat = re.compile(
+        r"\b(?:(\d[\d,]*(?:\.\d+)?)|(" + words + r"))\b"
+        r"(?:\s+[a-z]+){0,2}?\s+([a-z]{2,}s)\b", re.I)
+    for m in pat.finditer(text):
+        digit, word, noun = m.group(1), m.group(2), m.group(3)
+        if digit is not None:
+            # A time component is not a count: "18:00" is
+            # not 18 of anything, and the "00" after the
+            # colon is not a count of whatever follows
+            # ("18:00 Lagos" is not 00 Lagos).
+            start, end = m.start(1), m.end(1)
+            if (start > 0 and text[start - 1] == ":") or \
+                    (end < len(text) and text[end] == ":"):
+                continue
+            n = _norm_number(digit)
+        else:
+            n = str(_NUMBER_WORDS[word.lower()])
+        # Skip numbers inside date assertions and versions.
+        if any(a <= m.start() < b
+               for a, b, _ in extract_dates(text)):
+            continue
+        if any(a <= m.start() < b for a, b in
+               [(v.start(), v.end())
+                for v in _VERSION_RE.finditer(text)]):
+            continue
+        out.append((n, noun.lower(), m.group(0)))
+    return out
+
+
+def _count_grounded(number, noun, state, demand_files):
+    """True when a count assertion is earned: the number
+    appears in an execution step's output (counted with
+    run_python over the fetched/read data), the fetched
+    source itself states the count (the number beside the
+    same noun), or the task text states it. A count read
+    off a truncated view — first key, second key, last
+    key — earns none of these (round 8 verify-b: "exactly
+    3 names" against a 34-name registry)."""
+    # (a) Counted: an execution tool printed the number.
+    # The sandbox's own boilerplate (exit_code=,
+    # network_isolated=) is not content: its 0 would
+    # ground any count of zero.
+    def _exec_numbers(text):
+        lines = [ln for ln in (text or "").splitlines()
+                 if not ln.startswith(("exit_code=",
+                                      "network_isolated="))]
+        return _numbers_in_text("\n".join(lines))
+
+    for obs in _observation_texts(state.get("messages") or [],
+                                  EXECUTION_TOOLS):
+        if number in _exec_numbers(obs):
+            return True
+    for s in state.get("steps") or []:
+        # Only execution steps count: a fetch step's full
+        # text is the source itself, and a hex address in
+        # it ("0x...5563F905E3B9...") contains a "3" that
+        # is not a count of anything.
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool not in EXECUTION_TOOLS:
+            continue
+        if _step_result_full(s) and number in _exec_numbers(
+                _step_result_full(s)):
+            return True
+    # (b) Stated: the task text states the number (the
+    # task is the question — its "three" grounds a finish
+    # stating "3"), or a fetched observation / a read file
+    # states the number beside the SAME noun (the source
+    # states the count — a bare token inside an address
+    # or key is not a stated count).
+    if number in _numbers_in_text(state.get("task_text") or ""):
+        return True
+    pat = re.compile(
+        r"\b" + re.escape(number) + r"\b(?:\s+[a-z]+){0,2}?\s+"
+        + re.escape(noun) + r"\b", re.I)
+    word = _number_word_form(number)
+    word_pat = None
+    if word:
+        word_pat = re.compile(
+            r"\b" + re.escape(word) + r"\b(?:\s+[a-z]+){0,2}?\s+"
+            + re.escape(noun) + r"\b", re.I)
+    for obs in _observation_texts(state.get("messages") or [],
+                                  _FETCH_TOOLS):
+        if pat.search(obs) or (word_pat and word_pat.search(obs)):
+            return True
+    for s in state.get("steps") or []:
+        full = _step_result_full(s)
+        if full and (pat.search(full)
+                     or (word_pat and word_pat.search(full))):
+            return True
+    # (c) Read: a demanded file this run read states the
+    # count beside the same noun.
     for rel in demand_files:
         if _read_evidence(state, rel):
             try:
                 path = sandbox.resolve_inside(state["task_dir"], rel)
                 with open(path, "r", errors="replace") as f:
-                    read_contents.append(f.read().replace(",", ""))
+                    content = f.read()
             except Exception:
-                pass
-    bad = []
-    for n in nums:
-        if n in allowed:
-            continue
-        if any(n in c for c in read_contents):
-            continue
-        bad.append(n)
-    return bad
+                continue
+            if pat.search(content) or (
+                    word_pat and word_pat.search(content)):
+                return True
+    return False
+
+
+def _uncounted_assertion(summary, state, demand_files):
+    """(number, noun, span) for the first count the finish
+    asserts with no counting step behind it — or None.
+    Only judged when the run fetched external content or
+    read demanded files: a count of the run's own
+    production (steps it wrote, files it made) is the
+    run's own work, not a claim about a source."""
+    if not _successful_fetch_observed(state) and not demand_files:
+        return None
+    for number, noun, span in _count_assertions(summary):
+        if not _count_grounded(number, noun, state, demand_files):
+            return number, noun, span
+    return None
 
 
 def _narration_draft_ungrounded(state, content):
@@ -815,17 +1144,12 @@ def step_date_contradiction(summary, state):
 
 
 def _segment_numbers(segment):
-    """A segment's numeric literals in order (normalised),
-    excluding the ones inside date assertions."""
-    spans = [(a, b) for a, b, _ in extract_dates(segment)]
-    out = []
-    for m in _NUMBER_RE.finditer(segment):
-        if any(a <= m.start() < b for a, b in spans):
-            continue
-        n = _norm_number(m.group(0))
-        if n:
-            out.append(n)
-    return out
+    """A segment's numeric values in order (normalised):
+    digit literals and number-words, excluding the ones
+    inside date assertions and inside dotted version
+    tokens (a versionName is one token, not two numbers
+    — round 8 verify-a)."""
+    return [n for _, _, n in _number_spans(segment)]
 
 
 _SEGMENT_SPLIT_RE = re.compile(r"[\n;]+|(?<=[.!?])\s+")
@@ -844,14 +1168,8 @@ def _anchor_number(segment, nums):
     amount or quantity the segment names; when every
     number in the segment is a rate, the first number
     stands."""
-    spans = [(a, b) for a, b, _ in extract_dates(segment)]
-    for m in _NUMBER_RE.finditer(segment):
-        if any(a <= m.start() < b for a, b in spans):
-            continue
-        n = _norm_number(m.group(0))
-        if not n:
-            continue
-        if segment[m.end():m.end() + 2].lstrip().startswith("%"):
+    for start, end, n in _number_spans(segment):
+        if segment[end:end + 2].lstrip().startswith("%"):
             continue
         return n
     return nums[0] if nums else None
@@ -869,10 +1187,8 @@ def _segment_result(segment, nums):
     ("$15, which is capped at $2" answers $2)."""
     if "=" in (segment or ""):
         tail = segment.rsplit("=", 1)[1]
-        for m in _NUMBER_RE.finditer(tail):
-            n = _norm_number(m.group(0))
-            if n:
-                return n
+        for _, _, n in _number_spans(tail):
+            return n
         # An "=" with no number after it asserts no
         # answer — fall back to the segment's last number.
     return nums[-1] if nums else None
@@ -1422,6 +1738,48 @@ def degenerate_finish(state, summary, outputs, guarded=False):
                     "neither names the file nor quotes what it "
                     "contains — claim the file you produced, or "
                     "report what it says")
+    # (f) DELIVERABLE LEFT IN THE REPLIES (v1.0.23,
+    # battery fix 5): the run's answer is a structured
+    # list or table in its own reply, and the finish only
+    # describes it ("summarised into 5 bullets") instead
+    # of carrying it. The user receives the finish, not
+    # the working — the deliverable text belongs in the
+    # finish. A file holding the same content IS the
+    # deliverable instead (rule (c) already accepts
+    # naming it); a spec-guarded finish stands down, its
+    # guard already verified the criteria.
+    if not guarded:
+        _reply, units = _deliverable_reply(state)
+        if units:
+            produced = {rel for rel in state.get("produced", [])
+                        if not os.path.basename(rel)
+                        .startswith("_lille_")}
+            in_file = False
+            for rel in produced:
+                try:
+                    path = sandbox.resolve_inside(
+                        state["task_dir"], rel)
+                    with open(path, "r", errors="replace") as f:
+                        content = f.read(8192)
+                except Exception:
+                    continue
+                if any(_unit_carried(u, content)
+                       for u in units):
+                    in_file = True
+                    break
+            if not in_file:
+                missing = [u for u in units
+                           if not _unit_carried(u, summary)]
+                if missing:
+                    shown = "; ".join(
+                        _summarise(u, 80) for u in missing[:3])
+                    if len(missing) > 3:
+                        shown += " ..."
+                    return ("your finish describes the answer "
+                            "your reply already produced but does "
+                            "not carry it — include the list or "
+                            "table itself in the summary, not a "
+                            "description of it. Missing: " + shown)
     # No fourth rule: a "content-free and disconnected"
     # check was tried and removed — it false-positived
     # on legitimate prose completions of no-evidence
@@ -1432,6 +1790,82 @@ def degenerate_finish(state, summary, outputs, guarded=False):
     # A finish that asserts a wrong value is a
     # contradiction, judged by the consistency checks.
     return None
+
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)])\s+\S")
+_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
+
+def _deliverable_units(text):
+    """The units of a text deliverable: list items and
+    table rows of a reply, normalised. A table's
+    separator row (|---|---|) is structure, not a unit —
+    and a line that WRITES a tool call as text
+    ("- finish(task, outputs)") is pseudo-call narration,
+    not a deliverable: the round-5 schedule-a shape must
+    never read as a list to carry."""
+    units = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _TABLE_SEP_RE.match(line):
+            continue
+        if _LIST_ITEM_RE.match(line) or _TABLE_ROW_RE.match(line):
+            if detect_pseudo_tool_call(stripped) is not None:
+                continue
+            units.append(" ".join(stripped.split()))
+    return units
+
+
+def _deliverable_reply(state):
+    """(reply, units) for the run's answer-shaped reply,
+    if any: the last substantive assistant text before
+    the finish that is predominantly a structured list
+    or table — the deliverable itself, not narration. A
+    reply that is a tool call (fenced JSON) is not one,
+    and neither is a reply that is mostly prose."""
+    for content in reversed(
+            _assistant_texts(state.get("messages") or [])):
+        if not content or "```" in content \
+                or '"tool"' in content:
+            continue
+        lines = [ln for ln in content.splitlines() if ln.strip()]
+        if len(lines) < 2:
+            continue
+        units = _deliverable_units(content)
+        if len(units) >= 2 and len(units) * 2 >= len(lines):
+            return content, units
+    return None, []
+
+
+def _word_run_in(needle, haystack):
+    """True when needle's words appear as a contiguous run
+    inside haystack's words (normalised: case, punctuation
+    and spacing folded)."""
+    n = re.sub(r"[^a-z0-9 ]+", " ", (needle or "").lower()).split()
+    h = re.sub(r"[^a-z0-9 ]+", " ", (haystack or "").lower()).split()
+    if not n or len(n) > len(h):
+        return False
+    return any(h[i:i + len(n)] == n for i in range(len(h) - len(n) + 1))
+
+
+def _unit_carried(unit, summary):
+    """True when the finish carries a deliverable unit: the
+    whole unit verbatim, or any four-word run of it. A
+    paraphrase is not the deliverable — the finish must
+    carry the text, not describe it."""
+    words = re.sub(r"[^a-z0-9 ]+", " ",
+                   (unit or "").lower()).split()
+    if not words:
+        return False
+    if len(words) <= 4:
+        return _word_run_in(unit, summary)
+    for i in range(len(words) - 3):
+        if _word_run_in(" ".join(words[i:i + 4]), summary):
+            return True
+    return False
 
 
 # ---------- research fields (v1.0.17, battery fix 5) ----------
@@ -1722,15 +2156,39 @@ def _format_constrained_finish(state, summary):
             task_nums.add(n)
     for key, val in obj.items():
         if isinstance(val, str):
-            try:
-                num = float(val)
-            except ValueError:
+            # A numeric amount coerced to a string, with or
+            # without units appended: "2.5" or "2.5 SOL"
+            # where the task states 2.5 bare. The old check
+            # only caught a string that parses whole as a
+            # number — float("2.5 SOL") raises, so the
+            # units-appended form sailed through twice
+            # (round 7 and round 8 format-a). A leading
+            # number followed by a unit word is the same
+            # coercion; a date ("2026-12-07") or a version
+            # ("1.0.12") is not — the remainder after the
+            # leading number starts with punctuation, not
+            # a unit word.
+            m = re.match(r"^\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*(.*)$",
+                         val)
+            if not m:
                 continue
-            if _norm_number(val) in task_nums:
+            num = _norm_number(m.group(1))
+            rest = (m.group(2) or "").strip()
+            if rest and not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ]*",
+                                         rest):
+                continue
+            if num in task_nums:
+                if rest:
+                    return (f"the value of {key!r} is a string "
+                            f"({val!r}) but the task states it as "
+                            f"a number ({num}) with the unit "
+                            f"appended — keep numeric values "
+                            "unquoted in the JSON and put the "
+                            "unit in its own key")
                 return (f"the value of {key!r} is a string "
                         f"({val!r}) but the task states it as "
-                        f"a number ({_norm_number(val)}) — keep "
-                        "numeric values unquoted in the JSON")
+                        f"a number ({num}) — keep numeric values "
+                        "unquoted in the JSON")
     return None
 
 
@@ -2911,7 +3369,8 @@ class TaskLoop:
                     "that read the file. Read them with a "
                     "tool, then finish from what they "
                     "actually say."), None, None
-        if demand_files or fetch_demanded:
+        if demand_files or fetch_demanded or \
+                _successful_fetch_observed(state):
             bad = _ungrounded_numbers(summary, state, demand_files)
             if bad:
                 return ("your summary states value(s) "
@@ -2922,6 +3381,23 @@ class TaskLoop:
                         "shows — compute a derived value with "
                         "run_python so it stands in the "
                         "evidence, then finish."), None, None
+        # (v1.0.23, battery fix 3) NO COUNTING FROM A
+        # TRUNCATED FETCH: a finish asserting a count must
+        # have counted it (run_python over the fetched/read
+        # data), or quote the source that states the count.
+        # A count read off a truncated view — first key,
+        # second key, last key — is not a count.
+        uncounted = _uncounted_assertion(summary, state, demand_files)
+        if uncounted:
+            number, noun, span = uncounted
+            return ("your summary states a count — "
+                    f"\"{span}\" ({number} {noun}) — that no "
+                    "step of this run counted. Count it with "
+                    "run_python over the data you fetched or "
+                    "read (the whole collection, not the "
+                    "visible fragment), or quote the source "
+                    "that states the count, then finish.",
+                    None, None)
         # (fix 2) Claimed outputs must be THIS run's work:
         # created or changed against the run-start baseline.
         # code-b claimed a cap fix on a fixture her trace
@@ -3237,9 +3713,16 @@ class TaskLoop:
         narration_repairs = state.get("narration_repairs", 0)
         result = None
 
-        def record(kind, tool="", args_summary="", result_summary=""):
+        def record(kind, tool="", args_summary="", result_summary="",
+                   result_full=""):
+            full = str(result_full or "")
+            if len(full) > RESULT_FULL_CAP:
+                full = (full[:RESULT_FULL_CAP]
+                        + f"\n[result truncated at {RESULT_FULL_CAP} "
+                          "chars in the task record]")
             steps.append(Step(len(steps) + 1, kind, tool, args_summary,
-                              _summarise(result_summary)))
+                              _summarise(result_summary),
+                              result_full=full))
 
         def sync():
             state.update(total_chars=total_chars, reframed=reframed,
@@ -4253,7 +4736,13 @@ class TaskLoop:
                     break
                 obs = tasktools.execute(name, args, task_dir)
                 total_chars += len(obs)
-                record("tool", name, tasktools.args_summary(name, args), obs)
+                # (v1.0.23, battery fix 6) The full result
+                # rides the step record — the summary above
+                # is 300 chars, the model's history compacts
+                # it further, and neither can prove or clear
+                # a wrong-figure finish afterwards.
+                record("tool", name, tasktools.args_summary(name, args),
+                       obs, result_full=obs)
                 # len(steps) is the recorded step's own number
                 # — the numbering changed_step is judged in.
                 self._refresh_produced(state, len(steps))

@@ -47,7 +47,7 @@ Transports return (status, text) or (status, text, retry_after_seconds).
 """
 import json, time, urllib.request, urllib.error
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import chatguard, recovery
 
@@ -62,7 +62,13 @@ FALLBACK_STATUSES = {402, 429, 503}
 # burned a round trip on every call, never demoted — and
 # contributed no unlock time, which also hid it from the
 # queued result's retry maths.
-DEMOTE_STATUSES = FALLBACK_STATUSES | {401, 403, 404}
+# v1.0.23 (battery fix 8): 400 joins them. A 400 means the
+# route rejects the request's shape — ch.at 400'd every
+# tool-call walk in round 8 (36x) with unsupported_tools
+# while the walk kept paying a round trip to re-learn it.
+# A route that cannot serve the request shape rests like
+# any other failing route; a success clears it as usual.
+DEMOTE_STATUSES = FALLBACK_STATUSES | {400, 401, 403, 404}
 MAX_STREAM_CONTINUATIONS = 3
 # v1.0.15 (class 1): how many times one call may wait out a
 # near route recovery in-run before returning its queued
@@ -98,6 +104,16 @@ class AllProvidersFailed(RuntimeError):
 
 def _fmt_ts(ts):
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%H:%M:%S UTC")
+
+
+def _seconds_to_utc_midnight(now):
+    """Seconds from `now` until the next UTC midnight — the
+    reset moment of a daily quota (Pollinations: 100
+    replies/day/IP, resets 00:00 UTC)."""
+    dt = datetime.fromtimestamp(now, tz=timezone.utc)
+    nxt = (dt + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return max(1.0, (nxt - dt).total_seconds())
 
 def _with_tool_catalogue(messages, tools):
     """Render the tool catalogue as TEXT and append it to the
@@ -444,19 +460,26 @@ class Router:
     def _note_failure(self, provider, status, retry_after):
         """Record a route failure in the health system and
         return the route's unlock time, or None when the
-        status carries no health signal (a plain 400, say —
-        the walk simply falls through). Fallback, transport
-        (0) and auth/config failures all demote: the cooldown
-        is the provider's Retry-After when the transport
-        reported one, else the configured cooldown escalated
-        x1/x2/x4/x8 by the consecutive-failure count (v0.12
-        maths, unchanged); a success clears both records."""
+        status carries no health signal. Fallback, transport
+        (0), auth/config and request-shape failures all
+        demote: the cooldown is the provider's Retry-After
+        when the transport reported one, else the configured
+        cooldown escalated x1/x2/x4/x8 by the consecutive-
+        failure count (v0.12 maths, unchanged); a success
+        clears both records. A 402 on a route whose quota
+        resets daily rests until the reset instead of the
+        escalating minutes — retrying before it just 402s
+        again (v1.0.23, battery fix 8: Pollinations' daily
+        cap)."""
         if status not in DEMOTE_STATUSES and status != 0:
             return None
         fails = self.fail_counts.get(provider.name, 0) + 1
         self.fail_counts[provider.name] = fails
         if retry_after:
             cd = retry_after
+        elif status == 402 and getattr(
+                provider, "quota_resets_daily", False):
+            cd = _seconds_to_utc_midnight(self.clock())
         else:
             cd = provider.cooldown_seconds * (2 ** min(fails - 1, 3))
         unlock = self.clock() + cd
@@ -649,6 +672,24 @@ class Router:
                         p, _with_tool_catalogue(messages, tools))
                     message = {"role": "assistant", "content": text} \
                         if status == 200 and text else None
+                elif not getattr(p, "native_tools", True) and tools:
+                    # Text-only route (v1.0.23, battery fix 8):
+                    # ch.at answers plain chat but 400s native
+                    # tool calls ("Tool calling is not supported;
+                    # use text-only chat without tools" — live
+                    # 2026-12-07, 36x in battery round 8 while
+                    # the probe's tools=None call passed). Same
+                    # treatment as Horde: the tool catalogue as
+                    # text, no API tools parameter, and the
+                    # reply's content parsed by the loop's text
+                    # protocol. Plain calls (tools None) take
+                    # the normal path below.
+                    status, message, retry_after = self.raw_transport(
+                        p, _with_tool_catalogue(messages, tools))
+                    if message is not None:
+                        message = {"role": "assistant",
+                                   "content":
+                                       message.get("content") or ""}
                 else:
                     status, message, retry_after = self.raw_transport(
                         p, messages, tools)
