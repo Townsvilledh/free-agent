@@ -375,18 +375,26 @@ _MONTHS = {name: i + 1 for i, name in enumerate([
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november",
     "december"])}
+# (v1.0.24, battery fix 5) Abbreviated month names are
+# dates too: the model's working writes "30 Nov 2026",
+# and the old full-name-only patterns read its day
+# numbers as ungrounded values instead of date parts.
+_MONTHS.update({"jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                "jun": 6, "jul": 7, "aug": 8, "sep": 9,
+                "sept": 9, "oct": 10, "nov": 11, "dec": 12})
+_MONTH_ALT = ("january|jan|february|feb|march|mar|april|apr|may|"
+              "june|jun|july|jul|august|aug|september|sept|sep|"
+              "october|oct|november|nov|december|dec")
 _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _LONG_DATE_RE = re.compile(
     r"(?:\b(?:monday|tuesday|wednesday|thursday|friday|"
     r"saturday|sunday)\s*,?\s+)?\b(\d{1,2})\s+"
-    r"(january|february|march|april|may|june|july|august|"
-    r"september|october|november|december)\s+(\d{4})\b",
+    r"(" + _MONTH_ALT + r")\s+(\d{4})\b",
     re.I)
 _LONG_DATE_US_RE = re.compile(
     r"(?:\b(?:monday|tuesday|wednesday|thursday|friday|"
     r"saturday|sunday)\s*,?\s+)?\b"
-    r"(january|february|march|april|may|june|july|august|"
-    r"september|october|november|december)\s+(\d{1,2})"
+    r"(" + _MONTH_ALT + r")\s+(\d{1,2})"
     r"(?:st|nd|rd|th)?\s*,?\s+(\d{4})\b",
     re.I)
 _URL_RE = re.compile(r"https?://[^\s)\]<>\"']+")
@@ -574,6 +582,7 @@ _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 # token has three or more dotted components — a two-part
 # decimal ("2.5") is still a number.
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){2,}")
+_LIST_MARKER_RE = re.compile(r"(?m)^[ \t]*\d+[.)](?=[ \t])")
 
 # (v1.0.23, battery fix 1) Number-words ARE values: a task
 # that states "three" and a finish that states "3" agree —
@@ -645,10 +654,20 @@ def _number_spans(text, words=True):
     date_spans = [(a, b) for a, b, _ in extract_dates(text)]
     version_spans = [(m.start(), m.end())
                      for m in _VERSION_RE.finditer(text)]
+    # (v1.0.24, battery fix 5) A list marker ("1. ", "10.")
+    # is enumeration, not an asserted value: the working
+    # list's ordinals must not read as values the evidence
+    # never showed (round 9 schedule-b's repaired finish
+    # was rejected for its own "1."–"9."). A decimal ("2.5")
+    # is not a marker — the character after the dot must
+    # be whitespace.
+    marker_spans = [(m.start(), m.end())
+                    for m in _LIST_MARKER_RE.finditer(text)]
 
     def _excluded(start):
         return any(a <= start < b for a, b in date_spans) \
-            or any(a <= start < b for a, b in version_spans)
+            or any(a <= start < b for a, b in version_spans) \
+            or any(a <= start < b for a, b in marker_spans)
 
     found = []
     for m in _NUMBER_RE.finditer(text):
@@ -815,10 +834,18 @@ def _evidence_numbers(state, demand_files):
     token, not a substring — so "3" is not grounded by
     "35" or "30" (round 8 verify-b: the count 3 passed
     the old substring check because the fetched registry
-    fragment contains "3" inside addresses and keys)."""
+    fragment contains "3" inside addresses and keys).
+    (v1.0.24, battery fix 3) A diagnostic code is not
+    evidence either: numbers on failure-diagnostic lines
+    of an observation ("[Errno 101]") ground nothing —
+    the task text and demanded files are read whole, so
+    a task or file that mentions an error keeps its
+    numbers."""
     nums = set()
-    for text in _evidence_texts(state):
-        nums |= _numbers_in_text(text)
+    for text in _observation_corpus(state):
+        for ln in _result_lines(text):
+            nums |= _numbers_in_text(ln)
+    nums |= _numbers_in_text(state.get("task_text") or "")
     for rel in demand_files:
         if _read_evidence(state, rel):
             try:
@@ -1544,21 +1571,62 @@ def _answer_evidence(state):
     bounce a finish stating the real value. The loop's
     own finish verdicts are not evidence either: they
     quote the model's own claim back at it."""
-    vals = set()
+    return {value for value, _quote
+            in _answer_evidence_with_quotes(state)}
+
+
+# (v1.0.24, battery fix 3) A line of a tool observation
+# that reports a failure rather than a result — an OS
+# error number, a traceback, an error report — carries
+# no answer value: the number inside it is a diagnostic
+# code, not a figure the work produced (battery round 9
+# research-b: "[Errno 101] Network is unreachable" was
+# read as the answer "101", and the finish was bounced
+# for not carrying a value its steps never produced).
+_FAILURE_LINE_RE = re.compile(
+    r"errno\s+\d+|traceback|^\s*File\s+[\"'].*\bline\s+\d+"
+    r"|^\s*(error|exception)\b",
+    re.I)
+
+
+def _result_lines(obs):
+    """The lines of a tool observation that state results:
+    the sandbox's own boilerplate and failure diagnostics
+    stripped, so a value read off them is a value the work
+    produced, never a diagnostic code."""
+    out = []
+    for ln in (obs or "").splitlines():
+        if ln.startswith(("exit_code=", "network_isolated=")):
+            continue
+        if _FAILURE_LINE_RE.search(ln):
+            continue
+        out.append(ln)
+    return out
+
+
+def _answer_evidence_with_quotes(state):
+    """(value, source_line) per date/number the run's own
+    execution steps produced, in order — the same
+    evidence _answer_evidence returns, with the step line
+    each value came from, so a bounce can quote the
+    evidence it contradicts instead of a bare number."""
+    out = []
+    seen = set()
     for obs in _observation_texts(state["messages"],
                                   EXECUTION_TOOLS):
         if obs.startswith(("finish REJECTED:",
                            "finish REFUSED:")):
             continue
-        lines = [ln for ln in obs.splitlines()
-                 if not ln.startswith(("exit_code=",
-                                      "network_isolated="))]
-        obs = "\n".join(lines)
-        for _, _, iso in extract_dates(obs):
-            vals.add(iso)
-        for n in _segment_numbers(obs):
-            vals.add(n)
-    return vals
+        for ln in _result_lines(obs):
+            for _, _, iso in extract_dates(ln):
+                if iso not in seen:
+                    seen.add(iso)
+                    out.append((iso, ln.strip()))
+            for n in _segment_numbers(ln):
+                if n not in seen:
+                    seen.add(n)
+                    out.append((n, ln.strip()))
+    return out
 
 
 def _number_demanded(task_text):
@@ -1665,9 +1733,19 @@ def degenerate_finish(state, summary, outputs, guarded=False):
         asserted = set(iso for _, _, iso in extract_dates(summary))
         asserted |= set(_asserted_numbers(summary))
         if evidence and not asserted and not claimed:
-            sample = ", ".join(sorted(evidence)[:3])
+            # (v1.0.24, battery fix 3) The bounce quotes
+            # the actual step evidence it contradicts — a
+            # value with the step line it came from — so a
+            # bare unexplained reference can never stand
+            # for an answer again (round 9 research-b's
+            # "(101)" was an OS error number, not a price).
+            shown = "; ".join(
+                f"{value} (from your step: "
+                f"\"{_summarise(line, 120)}\")"
+                for value, line
+                in _answer_evidence_with_quotes(state)[:2])
             return ("the summary carries none of the answer your own "
-                    f"steps produced ({sample}) — report the value "
+                    f"steps produced — {shown} — report the value "
                     "your tools computed")
         if not asserted and not claimed:
             if _number_demanded(state.get("task_text") or ""):
@@ -1868,6 +1946,58 @@ def _unit_carried(unit, summary):
     return False
 
 
+# ---------- finish-repair: carry the answer (v1.0.24, battery fixes 1 + 5) ----------
+# Battery round 9's loop misses were all the same shape:
+# the finish described the answer instead of carrying it,
+# was bounced once, and parked after one failed repair —
+# even when the correct answer was already in the run's
+# own output (schedule-b's 11 Dec 2026, in her reply).
+# A carry defect is a finish bounced for not carrying
+# content the run already produced; the repair below is
+# the content itself, taken from the run's own record —
+# never composed, never a hardcode — so the re-ask can
+# offer it as the finish text and the loop can close on
+# it instead of parking.
+
+def _is_carry_defect(text):
+    """True when a finish verdict is a carry defect: the
+    finish was bounced for not carrying content the run's
+    own steps or replies already produced. Works on the
+    raw degenerate reason and on the wrapped rejection
+    and park strings that carry it."""
+    text = text or ""
+    return ("carries none of the answer" in text
+            or "describes the answer" in text)
+
+
+def _carry_repair_summary(state, summary):
+    """A repaired finish summary carrying the answer the
+    run's own record already holds — or None when the
+    record holds nothing the finish lacks. Sources, in
+    order: the run's deliverable reply (its list/table,
+    whole — the units the finish was bounced for not
+    carrying); the pending finish, when it asserts answer
+    evidence the finish lacks. The caller validates the
+    repair through the finish gates before landing it."""
+    reply, units = _deliverable_reply(state)
+    if reply and units:
+        missing = [u for u in units
+                   if not _unit_carried(u, summary)]
+        if missing:
+            return reply
+    pf = state.get("pending_finish") or {}
+    pf_summary = pf.get("summary") or ""
+    if pf_summary and pf_summary != summary:
+        evidence = _answer_evidence(state)
+        asserted = set(_asserted_numbers(summary)) | {
+            iso for _, _, iso in extract_dates(summary)}
+        pf_asserted = set(_asserted_numbers(pf_summary)) | {
+            iso for _, _, iso in extract_dates(pf_summary)}
+        if evidence and (pf_asserted & evidence) - asserted:
+            return pf_summary
+    return None
+
+
 # ---------- research fields (v1.0.17, battery fix 5) ----------
 # The 1.0.16 research-items check asks whether a listed
 # item TRACES to a fetched source. Round 4's research-a
@@ -1909,21 +2039,28 @@ def _item_segments(summary):
 _MONTH_NAMES = ["january", "february", "march", "april", "may",
                 "june", "july", "august", "september", "october",
                 "november", "december"]
+_MONTH_ABBR = ["jan", "feb", "mar", "apr", "may", "jun", "jul",
+               "aug", "sep", "oct", "nov", "dec"]
 
 
 def _date_grounded(iso, corpus_raw):
     """A segment date grounded in the fetched corpus: the
-    ISO form, or either long form, appears in it."""
+    ISO form, or either long form, appears in it — full
+    month name or abbreviated (v1.0.24: "30 Nov 2026" is
+    the same date as "30 November 2026")."""
     if iso in corpus_raw:
         return True
     try:
         year, month, day = iso.split("-")
         month_name = _MONTH_NAMES[int(month) - 1]
+        month_abbr = _MONTH_ABBR[int(month) - 1]
     except (ValueError, IndexError):
         return False
     low = corpus_raw.lower()
     return (f"{int(day)} {month_name} {year}" in low
-            or f"{month_name} {int(day)}, {year}" in low)
+            or f"{month_name} {int(day)}, {year}" in low
+            or f"{int(day)} {month_abbr} {year}" in low
+            or f"{month_abbr} {int(day)}, {year}" in low)
 
 
 def _items_missing_fields(summary, state):
@@ -2192,6 +2329,36 @@ def _format_constrained_finish(state, summary):
     return None
 
 
+def _bare_json_reply(state, content):
+    """The reply text when it IS the bare JSON object a
+    format-constrained task asks for — or None. The
+    trigger is the task's own constraint ("nothing else
+    ... but the JSON"); the reply must parse as a JSON
+    object that passes the format validator. For a task
+    whose deliverable IS the JSON object, the JSON itself
+    counts as the summary (battery round 9 format-a: she
+    produced the bare JSON three times as plain text, and
+    the loop nudged her to 'call finish' without ever
+    saying the summary must BE the JSON — then bounced
+    the prose finishes she wrote instead)."""
+    task_text = state.get("task_text") or ""
+    low = task_text.lower()
+    if "json" not in low or "nothing else" not in low:
+        return None
+    text = (content or "").strip()
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if _format_constrained_finish(state, text) is not None:
+        return None
+    return text
+
+
 def _malformed_shape(content, error):
     """The shape of a malformed call attempt: the tool it
     named (when the raw text still shows one) plus the
@@ -2425,6 +2592,89 @@ def _unproductive_streak(state):
         if m:
             last = i
     return len(marks) - 1 - last, last
+
+
+# ---------- search-open + repeat-failure (v1.0.24, battery fixes 4 + 6) ----------
+
+def _search_listing_observations(state):
+    """(count, top_url) for web_search steps that returned
+    listing pages — 'Top web results' observations — in
+    this run. An instant/factual answer is not a listing:
+    it already carries the answer, so it earns no steer.
+    The top URL comes from the run's own latest listing,
+    so the steer names a real result to open."""
+    count = 0
+    top_url = None
+    for obs in _observation_texts(state.get("messages") or [],
+                                  ("web_search",)):
+        if "Top web results for" not in (obs or ""):
+            continue
+        count += 1
+        if top_url is None:
+            m = re.search(r"https?://\S+", obs)
+            if m:
+                top_url = m.group(0).rstrip(").,")
+    return count, top_url
+
+
+def _call_signature(tool, args_summary):
+    """(tool, normalised target) for a tool call: the URL
+    scheme is stripped, so an https retry of a failed
+    http open is the same call (battery round 9 verify-a
+    alternated schemes and the consecutive-identical
+    guard never fired)."""
+    target = re.sub(r"https?://", "", args_summary or "") \
+        .strip().lower()
+    return (tool, target)
+
+
+def _failure_signature(step):
+    """(tool, normalised target) for a tool step whose
+    result reports a failure — or None. A Sentinel
+    denial counts, as does any tool result that starts
+    with an error or names a failed load / a timeout."""
+    kind = step.kind if hasattr(step, "kind") \
+        else step.get("kind")
+    tool = step.tool if hasattr(step, "tool") \
+        else step.get("tool")
+    summary = step.result_summary \
+        if hasattr(step, "result_summary") \
+        else step.get("result_summary")
+    args = step.args_summary if hasattr(step, "args_summary") \
+        else step.get("args_summary")
+    summary = summary or ""
+    failed = kind == "sentinel-denied" \
+        or summary.startswith("error:") \
+        or "failed to load" in summary \
+        or "timed out" in summary
+    if not failed or not tool:
+        return None
+    return _call_signature(tool, args)
+
+
+def _repeat_failure(state):
+    """(signature, count, last_result) for the most
+    repeated failing call in the run — or None when no
+    failing call has repeated. Counts run-wide, not just
+    consecutive: interleaved different-but-useless calls
+    (verify-a's repo_tree and search between opens) must
+    not reset the ledger."""
+    counts = {}
+    last = {}
+    for s in state.get("steps") or []:
+        sig = _failure_signature(s)
+        if sig is None:
+            continue
+        counts[sig] = counts.get(sig, 0) + 1
+        last[sig] = s.result_summary \
+            if hasattr(s, "result_summary") \
+            else s.get("result_summary")
+    if not counts:
+        return None
+    sig = max(counts, key=lambda k: counts[k])
+    if counts[sig] < 2:
+        return None
+    return sig, counts[sig], last[sig]
 
 
 class WaitingRouteError(RuntimeError):
@@ -3015,6 +3265,13 @@ class TaskLoop:
             # its earlier segment escalated to.
             "schemas_escalated": state.get(
                 "schemas_escalated", False),
+            # v1.0.24: the search-open steer ledger rides
+            # the checkpoint for the same reason — a
+            # resumed run must not re-spend a spent steer.
+            "search_open_steered": state.get(
+                "search_open_steered", 0),
+            "search_open_steered_at": state.get(
+                "search_open_steered_at", 0),
             "browser_domains": state.get("browser_domains", []),
             "ts": self.clock(),
         }
@@ -3103,6 +3360,10 @@ class TaskLoop:
             # sent subset (or an unknown tool earns its
             # repair); the loop then sends the full set.
             "schemas_escalated": False,
+            # v1.0.24 ledger (battery fix 4): the
+            # search-open steers spent so far, and the
+            # listing-search count the last one fired at.
+            "search_open_steered": 0, "search_open_steered_at": 0,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -3183,6 +3444,12 @@ class TaskLoop:
             # the full schema set keeps it after resume.
             "schemas_escalated": bool(
                 snap.get("schemas_escalated", False)),
+            # v1.0.24 ledger (battery fix 4); older
+            # checkpoints simply start it empty.
+            "search_open_steered": snap.get(
+                "search_open_steered", 0),
+            "search_open_steered_at": snap.get(
+                "search_open_steered_at", 0),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -3274,11 +3541,23 @@ class TaskLoop:
             if count_offence:
                 state["degenerate_bounces"] = \
                     state.get("degenerate_bounces", 0) + 1
-            return ("your finish is degenerate — " + degen + ". "
-                    "A finish must carry the answer: state the "
-                    "value your steps produced, name the file "
-                    "you produced, or report what it says, then "
-                    "finish."), None, None
+            msg = ("your finish is degenerate — " + degen + ". "
+                   "A finish must carry the answer: state the "
+                   "value your steps produced, name the file "
+                   "you produced, or report what it says, then "
+                   "finish.")
+            # (v1.0.24, battery fix 1) THE REPAIR OFFER: a
+            # bounce for not carrying content the run
+            # already produced must offer that content as
+            # the finish text — the re-ask names the
+            # missing piece instead of parking after one
+            # failed repair.
+            if _is_carry_defect(degen):
+                repair = _carry_repair_summary(state, summary)
+                if repair:
+                    msg += (" Repair it with this summary: "
+                            + _summarise(repair, 2000))
+            return (msg, None, None)
         # (v1.0.17, battery fix 4) VERIFY LIVE-FETCH — ahead
         # of the evidence-proportionate block below: for a
         # verify-shaped task the missing fetch is the root
@@ -3511,50 +3790,83 @@ class TaskLoop:
         statement plus verified work products — as a STATE
         WRITE, with no model call (fix 1: a finish is a state
         write, not a model call). Returns a done TaskResult,
-        or None when the pending finish does not verify
-        (outputs gone, the spec guard refuses, or a grounding
-        check refuses): the task then waits/resumes exactly
-        as before — never closed on stale words."""
-        pf = state.get("pending_finish")
-        if not pf:
-            return None
+        or None when no candidate finish verifies (outputs
+        gone, the spec guard refuses, or a grounding check
+        refuses): the task then waits/resumes exactly as
+        before — never closed on stale words.
+        (v1.0.24, battery fixes 1 + 5) Two more candidates
+        ride the same gates: a pending finish repaired by
+        carrying the answer the run's own record holds, and
+        the run's own deliverable reply (its list/table) as
+        a finish — the loop closes on content the run
+        already produced instead of dropping it at the
+        step budget."""
         task_dir = state["task_dir"]
         self._refresh_produced(state, len(state["steps"]))
-        # The sandbox's own scratch script is not a work
-        # product: claiming _lille_run.py as an output
-        # would let a degenerate pending finish pass the
-        # evidence checks.
-        outputs = [rel for rel in (pf.get("outputs", []) or [])
-                   if not os.path.basename(rel).startswith("_lille_")]
-        for rel in outputs:
-            try:
-                target = sandbox.resolve_inside(task_dir, rel)
-            except sandbox.SandboxError:
-                return None
-            if not os.path.isfile(target):
-                return None
-        args = {"summary": pf.get("summary", ""), "outputs": outputs}
-        if self.finish_guard is not None \
-                and self.finish_guard(state["steps"], args):
-            return None
-        rejection, corrected, _park = self._check_finish(
-            state, args, deterministic=True, count_offence=False)
-        if rejection or _park:
-            return None
-        summary = corrected if corrected is not None \
-            else args["summary"]
-        steps = state["steps"]
-        steps.append(Step(
-            len(steps) + 1, "finish", "finish",
-            tasktools.args_summary("finish", args),
-            _summarise("closed deterministically from her own "
-                       "completion statement — the finish is "
-                       "a state write, not a model call")))
-        state["pending_finish"] = None
-        self._checkpoint(state)
-        return TaskResult("done", summary, task_dir,
-                          state["task_id"], steps,
-                          provider=state.get("provider"))
+        produced = [rel for rel in (state.get("produced", []) or [])
+                    if not os.path.basename(rel).startswith("_lille_")]
+        candidates = []
+        pf = state.get("pending_finish")
+        if pf:
+            # The sandbox's own scratch script is not a work
+            # product: claiming _lille_run.py as an output
+            # would let a degenerate pending finish pass the
+            # evidence checks.
+            outputs = [rel for rel in (pf.get("outputs", []) or [])
+                       if not os.path.basename(rel)
+                       .startswith("_lille_")]
+            candidates.append((pf.get("summary", ""), outputs,
+                               "her own completion statement"))
+        reply, _units = _deliverable_reply(state)
+        if reply and (not pf or reply != pf.get("summary", "")):
+            candidates.append((reply, list(produced),
+                               "the run's own deliverable reply"))
+        for summary, outputs, source in candidates:
+            usable = True
+            for rel in outputs:
+                try:
+                    target = sandbox.resolve_inside(task_dir, rel)
+                except sandbox.SandboxError:
+                    usable = False
+                    break
+                if not os.path.isfile(target):
+                    usable = False
+                    break
+            if not usable:
+                continue
+            args = {"summary": summary, "outputs": outputs}
+            if self.finish_guard is not None \
+                    and self.finish_guard(state["steps"], args):
+                continue
+            rejection, corrected, _park = self._check_finish(
+                state, args, deterministic=True,
+                count_offence=False)
+            if (rejection or _park) \
+                    and _is_carry_defect(rejection or ""):
+                repaired = _carry_repair_summary(state, summary)
+                if repaired is not None:
+                    args = {"summary": repaired,
+                            "outputs": outputs}
+                    rejection, corrected, _park = self._check_finish(
+                        state, args, deterministic=True,
+                        count_offence=False)
+            if rejection or _park:
+                continue
+            summary = corrected if corrected is not None \
+                else args["summary"]
+            steps = state["steps"]
+            steps.append(Step(
+                len(steps) + 1, "finish", "finish",
+                tasktools.args_summary("finish", args),
+                _summarise("closed deterministically from "
+                           f"{source} — the finish is "
+                           "a state write, not a model call")))
+            state["pending_finish"] = None
+            self._checkpoint(state)
+            return TaskResult("done", summary, task_dir,
+                              state["task_id"], steps,
+                              provider=state.get("provider"))
+        return None
 
     def _return_to_work_note(self, state, headline):
         """Class 5 (v1.0.15): a loop break points back at the
@@ -3681,6 +3993,49 @@ class TaskLoop:
             "fails) rather than answering from memory."})
         self._checkpoint(state)
 
+    def _maybe_search_open_steer(self, state, messages):
+        """(v1.0.24, battery fix 4) SEARCH-WITHOUT-OPENING
+        STEER: searches that return listing pages, with no
+        open after them, earn a steer to open the top
+        result and read it before searching again — a
+        research task that only searches is not a research
+        grade (round 9 research-a burned all 12 steps
+        searching and never opened one result). Fires at
+        two listing searches with no open, and once more
+        after three further searches if the first steer
+        was ignored; the loop's own unproductive stop
+        owns it after that. The ledger rides the
+        checkpoint."""
+        if state.get("search_open_steered", 0) >= 2:
+            return
+        opens = [s for s in state.get("steps") or []
+                 if (s.kind if hasattr(s, "kind") else s.get("kind"))
+                 == "tool"
+                 and (s.tool if hasattr(s, "tool") else s.get("tool"))
+                 == "browser_open"]
+        if opens:
+            return
+        count, top_url = _search_listing_observations(state)
+        if count < 2:
+            return
+        at = state.get("search_open_steered_at", 0)
+        if state.get("search_open_steered", 0) == 1 \
+                and count - at < 3:
+            return
+        state["search_open_steered"] = \
+            state.get("search_open_steered", 0) + 1
+        state["search_open_steered_at"] = count
+        url_bit = (f" — the latest top result is {top_url}"
+                   if top_url else "")
+        messages.append({"role": "user", "content":
+            "Your searches have returned result links"
+            f"{url_bit}, but no result has been opened yet. "
+            "A title is not a fact: open the top result "
+            "with browser_open and read what it actually "
+            "says before searching again. Do not run "
+            "another search until you have opened one."})
+        self._checkpoint(state)
+
     def _execute(self, state):
         try:
             return self._execute_inner(state)
@@ -3723,6 +4078,14 @@ class TaskLoop:
             steps.append(Step(len(steps) + 1, kind, tool, args_summary,
                               _summarise(result_summary),
                               result_full=full))
+            # (v1.0.24, battery fix 7) FLUSH PER STEP: the
+            # checkpoint is the durable trace — a timeout
+            # kill mid-iteration (round 9 verify-b: killed
+            # at 600s with stdout 0 bytes) must not lose
+            # the steps this iteration already recorded.
+            # sync() is defined just below; the name
+            # resolves when record() is called, after it.
+            sync()
 
         def sync():
             state.update(total_chars=total_chars, reframed=reframed,
@@ -3875,9 +4238,11 @@ class TaskLoop:
             tool_steps = [s for s in steps if s.kind == "tool"]
             if len(tool_steps) >= 3:
                 last3 = tool_steps[-3:]
-                sig = (last3[0].tool, last3[0].args_summary)
+                sig = _call_signature(last3[0].tool,
+                                      last3[0].args_summary)
                 if sig[0] and all(
-                        (s.tool, s.args_summary) == sig for s in last3) \
+                        _call_signature(s.tool, s.args_summary) == sig
+                        for s in last3) \
                         and sig not in steered_streaks:
                     steered_streaks.add(sig)
                     # Class 5 (v1.0.15): the steer returns
@@ -3892,6 +4257,52 @@ class TaskLoop:
                             "with the same arguments three times "
                             "in a row and the situation has not "
                             "changed. Stop repeating it.")})
+            # (v1.0.24, battery fix 6) REPEATED FAILING
+            # CALL: the same call failing again and again
+            # — scheme alternation included, interleaved
+            # calls notwithstanding — diverts instead of
+            # burning the step budget: a steer at the
+            # third failure, an honest stop at the fifth
+            # (round 9 verify-a opened the same
+            # unloadable URL seven times; verify-b four).
+            # The consecutive-identical guard above never
+            # fires on that shape.
+            rep = _repeat_failure(state)
+            if rep is not None:
+                sig, count, last_summary = rep
+                if count >= 5:
+                    done = self._try_deterministic_finish(state)
+                    if done is not None:
+                        result = done
+                        break
+                    record("stop", result_summary=
+                           f"the same failing call ({sig[0]} "
+                           f"{sig[1] or '…'}) failed {count} "
+                           "times; stopping honestly instead of "
+                           "repeating it")
+                    result = TaskResult(
+                        "stopped",
+                        f"Stopped: {sig[0]} ({sig[1] or '…'}) "
+                        f"failed {count} times with the same "
+                        "result, so repeating it changes "
+                        "nothing. Nothing further was executed "
+                        "and no result is claimed.",
+                        task_dir, task_id, steps,
+                        provider=state.get("provider"))
+                    break
+                if count >= 3 and sig not in steered_streaks:
+                    steered_streaks.add(sig)
+                    messages.append({"role": "user", "content":
+                        f"Loop check: you have called {sig[0]} "
+                        f"({sig[1]}) {count} times and it has "
+                        "failed every time (latest: "
+                        f"{_summarise(last_summary, 120)}). Do "
+                        "not call it again with the same "
+                        "arguments. Divert: open a different "
+                        "URL, use a different tool (web_search "
+                        "for the value, or run_python over a "
+                        "fetched copy), or finish honestly with "
+                        "what you found."})
             # DERAILMENT BREAKER (v1.0.15, classes 3 + 5): a
             # run whose steps stop producing anything — no
             # file changed, no new information — is steered
@@ -4247,6 +4658,7 @@ class TaskLoop:
                     # zero-fetch stall is exactly a run of
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
+                    self._maybe_search_open_steer(state, messages)
                     sync()
                     continue
                 # No tool call at all: refusal? plain-text ending?
@@ -4272,7 +4684,17 @@ class TaskLoop:
                 norm = _norm_reply(content)
                 if narration_repairs >= 1 and norm \
                         and len(norm) >= 12 \
-                        and norm in state.get("no_call_texts", []):
+                        and norm in state.get("no_call_texts", []) \
+                        and _bare_json_reply(state, content) is None:
+                    # (v1.0.24, battery fix 5) A stopped run
+                    # with a verified pending finish lands it
+                    # instead of parking finished work — the
+                    # same deterministic close the other stop
+                    # paths already take.
+                    done = self._try_deterministic_finish(state)
+                    if done is not None:
+                        result = done
+                        break
                     record("stop", result_summary=
                            "narration repair ignored: identical "
                            "plain-text reply after the repair "
@@ -4341,6 +4763,19 @@ class TaskLoop:
                                 "outputs": list(
                                     state.get("produced", [])),
                             }
+                # (v1.0.24, battery fix 2) FORMAT-JSON
+                # REPLY: for a task whose deliverable IS the
+                # JSON object, a plain-text reply that IS
+                # that JSON is the completion statement — the
+                # JSON itself counts as the summary. Record
+                # it as the pending finish even with zero
+                # tool steps: no tool work is needed to
+                # produce it, and the deterministic close
+                # can land it when the nudges run out.
+                json_text = _bare_json_reply(state, content)
+                if json_text is not None:
+                    state["pending_finish"] = {
+                        "summary": json_text, "outputs": []}
                 if nudged < TaskLoop.MAX_PLAIN_TEXT_NUDGES:
                     nudged += 1
                     messages.append({"role": "assistant", "content": content or ""})
@@ -4363,6 +4798,16 @@ class TaskLoop:
                             "it. Read them with a tool first, "
                             "then answer from what they "
                             "actually show.")
+                    elif json_text is not None:
+                        # (v1.0.24, battery fix 2) The JSON
+                        # is the answer — the finish must
+                        # carry it as the summary, not a
+                        # description of it.
+                        nudge_text = (
+                            "That JSON object is the answer — "
+                            "call the finish tool now with that "
+                            "JSON object as the summary, nothing "
+                            "else in the summary.")
                     elif narration_repairs >= \
                             TaskLoop.MAX_NARRATION_REPAIRS \
                             and not any(s.kind == "tool"
@@ -4395,6 +4840,7 @@ class TaskLoop:
                     # zero-fetch stall is exactly a run of
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
+                    self._maybe_search_open_steer(state, messages)
                     sync()
                     continue
                 # NARRATION REPAIR (v1.0.17, battery fix 2):
@@ -4697,6 +5143,44 @@ class TaskLoop:
                     rejection2, _, park2 = self._check_finish(
                         state, args)
                     if park2:
+                        # (v1.0.24, battery fixes 1 + 5)
+                        # CARRY REPAIR BEFORE PARKING: a
+                        # finish refused for not carrying
+                        # content the run's own record
+                        # already holds is repaired from
+                        # that record and landed — the loop
+                        # closes, it does not park on an
+                        # answer it already has. The repair
+                        # is validated through the full
+                        # finish gates before it lands; a
+                        # repair that does not verify parks
+                        # the old way, below.
+                        if _is_carry_defect(park2):
+                            repaired = _carry_repair_summary(
+                                state, args.get("summary", ""))
+                            if repaired is not None:
+                                trial = {
+                                    "summary": repaired,
+                                    "outputs": args.get("outputs", []),
+                                }
+                                rej3, _, park3 = self._check_finish(
+                                    state, trial,
+                                    count_offence=False)
+                                if rej3 is None and park3 is None:
+                                    record("finish-repaired", name,
+                                           tasktools.args_summary(
+                                               name, args),
+                                           "repaired a bounced "
+                                           "finish by carrying "
+                                           "the answer the run's "
+                                           "own reply already "
+                                           "produced; landed "
+                                           "deterministically")
+                                    finished = TaskResult(
+                                        "done", repaired,
+                                        task_dir, task_id, steps,
+                                        provider=reply.get("provider"))
+                                    break
                         # (v1.0.16, class 1) A finish that
                         # STILL contradicts the run's own
                         # steps after its one bounce is
@@ -4750,6 +5234,7 @@ class TaskLoop:
 
             if finished is None:
                 self._maybe_verify_steer(state, messages)
+                self._maybe_search_open_steer(state, messages)
             sync()
             if finished is not None:
                 result = finished

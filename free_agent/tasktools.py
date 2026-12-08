@@ -260,8 +260,9 @@ TOOL_SCHEMAS = [
             "required": ["url"]}}},
     {"type": "function", "function": {
         "name": "browser_read",
-        "description": "Re-read the current page: visible text + element list with fresh refs (refs are reassigned on every read).",
-        "parameters": {"type": "object", "properties": {}}}},
+        "description": "Re-read the current page: visible text + element list with fresh refs (refs are reassigned on every read). Pass 'text' to jump to the region around that text instead of the page top — a re-read without it always returns the page top, so it can never reach a figure further down the page.",
+        "parameters": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "Text to find on the page — returns the text around its first occurrence instead of the page top"}}}}},
     {"type": "function", "function": {
         "name": "browser_click",
         "description": "Click an element by ref (from the latest browser_read/open) or by its visible text.",

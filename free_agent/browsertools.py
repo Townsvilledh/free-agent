@@ -299,6 +299,48 @@ def _fmt_elements(elements, cap=120):
     return "\n".join(lines)
 
 
+def _fmt_window(state, header, needle):
+    """(v1.0.24, battery fix 7) The page's text around the
+    first occurrence of `needle` — the region the read is
+    for — instead of the page top. A re-read that always
+    returns the first 1400 chars can never reach the
+    answer region (round 9 browser-a read the Lagos page
+    top six times, never the infobox). Without a needle,
+    callers use _fmt_state's head + tail."""
+    if state.get("challenge"):
+        return challenge_observation(state["challenge"]) + \
+            f"\n(page: {state.get('url', '')})"
+    out = [header, f"URL: {state.get('url', '')}",
+           f"Title: {state.get('title', '')}"]
+    full = state.get("text") or ""
+    idx = full.lower().find(needle.lower())
+    if idx < 0:
+        out.append(f"TEXT AROUND {needle!r}: not found on this "
+                   "page — showing the page top instead.")
+        text = full[:MAX_TEXT_CHARS]
+        if text:
+            out.append("TEXT:\n" + text)
+    else:
+        start = max(0, idx - 500)
+        end = min(len(full), idx + len(needle) + 1500)
+        out.append(f"TEXT AROUND {needle!r} (chars {start}–{end} "
+                   f"of {len(full)}):")
+        if start > 0:
+            out.append("(earlier page text omitted)")
+        out.append(full[start:end])
+        if end < len(full):
+            out.append("(later page text omitted — read again "
+                       "with different text to see another region)")
+    els = state.get("elements") or []
+    if els:
+        out.append(f"ELEMENTS ({len(els)}):\n" + _fmt_elements(els))
+    if state.get("net_errors"):
+        out.append("NET ERRORS (the page's recent failed "
+                   "requests):\n" + "\n".join(
+                       f"- {e}" for e in state["net_errors"]))
+    return "\n".join(out)
+
+
 def _fmt_state(state, header):
     if state.get("challenge"):
         return challenge_observation(state["challenge"]) + \
@@ -537,6 +579,14 @@ def h_browser_read(task_dir, args):
         state = _rpc("read")
     except BrowserError as e:
         return f"error: {e}"
+    # (v1.0.24, battery fix 7) `text` is a find-within-page:
+    # the model already passes it as a region hint (round 9
+    # browser-a's "Demography" / "Population" / "infobox"),
+    # and the old code ignored it and returned the page top
+    # every time. Honour it — the read jumps to the region.
+    needle = str(args.get("text") or "").strip()
+    if needle:
+        return _fmt_window(state, "PAGE", needle)
     return _fmt_state(state, "PAGE")
 
 

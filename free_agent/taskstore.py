@@ -124,7 +124,7 @@ class TaskStore:
 class TaskEngine:
     def __init__(self, workspace_root=None, config=None, model_call=None,
                  max_steps=12, approver=None, pace_seconds=None, clock=None,
-                 lessons_path=None):
+                 lessons_path=None, on_progress=None):
         self.workspace_root = workspace_root or os.environ.get(
             "FREEAGENT_WORKSPACE", os.path.expanduser("~/.freeagent/tasks"))
         os.makedirs(self.workspace_root, exist_ok=True)
@@ -139,6 +139,13 @@ class TaskEngine:
         # lesson store. None disables it (tests); production
         # callers pass lessons.default_path().
         self.lessons_path = lessons_path
+        # (v1.0.24, battery fix 7) Optional per-step progress
+        # callback: called with each newly checkpointed step
+        # as it lands, so a run killed mid-task (timeout)
+        # still leaves its trace on the caller's stdout —
+        # the end-of-run print alone is 0 bytes on a kill.
+        self.on_progress = on_progress
+        self._progress_seen = {}
 
     # ---------- internals ----------
     def _loop_for(self, rec):
@@ -153,6 +160,18 @@ class TaskEngine:
                 rec["state"] = "running"
             rec["checkpoint"] = snap
             self.store.save(rec)
+            # (v1.0.24, battery fix 7) Report newly landed
+            # steps as they checkpoint, so the trace survives
+            # a kill even when the end-of-run print never runs.
+            if self.on_progress is not None:
+                steps = snap.get("steps") or []
+                seen = self._progress_seen.get(rec["id"], 0)
+                for s in steps[seen:]:
+                    try:
+                        self.on_progress(s)
+                    except Exception:
+                        pass
+                self._progress_seen[rec["id"]] = len(steps)
 
         def control_check():
             fresh = self.store.load(rec["id"])
