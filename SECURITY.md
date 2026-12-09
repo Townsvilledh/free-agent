@@ -17,7 +17,16 @@ everything runs on a host the user controls.
 | Prompt/content logging by us | Prompt logging OFF by default; no telemetry, no analytics, anywhere |
 
 ## Vault
-- Backend: Fernet (`cryptography`). Vault file + key file are `0600`.
+- Backend: AES-256-GCM envelope (`cryptography` AESGCM), format
+  `LILLEVAULT` v2 (quantum-hardening build, 2026-12-09). Legacy
+  Fernet (AES-128) files still decrypt with the same key material
+  — a Fernet key is 32 bytes, which become the AES-256 key — and
+  migrate to v2 on first write. Vault file + key file are `0600`.
+  Rationale: Grover halves symmetric strength; AES-128 degrades
+  to ~64-bit post-quantum, AES-256 keeps ~128-bit (CNSA 2.0).
+  The on-device vault (EncryptedSharedPreferences) and the
+  backup envelope (LILLEBAK) were already AES-256; the backup
+  envelope v2 additionally binds its clear header as GCM AAD.
 - If `cryptography` is unavailable the vault **refuses** to store secrets
   rather than falling back to plaintext. (An explicitly-named insecure stub
   exists only for unit tests on machines without the library.)

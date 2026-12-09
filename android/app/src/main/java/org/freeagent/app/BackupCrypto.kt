@@ -32,7 +32,7 @@ import javax.crypto.spec.SecretKeySpec
  * salt carried in the envelope) with the same payload format.
  *
  * Blob format — one JSON envelope:
- * {"format":"LILLEBAK","version":1,"mode":"signature"|"passphrase",
+ * {"format":"LILLEBAK","version":1|2,"mode":"signature"|"passphrase",
  *  "salt":<b64, passphrase mode only>,"iv":<b64>,
  *  "ciphertext":<b64>,"createdAt":<ms>,"username":"<fluid name>"}
  * Encryption is AES-256-GCM (authenticated): a wrong key or a
@@ -41,11 +41,26 @@ import javax.crypto.spec.SecretKeySpec
  * header on purpose: a Fluid name is public registry data,
  * and it lets the restore screen say whose backup a file is
  * before asking for a signature.
+ *
+ * Version 2 (quantum-hardening build, 2026-12-09) binds the
+ * clear header INTO the authentication: mode, username,
+ * createdAt and salt are fed to GCM as additional
+ * authenticated data, so a header field can no longer be
+ * swapped between blobs (or a blob's mode flipped) without
+ * decryption failing. AES-256 was already the cipher — Grover
+ * only halves symmetric strength, so 256-bit keys keep
+ * ~128-bit post-quantum strength; what v2 adds is integrity
+ * of the metadata an attacker CAN see and carry away with a
+ * harvested blob. Version 1 blobs stay readable forever;
+ * writes are always v2.
  */
 object BackupCrypto {
 
     const val FORMAT = "LILLEBAK"
+    /** Legacy envelope version: header NOT authenticated. Read-only. */
     const val FORMAT_VERSION = 1
+    /** Current envelope version: header bound as GCM AAD. All writes. */
+    const val CURRENT_VERSION = 2
     const val MODE_SIGNATURE = "signature"
     const val MODE_PASSPHRASE = "passphrase"
 
@@ -100,7 +115,8 @@ object BackupCrypto {
         return try {
             val root = JSONObject(text)
             if (root.optString("format") != FORMAT) return null
-            if (root.optInt("version") != FORMAT_VERSION) return null
+            val version = root.optInt("version")
+            if (version != FORMAT_VERSION && version != CURRENT_VERSION) return null
             val mode = root.optString("mode")
             if (mode != MODE_SIGNATURE && mode != MODE_PASSPHRASE) return null
             if (root.optString("iv").isEmpty()) return null
@@ -112,6 +128,20 @@ object BackupCrypto {
         }
     }
 
+    /** The v2 authenticated header: every cleartext field that
+     *  steers interpretation of the blob, in a fixed order.
+     *  Built from exactly the strings/values the envelope
+     *  carries, so decrypt rebuilds it from the parsed blob
+     *  and any edit breaks the GCM tag. */
+    private fun headerAad(
+        mode: String,
+        username: String,
+        createdAt: Long,
+        saltB64: String
+    ): ByteArray =
+        "LILLEBAK/2\n$mode\n$username\n$createdAt\n$saltB64"
+            .toByteArray(Charsets.UTF_8)
+
     fun encrypt(
         key: ByteArray,
         plaintext: ByteArray,
@@ -120,6 +150,8 @@ object BackupCrypto {
         salt: ByteArray?,
         createdAt: Long
     ): String {
+        val enc = Base64.getEncoder()
+        val saltB64 = salt?.let { enc.encodeToString(it) } ?: ""
         val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
@@ -127,17 +159,17 @@ object BackupCrypto {
             SecretKeySpec(key, "AES"),
             GCMParameterSpec(GCM_TAG_BITS, iv)
         )
+        cipher.updateAAD(headerAad(mode, username, createdAt, saltB64))
         val ct = cipher.doFinal(plaintext)
-        val enc = Base64.getEncoder()
         val root = JSONObject()
             .put("format", FORMAT)
-            .put("version", FORMAT_VERSION)
+            .put("version", CURRENT_VERSION)
             .put("mode", mode)
             .put("iv", enc.encodeToString(iv))
             .put("ciphertext", enc.encodeToString(ct))
             .put("createdAt", createdAt)
             .put("username", username)
-        if (salt != null) root.put("salt", enc.encodeToString(salt))
+        if (salt != null) root.put("salt", saltB64)
         return root.toString()
     }
 
@@ -156,6 +188,16 @@ object BackupCrypto {
                 SecretKeySpec(key, "AES"),
                 GCMParameterSpec(GCM_TAG_BITS, iv)
             )
+            if (root.optInt("version") == CURRENT_VERSION) {
+                cipher.updateAAD(
+                    headerAad(
+                        root.getString("mode"),
+                        root.optString("username"),
+                        root.optLong("createdAt"),
+                        root.optString("salt")
+                    )
+                )
+            }
             cipher.doFinal(ct)
         } catch (e: Exception) {
             null
