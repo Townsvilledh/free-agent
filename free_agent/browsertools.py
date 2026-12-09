@@ -257,7 +257,12 @@ _SESSION = _Session()
 
 
 def _rpc(action, **kw):
-    timeout = kw.pop("_timeout", 120)
+    # (2026-12-09 browser-lane fix) An open on this host's
+    # egress legitimately takes minutes now: the driver waits
+    # out cold-connection loads and paced re-navigations
+    # (browse.mjs LOAD_ATTEMPTS), so the Python side must not
+    # kill it at the old 120s. Other actions keep 120s.
+    timeout = kw.pop("_timeout", 480 if action == "open" else 120)
     return _SESSION.rpc(action, timeout=timeout, **kw)
 
 

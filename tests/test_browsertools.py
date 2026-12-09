@@ -244,6 +244,44 @@ class WaitArgTests(unittest.TestCase):
         self.assertNotIn("timeout", seen)
 
 
+class OpenTimeoutTests(unittest.TestCase):
+    """Regression (2026-12-09 browser-lane fix): the Python RPC
+    budget for an open was 120s while the driver now waits out
+    cold-connection loads with paced re-navigations — the Python
+    side must not kill a legitimate long open. Other actions
+    keep the 120s budget."""
+
+    def _capture_timeout(self, action, **kw):
+        seen = {}
+
+        class FakeSession:
+            def rpc(self, act, timeout=120, **args):
+                seen["action"] = act
+                seen["timeout"] = timeout
+                return {"url": "https://example.com/", "title": "T",
+                        "text": "x", "elements": []}
+
+        orig = browsertools._SESSION
+        browsertools._SESSION = FakeSession()
+        try:
+            browsertools._rpc(action, **kw)
+        finally:
+            browsertools._SESSION = orig
+        return seen
+
+    def test_open_gets_the_long_budget(self):
+        seen = self._capture_timeout("open", url="https://example.com/")
+        self.assertEqual(seen["timeout"], 480)
+
+    def test_other_actions_keep_120(self):
+        seen = self._capture_timeout("read")
+        self.assertEqual(seen["timeout"], 120)
+
+    def test_explicit_timeout_still_wins(self):
+        seen = self._capture_timeout("open", _timeout=42)
+        self.assertEqual(seen["timeout"], 42)
+
+
 class ChallengeDetectionTests(unittest.TestCase):
     def test_arkose_iframe_is_captcha(self):
         ch = browsertools.detect_challenge_text(

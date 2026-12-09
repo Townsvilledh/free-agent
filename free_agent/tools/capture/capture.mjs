@@ -168,7 +168,10 @@ async function runStep(step, idx) {
   const a = step.action;
   log('step', idx + 1, a);
   if (a === 'goto') {
-    await cdp.send('Page.navigate', { url: step.url });
+    // Same load patience as browse.mjs (2026-12-09): a cold
+    // load through this host's egress outlives the 30s CDP
+    // default; the navigate budget matches the network.
+    await cdp.send('Page.navigate', { url: step.url }, 120000);
     await sleep(Number(step.settle || 5) * 1000);
   } else if (a === 'wait') {
     await sleep(Number(step.seconds || 1) * 1000);

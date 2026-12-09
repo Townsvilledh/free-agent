@@ -324,9 +324,32 @@ async function handle(a) {
   switch (a.action) {
     case 'open': {
       netErrors.length = 0;
-      await cdp.send('Page.navigate', { url: String(a.url) });
-      await sleep(Number(a.settle || 4) * 1000);
-      let st = await collect();
+      // Load patience (2026-12-09 browser-lane fix): on this
+      // host's egress every cold TLS connection costs seconds
+      // to tens of seconds, so a page commit routinely outlives
+      // the CDP default 30s — the navigate call itself timed
+      // out and the open died before Chrome had finished
+      // (Fluid walkthrough task: four opens, four driver
+      // timeouts, the site never seen). Navigate gets a budget
+      // sized to the network that actually exists here, and a
+      // landing on Chrome's own error page (ERR_TIMED_OUT on a
+      // cold connection is the common shape) is retried with
+      // pacing instead of being returned as if it were the
+      // site: a paced re-navigation lands the page once the
+      // connection warms. Bounded — after the last attempt the
+      // error state is returned and the caller's chrome-error
+      // reporting takes over honestly.
+      const NAV_TIMEOUT_MS = 120000;
+      const LOAD_ATTEMPTS = 3;
+      let st = null;
+      for (let attempt = 0; attempt < LOAD_ATTEMPTS; attempt++) {
+        if (attempt > 0) await sleep(attempt * 8000);
+        await cdp.send('Page.navigate', { url: String(a.url) },
+                       NAV_TIMEOUT_MS);
+        await sleep(Number(a.settle || 4) * 1000);
+        st = await collect();
+        if (!String((st && st.url) || '').startsWith('chrome-error:')) break;
+      }
       // SPA shells (X's onboarding among them) can sit empty for
       // ~a minute behind a slow proxy before the app bootstraps;
       // returning the blank shell made the loop act on nothing
