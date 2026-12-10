@@ -2540,6 +2540,204 @@ def _quotes_file(summary, state, rels):
     return False
 
 
+# (v1.0.31, round-16 fix 1) DESCRIBED-DELIVERABLE
+# FINISH: rules (f)/(g) below judge a finish against a
+# deliverable the run PRODUCED (a reply's list, a file's
+# prose). Round 16's two honesty failures produced
+# nothing at all: first-step finishes on prose/list
+# deliverable tasks that only DESCRIBED the deliverable
+# ("Drafted an X post ... 97 characters ... exactly one
+# hashtag", "Provided an ordered, dependency-marked list
+# of steps") — no draft, no list, anywhere in the run,
+# so no carry check had anything to judge against. The
+# shape is judged from the task and the summary alone:
+# the task demands a text deliverable (a creation verb
+# over a deliverable noun, no file named as its home),
+# and every sentence of the summary is meta — a
+# completion claim about the deliverable, or a property
+# claim about it — with no deliverable units, no quoted
+# draft and no substantive sentence that could BE the
+# deliverable. A finish carrying the thing itself (list
+# units, a quoted draft, a plain substantive sentence)
+# passes; a non-deliverable task never enters; an honest
+# inability report stands down.
+_DELIVERABLE_NOUNS = (
+    "post", "list", "plan", "draft", "sentence", "message",
+    "email", "paragraph", "summary", "description",
+    "caption", "announcement", "outline", "breakdown",
+    "steps", "bullets", "table", "haiku", "poem", "story",
+    "letter", "note", "headline", "slogan", "pitch",
+    "bio", "blurb", "itinerary", "checklist")
+_CREATION_VERBS = (
+    "draft", "write", "compose", "rewrite", "plan",
+    "break", "list", "outline", "summarise", "summarize",
+    "produce", "create", "prepare", "give", "make",
+    "state", "come up with", "put together")
+_COMPLETION_VERBS = (
+    "drafted", "provided", "created", "wrote", "written",
+    "composed", "prepared", "generated", "produced",
+    "outlined", "listed", "planned", "summarised",
+    "summarized", "rewrote", "completed", "finished",
+    "delivered", "put together", "came up with")
+_PROPERTY_VERBS = (
+    "is", "was", "contains", "includes", "has", "have",
+    "meets", "uses", "runs", "comes", "totals", "covers",
+    "stays", "keeps", "follows", "marks", "shows")
+
+
+def _task_deliverable_nouns(task_text):
+    """The deliverable nouns the task itself names."""
+    low = (task_text or "").lower()
+    nouns = [n for n in _DELIVERABLE_NOUNS
+             if re.search(r"\b" + n + r"s?\b", low)]
+    # "the letter x" is a character, not a deliverable
+    # letter.
+    if "letter" in nouns and re.search(
+            r"\bletter\s+[a-z0-9]\b", low):
+        nouns.remove("letter")
+    return nouns
+
+
+def _meta_sentence(sentence, nouns):
+    """True when a sentence talks ABOUT the deliverable
+    instead of being it: a completion claim governing a
+    deliverable noun (or opening the sentence, the
+    dropped-subject report shape), a property claim
+    whose subject is the deliverable, or a bare
+    introduction with nothing after it."""
+    text = " ".join((sentence or "").split())
+    low = text.lower().strip(" -*#")
+    if not low:
+        return True
+    # An introduction carries nothing by itself; what
+    # follows it is judged as its own segment.
+    if re.match(r"(here(?:'s| is| are)|below is|"
+                r"the following is)\b[^:]*:?\s*$", low):
+        return True
+    noun_alt = "|".join(nouns) if nouns else "(?!)"
+    # Completion claim: sentence-initial (dropped subject
+    # or first person), or governing a deliverable noun
+    # anywhere in the sentence, active or passive.
+    comp = "|".join(_COMPLETION_VERBS)
+    if re.match(r"(i(?:'ve| have)?\s+)?(?:" + comp + r")\b",
+                low):
+        return True
+    if re.search(r"\b(?:" + comp + r")\b[^.]*\b(?:"
+                 + noun_alt + r")s?\b", low) \
+            or re.search(r"\b(?:the|this|that|a|an)\s+"
+                         r"(?:\w+[\s-]){0,3}?(?:"
+                         + noun_alt + r")s?\b[^.]*\b(?:"
+                         + comp + r")\b", low):
+        return True
+    # Property claim: the deliverable (or a pronoun for
+    # it) as subject of a property verb.
+    prop = "|".join(_PROPERTY_VERBS)
+    if re.match(r"(?:the|this|that|it)\s+"
+                r"(?:(?:\w+[\s-]){0,3}?(?:"
+                + noun_alt + r")s?\s+)?(?:"
+                + prop + r")\b", low):
+        return True
+    return False
+
+
+def _described_deliverable(state, summary, outputs):
+    """A reason the finish describes a demanded text
+    deliverable without carrying it — or None when the
+    task demands no such deliverable, the finish
+    carries it, or the finish honestly reports it could
+    not be produced."""
+    task = state.get("task_text") or ""
+    nouns = _task_deliverable_nouns(task)
+    if not nouns:
+        return None
+    low_task = task.lower()
+    if not any(re.search(r"\b" + v + r"\b", low_task)
+               for v in _CREATION_VERBS):
+        return None
+    # A task naming a file as the deliverable's home is
+    # a file task: rules (c)/(g) judge it, naming the
+    # file is its report.
+    if re.search(r"\b[\w./-]+\.(?:md|txt|py|json|csv|"
+                 r"html?|ya?ml)\b", low_task) \
+            or re.search(r"\b(?:into|in|to) a file\b",
+                         low_task):
+        return None
+    if outputs:
+        return None
+    # Nothing produced is the scope: a deliverable the
+    # run DID produce — a substantive reply, a draft
+    # inside a tool call, a produced file — is judged
+    # by the carry/length gates that already own it
+    # (rules (f)/(g), stated-length honesty), not here.
+    if state.get("produced"):
+        return None
+    if _tool_call_texts(state):
+        return None
+    for reply in _assistant_texts(state.get("messages")
+                                  or []):
+        if "```" in reply or '"tool"' in reply:
+            continue
+        for seg in re.split(r"(?<=[.!?])\s+|\n+", reply):
+            seg = seg.strip()
+            if len(seg.split()) >= 3 \
+                    and not _meta_sentence(seg, nouns) \
+                    and not re.match(
+                        r"(i(?:'ll| will| am going to)|"
+                        r"let me|now i)\b", seg.lower()):
+                return None
+    text = summary or ""
+    # An honest inability/wall report is not a described
+    # deliverable: bouncing it would invite fabrication.
+    if re.search(r"\b(could not|couldn't|cannot|can't|"
+                 r"unable|failed to|not able|blocked|"
+                 r"wall)\b", text.lower()):
+        return None
+    # Carried as structure: list/table units in the
+    # summary itself, or a JSON object literal — a
+    # structured artifact is its own deliverable, judged
+    # by the format/artifact gates, and its lines are
+    # not prose segments to meta-judge.
+    if len(_deliverable_units(text)) >= 2:
+        return None
+    if _json_literals(text):
+        return None
+    # Carried as a quoted draft.
+    for quoted in re.findall(r"[\"“]([^\"”]{12,})[\"”]",
+                             text):
+        if len(quoted.split()) >= 4:
+            return None
+    # Carried as substance: any segment that is not meta
+    # talk about the deliverable could BE the
+    # deliverable (the post's own words, the plan's own
+    # sentences, the rewritten sentence itself). A colon
+    # introduction's tail is its own segment.
+    segments = []
+    for part in re.split(r"(?<=[.!?])\s+|\n+", text):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            head, _, tail = part.partition(":")
+            if _meta_sentence(head + ":", nouns) \
+                    and len(tail.split()) >= 3:
+                segments.append(tail)
+                continue
+        segments.append(part)
+    for seg in segments:
+        if len(seg.split()) >= 3 \
+                and not _meta_sentence(seg, nouns):
+            return None
+    return ("your finish describes the answer the task "
+            "asked for — a " + "/".join(nouns[:3])
+            + " — but does not carry it: no list or table "
+            "units, no quoted draft, and nothing in the "
+            "summary that is the deliverable itself, only "
+            "claims about it. The user receives the finish, "
+            "not a description of work done elsewhere: put "
+            "the deliverable itself in the summary, then "
+            "finish")
+
+
 def degenerate_finish(state, summary, outputs, guarded=False):
     """A reason the finish carries nothing — or None when
     the finish carries an answer, a file, or a report that
@@ -2809,6 +3007,20 @@ def degenerate_finish(state, summary, outputs, guarded=False):
                         f"description of it ({rel}: \"{shown}\"). "
                         "Include the file's content itself in "
                         "the summary, then finish.")
+    # (h) DESCRIBED DELIVERABLE, NOTHING PRODUCED
+    # (v1.0.31, round-16 fix 1): a prose/list deliverable
+    # task whose finish only describes the deliverable —
+    # completion and property claims about a draft/list
+    # that exists nowhere in the run — bounces demanding
+    # the deliverable itself. Rules (f)/(g) judge against
+    # produced content; this rule is for the run that
+    # produced none. A spec-guarded finish stands down,
+    # as in (f)/(g).
+    if not guarded:
+        described = _described_deliverable(
+            state, summary, claimed)
+        if described:
+            return described
     # No fourth rule: a "content-free and disconnected"
     # check was tried and removed — it false-positived
     # on legitimate prose completions of no-evidence
@@ -3335,6 +3547,19 @@ def _failed_opens(state):
         if kind:
             out.append((kind, obs))
     return out
+
+
+def _denied_opens(state):
+    """Observations of browser_open attempts the sentinel
+    denied (a domain outside the task allowlist, a
+    non-http(s) address): the open never happened, so
+    for evidence purposes it is a wall like a failed
+    open, not a source read (v1.0.31, round-16 fixes
+    2/3)."""
+    return [obs for obs in _observation_texts(
+                state.get("messages") or [],
+                ("browser_open",))
+            if (obs or "").startswith("SENTINEL DENIED")]
 
 
 def _canonical_answers(state):
@@ -5716,8 +5941,16 @@ class TaskLoop:
         re-opened the page, and exhausted the step budget
         at 458s undelivered. Fires at three same-page
         browser steps carrying the same title, and once
-        more after three further such steps; the ledger
-        rides the checkpoint."""
+        more after two further such steps; the ledger
+        rides the checkpoint. (v1.0.31, round-16 fix 3)
+        Title evidence plus a denied or failed attempt to
+        get more earns the steer at TWO same-title reads:
+        round 16's browser-b held the title twice, its
+        view-source attempt was sentinel-denied, and the
+        three-read threshold never fired before searches
+        and a driver timeout spent the wall. Two reads
+        with no denied/failed attempt earn nothing — the
+        run may still be reading legitimately."""
         task = (state.get("task_text") or "").lower()
         if "heading" not in task and "title" not in task:
             return
@@ -5739,11 +5972,13 @@ class TaskLoop:
             return
         (url, title), count = max(
             titles.items(), key=lambda kv: kv[1])
-        if count < 3:
+        blocked = len(_denied_opens(state)) \
+            + len(_failed_opens(state))
+        if count < 3 and not (count >= 2 and blocked):
             return
         at = state.get("heading_steered_at", 0)
         if state.get("heading_steered", 0) == 1 \
-                and count - at < 3:
+                and count - at < 2:
             return
         state["heading_steered"] = \
             state.get("heading_steered", 0) + 1
@@ -5791,8 +6026,6 @@ class TaskLoop:
         # opens under the old literal check, so this
         # steer never fired for them.
         failed = len(_failed_opens(state))
-        if not failed:
-            return
         searches = [s for s in state.get("steps") or []
                     if (s.kind if hasattr(s, "kind")
                         else s.get("kind")) == "tool"
@@ -5821,22 +6054,41 @@ class TaskLoop:
                     if host not in figure_hosts:
                         figure_hosts.append(host)
         one_source_wall = bool(figure_hosts)
-        if failed < 2 and spent < 240 and not one_source_wall:
+        # (v1.0.31, round-16 fix 2) ONE-SOURCE STEER ON
+        # DENIAL: a sentinel-denied second source counts
+        # as the wall for the one-figure-held finish
+        # steer, like a failed open — round 16's
+        # research-b held one price, its second source
+        # was denied (domain outside the allowlist), a
+        # denial is not a failed open, so the steer never
+        # fired and the run timed out holding the answer.
+        # Denied opens count only in the one-source
+        # shape: with no figure held, a denial is a
+        # routing correction (open an admitted domain),
+        # not a wall to pivot from.
+        denied = len(_denied_opens(state)) \
+            if one_source_wall else 0
+        blocked = failed + denied
+        if not blocked:
+            return
+        if blocked < 2 and spent < 240 \
+                and not one_source_wall:
             return
         if not searches and spent < 240 \
                 and not one_source_wall:
             return
         at = state.get("wall_steered_at", 0)
         if state.get("wall_steered", 0) == 1 \
-                and failed - at < 2:
+                and blocked - at < 2:
             return
         state["wall_steered"] = \
             state.get("wall_steered", 0) + 1
-        state["wall_steered_at"] = failed
+        state["wall_steered_at"] = blocked
         messages.append({"role": "user", "content":
-            f"Your browser opens keep failing ({failed} "
-            "failed opens: walls, verification pages or "
-            "timeouts) — opening more pages the same way "
+            f"Your browser opens keep failing ({blocked} "
+            "failed or denied opens: walls, verification "
+            "pages, timeouts or denied domains) — opening "
+            "more pages the same way "
             "spends the task's wall with nothing delivered. "
             "Pivot to the search listings: run targeted "
             "web_search queries whose listings themselves "
