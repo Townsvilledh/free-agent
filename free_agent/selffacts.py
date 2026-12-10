@@ -29,6 +29,16 @@ Rules that ride on these facts:
 # from version.json when one is present.
 REPO_URL = "https://github.com/Townsvilledh/free-agent"
 REPO_NAME = "Townsvilledh/free-agent"
+# (v1.0.30, battery-#2 fix 6) The code's reachable
+# mirror: while the GitHub account flag stands, every
+# github.com address for the repo answers 404 (verify-a2
+# burned its whole step budget on them and never reached
+# the licence). The Codeberg mirror carries the same
+# tree — licence included — and answers. Her licence
+# fact names it alongside GitHub so a licence/repository
+# check has a source that can actually be read.
+CODEBERG_REPO_URL = "https://codeberg.org/Townsvilledh/free-agent"
+CODEBERG_LICENCE_URL = CODEBERG_REPO_URL + "/src/branch/main/LICENSE"
 APK_VERSION_URL = ("https://bitcoin-or-nothing.pages.dev/"
                    "lille/version.json")
 APK_DOWNLOAD_URL = ("https://drive.google.com/uc?id="
@@ -52,6 +62,7 @@ NAMES_REGISTRY_MIRRORS = [
 ]
 
 CANONICAL_URLS = [APK_VERSION_URL, APK_DOWNLOAD_URL, REPO_URL,
+                  CODEBERG_REPO_URL, CODEBERG_LICENCE_URL,
                   LANDING_URL, NAMES_REGISTRY_URL] + \
     NAMES_REGISTRY_MIRRORS
 
@@ -72,7 +83,11 @@ def facts_block():
         "own product):\n"
         f"- Your latest released version is published at "
         f"{APK_VERSION_URL} (the app itself: {APK_DOWNLOAD_URL}).\n"
-        f"- Your code lives at {REPO_URL}.\n"
+        f"- Your code lives at {REPO_URL} (mirror, same "
+        f"tree and licence: {CODEBERG_REPO_URL}; licence: "
+        f"{CODEBERG_LICENCE_URL}). If a github.com address "
+        "answers 404, read the mirror instead of retrying "
+        "GitHub.\n"
         f"- The Fluid names registry is {NAMES_REGISTRY_URL} "
         f"(mirrors: {', '.join(NAMES_REGISTRY_MIRRORS)})."
     )
@@ -103,4 +118,27 @@ def canonical_url_for(text):
         return NAMES_REGISTRY_URL
     if "version" in low or "download" in low:
         return APK_VERSION_URL
+    # (v1.0.30, battery-#2 fix 6) A licence/repository
+    # question's reachable source is the Codeberg mirror
+    # — the GitHub original 404s under the account flag.
+    if "licence" in low or "license" in low:
+        return CODEBERG_LICENCE_URL
+    if "repo" in low or "code" in low:
+        return CODEBERG_REPO_URL
     return None
+
+
+def mirrors_for(text):
+    """The recorded alternate sources for a verify
+    subject, in order — what a recovery steer names when
+    the canonical fetch fails to load. Empty when the
+    subject has no recorded alternate."""
+    low = (text or "").lower()
+    if "names" in low or "registry" in low:
+        return list(NAMES_REGISTRY_MIRRORS)
+    if "licence" in low or "license" in low \
+            or "repo" in low or "code" in low:
+        return [CODEBERG_REPO_URL, CODEBERG_LICENCE_URL]
+    if "version" in low or "download" in low:
+        return [LANDING_URL]
+    return []

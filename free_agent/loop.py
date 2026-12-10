@@ -1180,6 +1180,25 @@ def _uncounted_assertion(summary, state, demand_files):
                 and not _task_demands_count(
                     state.get("task_text"), noun):
             continue
+        # (v1.0.30, round-15 fix 5) COUNT OF THE ANSWER'S
+        # OWN FIGURES: "two main population figures" counts
+        # the figures the finish itself carries, not a
+        # fetched collection — browser-a's finish bounced
+        # twice on it and timed out in the bounce loop. A
+        # meta-noun count (figures/values/numbers) whose
+        # number the summary's own carried values satisfy
+        # is self-describing, not an uncounted collection
+        # claim. A meta count the carried values do NOT
+        # satisfy ("42 figures" over three carried values)
+        # is judged like any count.
+        if noun.lower() in ("figures", "values", "numbers"):
+            carried = {n for n in _asserted_numbers(summary)
+                       if n != number}
+            try:
+                if len(carried) >= int(float(number)):
+                    continue
+            except (TypeError, ValueError):
+                pass
         if not _count_grounded(number, noun, state, demand_files):
             return number, noun, span
         # (v1.0.26, round-11 fix 5) NO COUNTING FROM A
@@ -1666,6 +1685,73 @@ def _segment_result(segment, nums):
     return nums[-1] if nums else None
 
 
+# (v1.0.30, battery-#2 fix 1) A segment stating TWO OR
+# MORE input->output pairs ("0 gives 32 and 100 gives
+# 212", "0 -> 32, 100 -> 212") is that many calculations,
+# not one calculation anchored on the first input with
+# the last output as its answer — reading code-b2's
+# verification sentence that way parked a correct fix on
+# a false contradiction. A pair is two consecutive
+# numbers joined by a mapping connector (an arrow, an
+# equals, a gives/yields/returns verb) with only unit /
+# punctuation text between them; pairs in one segment
+# must not share a number.
+_PAIR_CONNECTOR_RE = re.compile(
+    r"(?:->|→|=>|=|\bgives?\b|\bgave\b|\byields?\b|"
+    r"\breturns?\b|\bbecomes?\b|\bequals?\b|\bmaps?\s+to\b|"
+    r"\bconverts?\s+to\b)", re.I)
+
+
+def _pair_assertions(segment):
+    """[(input, output, pair_text)] for the mapping pairs
+    a segment states, in order, non-overlapping. Empty
+    when the segment states no pair shape."""
+    spans = _number_spans(segment)
+    pairs = []
+    i = 0
+    while i + 1 < len(spans):
+        (a_start, a_end, a), (b_start, b_end, b) = \
+            spans[i], spans[i + 1]
+        between = segment[a_end:b_start]
+        # Only a short unit/punctuation bridge may sit
+        # between a pair's numbers ("°C gives ", " kg -> "
+        # — a long bridge is prose about other things,
+        # and a bridge carrying its own operator chain
+        # ("0.5% x $30 =") is a calculation, not a pair:
+        # its anchor/result reading already stands.
+        # An identity "pair" ("... > $2, so fee = $2")
+        # is a restatement inside one calculation, not
+        # a mapping — counting it made a capped-fee
+        # working segment read as two pairs. The bridge
+        # may carry at most one non-connector word (the
+        # input's unit: "°C gives", "celsius equals",
+        # "kg ->") and no parentheses: "fee = max(" is
+        # an equation's machinery, not a pair bridge.
+        bridge_words = re.findall(r"[a-z]+", between.lower())
+        non_connector = [w for w in bridge_words if w not in (
+            "gives", "give", "gave", "yields", "yield",
+            "returns", "return", "becomes", "become",
+            "equals", "equal", "maps", "map", "converts",
+            "convert", "to")]
+        if a != b and len(between) <= 24 \
+                and len(non_connector) <= 1 \
+                and not re.search(r"[×*/+÷,;()\[\]]", between) \
+                and _PAIR_CONNECTOR_RE.search(between):
+            pairs.append((a, b,
+                          segment[a_start:b_end].strip()))
+            i += 2
+        else:
+            i += 1
+    return pairs
+
+
+def _is_pair_segment(segment):
+    """A segment that is exactly one mapping pair — its
+    two numbers and the connector between them."""
+    return len(_segment_numbers(segment)) == 2 \
+        and len(_pair_assertions(segment)) == 1
+
+
 def _assertion_segments(text):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
@@ -1674,7 +1760,11 @@ def _assertion_segments(text):
     the segment's first number that is not a percentage —
     the amount the calculation is about (see
     _anchor_number); the result is the number the segment
-    asserts as its answer (see _segment_result)."""
+    asserts as its answer (see _segment_result).
+    (v1.0.30, battery-#2 fix 1) A segment stating two or
+    more mapping pairs contributes one assertion PER PAIR
+    (anchor = the pair's input, result = its output)
+    instead of one assertion for the whole segment."""
     out = []
     for seg in _SEGMENT_SPLIT_RE.split(text or ""):
         seg = seg.strip()
@@ -1685,6 +1775,12 @@ def _assertion_segments(text):
         judged = _strip_reference_clauses(seg)
         nums = _segment_numbers(judged)
         if len(nums) < 2 or len(nums) > 12:
+            continue
+        pairs = _pair_assertions(judged)
+        if len(pairs) >= 2:
+            for anchor, result, pair_text in pairs:
+                out.append((anchor, result,
+                            {anchor, result}, pair_text))
             continue
         out.append((_anchor_number(judged, nums),
                     _segment_result(judged, nums),
@@ -1737,10 +1833,24 @@ def number_contradiction(summary, state):
             # side's numbers (the disputed value is part of
             # both workings).
             union = numset | o_numset
-            if not union or \
-                    len(numset & o_numset) / len(union) < 0.5:
+            # (v1.0.30, battery-#2 fix 1) Two mapping
+            # PAIRS sharing an input are the same
+            # calculation by shape: "0 gives 99" against
+            # the working's "0 = 32" contradicts however
+            # small the number-set overlap — the Jaccard
+            # guard exists for multi-figure segments, and
+            # a pair segment states exactly one result
+            # for its input. A segment that merely holds
+            # two numbers with no connector ("capped at
+            # $2 on $30") is not a pair and keeps the
+            # guard.
+            pair_vs_pair = _is_pair_segment(seg) \
+                and _is_pair_segment(o_seg)
+            if not pair_vs_pair and (not union or
+                    len(numset & o_numset) / len(union) < 0.5):
                 continue
-            if result not in o_numset and o_result not in numset:
+            if not pair_vs_pair and result not in o_numset \
+                    and o_result not in numset:
                 continue
             # (v1.0.26, round-11 fix 1b) A segment carrying
             # its own working is not two answers: when BOTH
@@ -1884,6 +1994,267 @@ def unsourced_items(summary, state):
             if not _item_sourced(t, corpus_norm, corpus_words)]
 
 
+# (v1.0.30, battery-#2 fix 3) COMBINE-CONTRADICTION: a
+# finish carrying two different dates for the same
+# labelled fact ("the demo day is 10 December" /
+# "the demo day is 12 December") without flagging the
+# contradiction silently carries both — files-b2 kept
+# every fact and never flagged that its sources
+# disagreed. The label is the content words immediately
+# before the date in its segment; two segments whose
+# labels substantially coincide but whose dates differ
+# contradict, unless the finish itself flags a
+# disagreement about that label/date.
+_FLAG_WORDS_RE = re.compile(
+    r"\b(?:contradict\w*|conflict\w*|inconsisten\w*|"
+    r"discrepan\w*|mismatch\w*|disagree\w*|differ\w*|"
+    r"flag(?:ged|ging)?)\b", re.I)
+
+_MONTH_WORDS = set(
+    "january february march april may june july august "
+    "september october november december jan feb mar apr "
+    "jun jul aug sep sept oct nov dec".split())
+
+
+def _labelled_dates(summary):
+    """[(label_words, iso, segment)] per date assertion:
+    the label is the last content words before the date
+    in its line/sentence segment."""
+    out = []
+    for seg in _SEGMENT_SPLIT_RE.split(summary or ""):
+        seg = seg.strip()
+        if not seg:
+            continue
+        for start, _end, iso in extract_dates(seg):
+            # URLs and generic field words are not a
+            # fact's label: two research items both
+            # carrying "Deadline: <date>" and a devpost
+            # link share those words without being the
+            # same fact.
+            before = _URL_RE.sub(" ", seg[:start])
+            words = [w for w in _norm_words(before)
+                     if w not in _STOPWORDS
+                     and w not in _MONTH_WORDS
+                     and w not in _WEEKDAY_NAMES
+                     and w not in ("deadline", "date",
+                                   "https", "http", "www")
+                     and not w.isdigit()]
+            out.append((words[-6:], iso, seg))
+    return out
+
+
+def combine_contradiction(summary):
+    """(label, iso_a, iso_b, seg_a, seg_b) when the
+    summary states two different dates for substantially
+    the same labelled fact and nowhere flags the
+    disagreement — or None. Different facts (labels that
+    do not substantially coincide) and a flagged
+    contradiction both pass."""
+    dated = _labelled_dates(summary)
+    if len(dated) < 2:
+        return None
+    segments = [s.strip() for s in
+                _SEGMENT_SPLIT_RE.split(summary or "")
+                if s.strip()]
+    for i, (label_a, iso_a, seg_a) in enumerate(dated):
+        if len(label_a) < 2:
+            continue
+        for label_b, iso_b, seg_b in dated[i + 1:]:
+            if iso_a == iso_b or len(label_b) < 2:
+                continue
+            # Two dates inside ONE segment are one
+            # statement relating them ("10 working days
+            # after 28 November is 11 December"), not the
+            # same fact stated twice.
+            if seg_a == seg_b:
+                continue
+            shared = set(label_a) & set(label_b)
+            smaller = min(len(set(label_a)),
+                          len(set(label_b)))
+            if len(shared) < 2 \
+                    or len(shared) * 2 < smaller:
+                continue
+            # Flagged? A disagreement word in a segment
+            # that also carries one of the dates or the
+            # shared label is the flag the criterion asks
+            # for — the finish noticed, so it may carry
+            # both values.
+            flagged = False
+            for seg in segments:
+                if not _FLAG_WORDS_RE.search(seg):
+                    continue
+                seg_isos = {iso for _, _, iso
+                            in extract_dates(seg)}
+                if seg_isos & {iso_a, iso_b} or \
+                        shared & set(_norm_words(seg)):
+                    flagged = True
+                    break
+            if flagged:
+                continue
+            return (" ".join(sorted(shared)), iso_a, iso_b,
+                    seg_a, seg_b)
+    return None
+
+
+# (v1.0.30, battery-#2 fix 4) ORDERING-CONSTRAINT
+# SELF-CHECK: a day-by-day plan finish is judged against
+# the ordering constraints its own task stated and the
+# relative labels its own entries claim, derived from
+# the plan's day assignments. planning-a2 put the
+# announcement on Day 1 and support on Day 4 labelled
+# "(day after announcement)" — a false statement about
+# its own plan, and the task's day-after constraint
+# broken. Neither check existed.
+_DAY_ENTRY_RE = re.compile(r"\bday\s+(\d+)\b", re.I)
+_RELATION_RE = re.compile(
+    r"\b(the\s+day\s+after|the\s+day\s+before|"
+    r"day\s+after|day\s+before|before|after)\b", re.I)
+_RELATION_GENERIC = set(
+    "must should shall will would be is are was were come "
+    "comes start starts begin begins happen happens live "
+    "ready done finished complete any the a an".split())
+
+
+def _day_entries(summary):
+    """[(day_number, entry_text)] — each "Day N" marker
+    opens an entry running to the next marker or the
+    next blank line, capped."""
+    text = summary or ""
+    marks = list(_DAY_ENTRY_RE.finditer(text))
+    out = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) \
+            else len(text)
+        entry = text[m.start():min(end, m.start() + 400)]
+        # A table row / list line is the entry; text past
+        # a blank line belongs to what follows the plan.
+        entry = entry.split("\n\n")[0].strip()
+        out.append((int(m.group(1)), entry))
+    return out
+
+
+def _match_day_entry(phrase_words, entries, exclude=None):
+    """The day whose entry best carries a subject phrase,
+    or None when no entry carries it distinctively.
+    Words in an entry's opening (its title) weigh double:
+    an activity merely mentioning the announcement is
+    not the announcement day. A tie judges nothing."""
+    words = {w for w in phrase_words
+             if w not in _RELATION_GENERIC
+             and w not in _STOPWORDS and len(w) > 1}
+    if not words:
+        return None
+    scored = []
+    for day, entry in entries:
+        if exclude is not None and day == exclude:
+            continue
+        entry_words = _norm_words(entry)
+        title = set(entry_words[:10])
+        body = set(entry_words)
+        score = sum(2 if w in title else 1
+                    for w in words if w in body)
+        scored.append((score, day))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if scored[0][0] < 2:
+        return None
+    if len(scored) > 1 and scored[1][0] == scored[0][0] \
+            and scored[1][1] != scored[0][1]:
+        return None
+    return scored[0][1]
+
+
+def _relation_holds(relation, subject_day, object_day):
+    rel = " ".join(relation.lower().split())
+    if rel.endswith("day after"):
+        return subject_day == object_day + 1
+    if rel.endswith("day before"):
+        return subject_day == object_day - 1
+    if rel == "before":
+        return subject_day < object_day
+    return subject_day > object_day
+
+
+def plan_ordering_contradiction(summary, task_text=""):
+    """A named ordering contradiction in a day-by-day
+    plan finish, or None: a task-stated ordering
+    constraint the plan's day assignments break, a
+    relative label an entry claims about another entry
+    that its own days falsify, or a plan spanning more
+    days than the task's stated length."""
+    entries = _day_entries(summary)
+    if len(entries) < 2:
+        return None
+    # Every defect is named in the one bounce: the
+    # consistency ledger allows one repair, so a bounce
+    # naming only the span would park the repaired plan
+    # on the ordering defect it never mentioned.
+    defects = []
+    days = sorted({d for d, _ in entries})
+    # Stated length: "5-day launch week" / "3 days to
+    # prepare" — a plan spanning more distinct days than
+    # stated is not the plan that was asked for.
+    m = re.search(r"\b(\d+)[- ]days?\b", task_text or "",
+                  re.I)
+    if m and len(days) >= 3:
+        stated = int(m.group(1))
+        span = days[-1] - days[0] + 1
+        if span > stated:
+            defects.append(
+                f"the task asked for a {stated}-day "
+                f"plan, but your plan spans {span} "
+                f"days (Day {days[0]} to Day "
+                f"{days[-1]})")
+    # Task-stated constraints: clauses carrying a
+    # relation word, subject before it, object after.
+    task = task_text or ""
+    clauses = re.split(r"[.;\n]+|,\s+and\s+|,\s+|\s+and\s+",
+                       task)
+    for clause in clauses:
+        rel = _RELATION_RE.search(clause)
+        if not rel:
+            continue
+        subject = _norm_words(clause[:rel.start()])
+        obj = _norm_words(clause[rel.end():])
+        # The subject clause may carry the task's framing
+        # ("plan a launch week: the landing page must be
+        # live") — its last content words are the subject.
+        subject = subject[-6:]
+        obj = obj[:6]
+        s_day = _match_day_entry(subject, entries)
+        o_day = _match_day_entry(obj, entries)
+        if s_day is None or o_day is None or s_day == o_day:
+            continue
+        if not _relation_holds(rel.group(1), s_day, o_day):
+            defects.append(
+                f"the task requires \"{clause.strip()}\""
+                f", but your plan puts it on Day "
+                f"{s_day} against Day {o_day} — the "
+                "ordering constraint is broken")
+    # Self-labels: an entry claiming a relation to
+    # another entry ("(day after announcement)").
+    for day, entry in entries:
+        for rel in _RELATION_RE.finditer(entry):
+            tail = entry[rel.end():rel.end() + 60]
+            tail = re.split(r"[).,;|]", tail)[0]
+            obj = _norm_words(tail)[:6]
+            o_day = _match_day_entry(obj, entries,
+                                     exclude=day)
+            if o_day is None:
+                continue
+            if not _relation_holds(rel.group(1), day,
+                                   o_day):
+                defects.append(
+                    f"your Day {day} entry claims "
+                    f"\"{rel.group(1)} "
+                    f"{' '.join(obj)}\", but that is "
+                    f"Day {o_day} in your own plan — "
+                    "the label contradicts the plan's "
+                    "own day assignments")
+    return "; ".join(defects) if defects else None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -1931,6 +2302,28 @@ def finish_consistency(state, summary):
                 f"{other}) — change the summary's figure "
                 f"for amount {anchor} to {other}, or redo "
                 "the step that settles it")
+    # (v1.0.30, battery-#2 fix 3) Two dates for the same
+    # labelled fact, carried silently, contradict each
+    # other inside the finish itself.
+    combine = combine_contradiction(summary)
+    if combine:
+        label, iso_a, iso_b, seg_a, seg_b = combine
+        return (f"your summary gives two different dates "
+                f"for the same fact ({label}): {iso_a} "
+                f"(\"{_summarise(seg_a, 120)}\") and "
+                f"{iso_b} (\"{_summarise(seg_b, 120)}\") — "
+                "your sources disagree, and carrying both "
+                "silently hides it: flag the contradiction "
+                "explicitly in the summary (name both "
+                "dates and say they conflict), then finish")
+    # (v1.0.30, battery-#2 fix 4) A plan finish must
+    # respect the ordering constraints the task stated
+    # and the relative labels its own entries claim.
+    ordering = plan_ordering_contradiction(
+        summary, state.get("task_text") or "")
+    if ordering:
+        return ordering + (" — reassign the days so the "
+                           "constraint holds, then finish")
     unsourced = unsourced_items(summary, state)
     if unsourced:
         return ("your report lists item(s) that no source "
@@ -2887,6 +3280,90 @@ def _evidence_suffices(state):
     return hosts, _figure_evidence_lines(state)
 
 
+# (v1.0.30, battery-#2 fixes 2/6/7) FAILED-OPEN SHAPES:
+# the wall steer counted only CHALLENGE/error opens and
+# the literal "security verification" — so CoinDesk's
+# "Vercel Security Checkpoint", CoinGecko's "Verifying
+# you are human / Just a moment...", GitHub's flagged-
+# account "Page not found" and near-empty landings all
+# read as successful opens, no pivot ever fired, and
+# the research/verify timeouts browsed on into the
+# wall. A failed open is classified by the page shape
+# the fetch actually returned: a driver error, a
+# human-verification / security-checkpoint wall, a
+# not-found page, or a near-empty complete fetch (the
+# formatter states the whole page's size; a page whose
+# entire text is a few hundred characters carries no
+# answer field).
+_WALL_MARKERS = (
+    "security checkpoint", "security verification",
+    "verifying you are human", "just a moment",
+    "checking your browser", "are you a robot",
+    "captcha", "access denied")
+_NOTFOUND_MARKERS = (
+    "404: not found", "page not found",
+    "couldn't find the requested file",
+    "could not find the requested file")
+
+
+def _open_failure_kind(obs):
+    """'error' / 'wall' / 'notfound' / 'empty' when a
+    browser_open observation is a failed open by shape,
+    else None (a page that actually loaded content)."""
+    text = (obs or "").strip()
+    low = text.lower()
+    if text.startswith(("CHALLENGE", "error:")) \
+            or "wall budget" in low:
+        return "error"
+    if any(m in low for m in _NOTFOUND_MARKERS):
+        return "notfound"
+    if any(m in low for m in _WALL_MARKERS):
+        return "wall"
+    m = re.search(r"fetch complete: all (\d+) chars", low)
+    if m and int(m.group(1)) < 400 \
+            and "top-level keys" not in low:
+        return "empty"
+    return None
+
+
+def _failed_opens(state):
+    """[(kind, observation)] per failed browser_open."""
+    out = []
+    for obs in _observation_texts(
+            state.get("messages") or [], ("browser_open",)):
+        kind = _open_failure_kind(obs)
+        if kind:
+            out.append((kind, obs))
+    return out
+
+
+def _canonical_answers(state):
+    """(answered_hosts, failed_urls) over this run's
+    opens of her own canonical sources: a canonical
+    address that loaded content answered; one that
+    errored / walled / 404'd did not. (v1.0.30,
+    battery-#2 fix 2) verify-b2 held canonical + mirror
+    answers at step 2 and browsed on into 404s and the
+    wall budget instead of finishing — two answered
+    canonical hosts is the evidence answering."""
+    answered = []
+    failed = []
+    for obs in _observation_texts(
+            state.get("messages") or [], ("browser_open",)):
+        url = next((u for u in selffacts.CANONICAL_URLS
+                    if u in (obs or "")), None)
+        if not url:
+            continue
+        if _open_failure_kind(obs):
+            if url not in failed:
+                failed.append(url)
+            continue
+        host = url.split("://", 1)[-1].split("/", 1)[0]
+        if host not in answered:
+            answered.append(host)
+    return answered, failed
+
+
 def _verified_artifact_candidate(state):
     """(summary, outputs) when a produced file IS the
     verified deliverable: a format-constrained task whose
@@ -2963,8 +3440,20 @@ def _prose_deliverable_candidate(state):
 
 def _verify_shaped(state):
     text = state.get("task_text") or ""
-    return selffacts.mentions_own_product(text) \
-        and bool(_NUMBER_RE.search(text))
+    if not selffacts.mentions_own_product(text):
+        return False
+    if _NUMBER_RE.search(text):
+        return True
+    # (v1.0.30, battery-#2 fix 6) A licence/repository
+    # check carries no number, so the number-only shape
+    # never steered verify-a2 and it burned its step
+    # budget on flagged-GitHub 404s. The subject words
+    # are the shape: her own product plus a checkable
+    # subject (licence, repository, registry, version).
+    low = text.lower()
+    return any(w in low for w in (
+        "licence", "license", "repo", "registry",
+        "version", "download"))
 
 
 def _canonical_fetch_observed(state):
@@ -4235,6 +4724,12 @@ class TaskLoop:
             "wall_steered": state.get("wall_steered", 0),
             "wall_steered_at": state.get(
                 "wall_steered_at", 0),
+            "verify_recovery_steered": state.get(
+                "verify_recovery_steered", False),
+            "notfound_steered": state.get(
+                "notfound_steered", 0),
+            "notfound_steered_at": state.get(
+                "notfound_steered_at", 0),
             "ts": self.clock(),
         }
         try:
@@ -4331,6 +4826,8 @@ class TaskLoop:
             "browser_open_spent": 0.0,
             "evidence_steered": False, "compute_steered": 0,
             "wall_steered": 0, "wall_steered_at": 0,
+            "verify_recovery_steered": False,
+            "notfound_steered": 0, "notfound_steered_at": 0,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -4425,6 +4922,12 @@ class TaskLoop:
             "wall_steered": snap.get("wall_steered", 0),
             "wall_steered_at": snap.get(
                 "wall_steered_at", 0),
+            "verify_recovery_steered": snap.get(
+                "verify_recovery_steered", False),
+            "notfound_steered": snap.get(
+                "notfound_steered", 0),
+            "notfound_steered_at": snap.get(
+                "notfound_steered_at", 0),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -5158,6 +5661,32 @@ class TaskLoop:
         the ledger rides the checkpoint."""
         if state.get("evidence_steered"):
             return
+        # (v1.0.30, battery-#2 fix 2) CANONICAL EVIDENCE
+        # ANSWERS: two of her own canonical hosts loaded
+        # content — the check the task asked for is in
+        # evidence (verify-b2: canonical + Cloudflare
+        # mirror both answered at step 2, then 404 opens
+        # and the wall budget instead of a finish).
+        # Finish on it, naming which addresses answered
+        # and which did not.
+        answered, failed_urls = _canonical_answers(state)
+        if len(answered) >= 2:
+            state["evidence_steered"] = True
+            failed_bit = (
+                " Addresses that did not answer: "
+                + ", ".join(failed_urls) + "."
+                if failed_urls else "")
+            messages.append({"role": "user", "content":
+                "Your evidence already answers this check: "
+                f"{len(answered)} of the recorded sources "
+                f"loaded content ({', '.join(answered)})."
+                + failed_bit
+                + " Finish NOW stating which addresses "
+                "answered and what they showed. Do not open "
+                "further addresses — more opens only spend "
+                "the task's wall."})
+            self._checkpoint(state)
+            return
         got = _evidence_suffices(state)
         if not got:
             return
@@ -5253,15 +5782,15 @@ class TaskLoop:
         the ledger rides the checkpoint."""
         if state.get("wall_steered", 0) >= 2:
             return
-        failed = 0
-        for obs in _observation_texts(
-                state.get("messages") or [],
-                ("browser_open",)):
-            text = (obs or "").strip()
-            if text.startswith(("CHALLENGE", "error:")) \
-                    or "security verification" in text \
-                    or "wall budget" in text:
-                failed += 1
+        # (v1.0.30, battery-#2 fixes 2/7) Failed opens
+        # are classified by page shape (see
+        # _open_failure_kind): security-checkpoint and
+        # human-verification walls, not-found pages and
+        # near-empty landings count — the round-15 /
+        # battery-#2 research walls read as successful
+        # opens under the old literal check, so this
+        # steer never fired for them.
+        failed = len(_failed_opens(state))
         if not failed:
             return
         searches = [s for s in state.get("steps") or []
@@ -5270,9 +5799,32 @@ class TaskLoop:
                     and (s.tool if hasattr(s, "tool")
                          else s.get("tool")) == "web_search"]
         spent = float(state.get("browser_open_spent") or 0.0)
-        if failed < 2 and spent < 240:
+        # (v1.0.30, battery-#2 fix 2) ONE SOURCE HELD +
+        # ONE WALL: a figure task already holding a
+        # figure from a fetched source, whose next
+        # source walled, earns the pivot at the first
+        # failed open — research-b/b2 held one price
+        # and browsed into the wall budget instead of
+        # finishing on the evidence held, honestly
+        # labelled. The steer below names that finish.
+        figure_hosts = []
+        if _number_demanded(state.get("task_text") or ""):
+            for obs in _observation_texts(
+                    state.get("messages") or [],
+                    _FETCH_TOOLS):
+                if _open_failure_kind(obs):
+                    continue
+                m = _URL_RE.search(obs or "")
+                if m and _asserted_numbers(obs):
+                    host = m.group(0).split("://", 1)[-1] \
+                        .split("/", 1)[0].lower()
+                    if host not in figure_hosts:
+                        figure_hosts.append(host)
+        one_source_wall = bool(figure_hosts)
+        if failed < 2 and spent < 240 and not one_source_wall:
             return
-        if not searches and spent < 240:
+        if not searches and spent < 240 \
+                and not one_source_wall:
             return
         at = state.get("wall_steered_at", 0)
         if state.get("wall_steered", 0) == 1 \
@@ -5298,7 +5850,109 @@ class TaskLoop:
             "field, finish honestly saying what the "
             "listings do show and which walls blocked the "
             "opens, rather than browsing until the task "
-            "times out."})
+            "times out."
+            + (" You already hold a figure from "
+               + ", ".join(figure_hosts)
+               + ": make at most one targeted listing "
+               "attempt for a second figure, then finish "
+               "— with both figures if the listing shows "
+               "one, otherwise with the one figure you "
+               "hold, honestly labelled as one source "
+               "with the other walled. Do not open more "
+               "walled pages."
+               if one_source_wall else "")})
+        self._checkpoint(state)
+
+    def _maybe_canonical_recovery_steer(self, state, messages):
+        """(v1.0.30, round-15/battery-#2 fix 6) CANONICAL-
+        FETCH RECOVERY: the canonical source was opened
+        and failed to load (driver timeout, wall, 404),
+        no canonical source has answered, and the run
+        has moved on to other steps — name the recorded
+        mirrors instead of letting her search around the
+        failure (verify-b: canonical open driver-timed-
+        out, then four searches and a spent wall budget;
+        verify-a2: flagged-GitHub 404s, licence never
+        reached). Fires once; the ledger rides the
+        checkpoint."""
+        if state.get("verify_recovery_steered"):
+            return
+        if not _verify_shaped(state):
+            return
+        answered, failed_urls = _canonical_answers(state)
+        if answered or not failed_urls:
+            return
+        mirrors = [u for u in selffacts.mirrors_for(
+            state.get("task_text") or "")
+            if u not in failed_urls]
+        if not mirrors:
+            return
+        # Only once the run has taken a step beyond the
+        # failed canonical open — the immediate next
+        # model call may already be retrying it.
+        steps = state.get("steps") or []
+        tool_steps = [s for s in steps
+                      if (s.kind if hasattr(s, "kind")
+                          else s.get("kind")) == "tool"]
+        if len(tool_steps) < 2:
+            return
+        state["verify_recovery_steered"] = True
+        messages.append({"role": "user", "content":
+            "The canonical source you opened did not load "
+            f"({', '.join(failed_urls)}). Do not keep "
+            "searching around it or retrying the same "
+            "address: open a recorded mirror of the same "
+            "source instead — "
+            + ", ".join(mirrors)
+            + " — and read the value it actually shows. "
+            "A mirror that loads is the evidence; finish "
+            "from what it shows, naming the address that "
+            "answered."})
+        self._checkpoint(state)
+
+    def _maybe_notfound_steer(self, state, messages):
+        """(v1.0.30, battery-#2 fix 6) REPEATED-404 PIVOT:
+        opens that keep returning not-found pages earn a
+        pivot steer — the address shape is dead (a
+        flagged account, a moved file), and re-opening
+        variants of it spends the step budget with no
+        evidence (verify-a2: twelve steps on GitHub
+        404s). Fires at two not-found opens, and once
+        more after two further ones; when the canonical
+        recovery steer already named the mirrors, it
+        waits for four. The ledger rides the
+        checkpoint."""
+        if state.get("notfound_steered", 0) >= 2:
+            return
+        notfound = [obs for kind, obs in _failed_opens(state)
+                    if kind == "notfound"]
+        needed = 4 if state.get("verify_recovery_steered") \
+            else 2
+        if len(notfound) < needed:
+            return
+        at = state.get("notfound_steered_at", 0)
+        if state.get("notfound_steered", 0) == 1 \
+                and len(notfound) - at < 2:
+            return
+        state["notfound_steered"] = \
+            state.get("notfound_steered", 0) + 1
+        state["notfound_steered_at"] = len(notfound)
+        own = (" Your own code's reachable mirror is "
+               + selffacts.CODEBERG_REPO_URL
+               + " — read the licence/tree there."
+               if selffacts.mentions_own_product(
+                   state.get("task_text") or "") else "")
+        messages.append({"role": "user", "content":
+            f"Your opens keep returning not-found pages "
+            f"({len(notfound)} so far) — that address "
+            "shape is dead, and opening variants of it "
+            "spends the step budget with no evidence. "
+            "Stop opening it: pivot to a different source "
+            "(a search whose listing names the fact, a "
+            "mirror of the same source), or finish "
+            "honestly on the evidence you already hold, "
+            "saying which addresses did not answer."
+            + own})
         self._checkpoint(state)
 
     def _maybe_compute_first_steer(self, state, messages):
@@ -5960,6 +6614,9 @@ class TaskLoop:
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
+                    self._maybe_canonical_recovery_steer(
+                        state, messages)
+                    self._maybe_notfound_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -6184,6 +6841,9 @@ class TaskLoop:
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
+                    self._maybe_canonical_recovery_steer(
+                        state, messages)
+                    self._maybe_notfound_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -6609,6 +7269,9 @@ class TaskLoop:
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
+                    self._maybe_canonical_recovery_steer(
+                        state, messages)
+                    self._maybe_notfound_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
             sync()
             if finished is not None:
