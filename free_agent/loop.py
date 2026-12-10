@@ -951,6 +951,16 @@ def _count_assertions(summary):
         r"(?:\s+[a-z]+){0,2}?\s+([a-z]{2,}s)\b", re.I)
     for m in pat.finditer(text):
         digit, word, noun = m.group(1), m.group(2), m.group(3)
+        # (v1.0.27, round-12 fix 1) A noun ending in -us,
+        # -is or -ss is a singular form that merely ends
+        # in s ("2006 census", "the 2025 analysis", "one
+        # business") — its final s is not a plural, and
+        # the number before it is an attribution, not a
+        # count of anything. A true plural of such a noun
+        # adds its own ending ("censuses", "businesses")
+        # and still matches.
+        if noun.lower().endswith(("us", "is", "ss")):
+            continue
         if digit is not None:
             # A time component is not a count: "18:00" is
             # not 18 of anything, and the "00" after the
@@ -1073,6 +1083,32 @@ def _fetch_completeness(state):
     return truncated, complete
 
 
+def _task_demands_count(task_text, noun=None,
+                        noun_alone=False):
+    """True when the task itself asks for a count
+    ("how many", "count", "number of") — or, with
+    noun_alone, when it at least names this noun, so a
+    count of it is a count of the collection the task
+    is about. The count gates judge counts of the
+    fetched collection the task asks for; a plural noun
+    after a number in a finish answering some other
+    question (a population figure with its census year)
+    is not that count. A year attribution is excused
+    only by the absence of count language itself: a
+    task naming the noun ("which census/estimate
+    year") does not turn its year into a count."""
+    low = (task_text or "").lower()
+    if "how many" in low or "number of" in low \
+            or re.search(r"\bcount\b", low):
+        return True
+    if noun and noun_alone:
+        stem = noun.lower().rstrip("s")
+        if stem and re.search(r"\b" + re.escape(stem),
+                              low):
+            return True
+    return False
+
+
 def _uncounted_assertion(summary, state, demand_files):
     """(number, noun, span) for the first count the finish
     asserts with no counting step behind it — or None.
@@ -1084,6 +1120,18 @@ def _uncounted_assertion(summary, state, demand_files):
         return None
     truncated, complete = _fetch_completeness(state)
     for number, noun, span in _count_assertions(summary):
+        # (v1.0.27, round-12 fix 1) COUNT-GATE SCOPE: a
+        # plain year-range number before a noun, on a
+        # task that asks for no count, is a date
+        # attribution ("2025 estimates", "2006 census
+        # figures") — not a count assertion. On a count
+        # task the same shape is judged like any count,
+        # and the ungrounded-number gate judges the year
+        # against the evidence either way.
+        if re.fullmatch(r"(?:19|20)\d\d", number or "") \
+                and not _task_demands_count(
+                    state.get("task_text"), noun):
+            continue
         if not _count_grounded(number, noun, state, demand_files):
             return number, noun, span
         # (v1.0.26, round-11 fix 5) NO COUNTING FROM A
@@ -1099,8 +1147,16 @@ def _uncounted_assertion(summary, state, demand_files):
         # that. Counts of the run's own production
         # (characters/words/rows/lines) are not fetched
         # collections and stay judged by the recount.
+        # (v1.0.27, round-12 fix 1) SCOPE: the truncated
+        # branch judges only a count of the collection
+        # the task asks about — count language in the
+        # task, or the task naming this noun — not every
+        # plural noun after a number in the finish.
         if truncated and not complete and noun.lower() not in (
-                "characters", "words", "rows", "lines"):
+                "characters", "words", "rows", "lines") \
+                and _task_demands_count(
+                    state.get("task_text"), noun,
+                    noun_alone=True):
             return number, noun, span
     return None
 
@@ -1415,6 +1471,25 @@ def _anchor_number(segment, nums):
     return nums[0] if nums else None
 
 
+# (v1.0.27, round-12 fix 2b) A dependency/reference
+# clause names other steps, it asserts no result:
+# "(depends on 2, 3)", "- Depends on: 1", "dependencies:
+# 2 and 3". Its numbers are references — reading them
+# as a calculation made planning-b's finish contradict
+# its own working ("depends on 2, 3" answering 3 against
+# "depends on 2, 3, 4" answering 4). The clause is
+# stripped before a segment's numbers are read; the
+# rest of the segment is judged as before.
+_DEPENDENCY_CLAUSE_RE = re.compile(
+    r"\(?\bdepend\w*\s*(?:on\s*)?:?\s*"
+    r"(?:steps?\s*)?[\d][\d\s,and]*\)?",
+    re.I)
+
+
+def _strip_reference_clauses(segment):
+    return _DEPENDENCY_CLAUSE_RE.sub(" ", segment or "")
+
+
 def _segment_result(segment, nums):
     """The number a numeric segment asserts as its answer:
     the number after the LAST "=" when the segment is an
@@ -1424,7 +1499,18 @@ def _segment_result(segment, nums):
     0.15, not the $2 cap its parenthesis names; "0.5% ×
     $3,000 = $15.00 (cap applied, so fee = $2)" answers
     $2, the fee after the cap) — else its last number
-    ("$15, which is capped at $2" answers $2)."""
+    ("$15, which is capped at $2" answers $2).
+    (v1.0.27, round-12 fix 2a) A segment ENDING in an
+    unfinished operation asserts no result: "Each share
+    = $100 / 14" states a division, not its quotient —
+    reading the divisor 14 as the answer made numbers-b
+    contradict its own "$100 ÷ 14 ≈ $7.1429" working.
+    The quotient is unstated, so the result is None and
+    the segment cannot contradict a stated quotient."""
+    stripped = (segment or "").strip().rstrip(".*_ )")
+    if re.search(r"[\d%]\s*[÷/×*]\s*\$?[\d,]+(?:\.\d+)?$",
+                 stripped):
+        return None
     if "=" in (segment or ""):
         tail = segment.rsplit("=", 1)[1]
         # (v1.0.26, round-11 fix 1b) A top-level clause
@@ -1466,11 +1552,14 @@ def _assertion_segments(text):
         seg = seg.strip()
         if not seg:
             continue
-        nums = _segment_numbers(seg)
+        # Reference clauses assert no result (fix 2b
+        # above): their numbers never enter the segment.
+        judged = _strip_reference_clauses(seg)
+        nums = _segment_numbers(judged)
         if len(nums) < 2 or len(nums) > 12:
             continue
-        out.append((_anchor_number(seg, nums),
-                    _segment_result(seg, nums),
+        out.append((_anchor_number(judged, nums),
+                    _segment_result(judged, nums),
                     set(nums), seg))
     return out
 
@@ -1498,14 +1587,15 @@ def number_contradiction(summary, state):
     for text in _produced_texts(state):
         others += _assertion_segments(text)
     for i, (anchor, result, numset, seg) in enumerate(summary_segs):
-        if result == anchor:
+        if result is None or result == anchor:
             continue
         for j, (o_anchor, o_result, o_numset, o_seg) in enumerate(others):
             if j == i:
                 # The summary segment itself (others leads
                 # with the summary's own segments).
                 continue
-            if o_anchor != anchor or o_result == o_anchor:
+            if o_result is None or o_anchor != anchor \
+                    or o_result == o_anchor:
                 continue
             if o_result == result:
                 continue
@@ -2138,8 +2228,22 @@ def degenerate_finish(state, summary, outputs, guarded=False):
         produced = {rel for rel in state.get("produced", [])
                     if not os.path.basename(rel)
                     .startswith("_lille_")}
+        # (v1.0.27, round-12 fix 4) A finish claiming a
+        # prose output is judged on the file it claims:
+        # other prose the run produced along the way (a
+        # README written while executing the plan, a
+        # walkthrough script) is not the deliverable the
+        # finish presents, and demanding the summary carry
+        # every produced prose file made the plan close
+        # impossible. A finish claiming no prose output is
+        # judged on all of them, as before.
+        claimed_prose = {rel for rel in (outputs or [])
+                         if rel in produced
+                         and rel.lower().endswith(
+                             _PROSE_FILE_EXTS)}
+        judged = claimed_prose or produced
         task_low = (state.get("task_text") or "").lower()
-        for rel in sorted(produced):
+        for rel in sorted(judged):
             if not rel.lower().endswith(_PROSE_FILE_EXTS):
                 continue
             if rel.lower() in task_low \
@@ -2530,6 +2634,23 @@ def _items_missing_fields(summary, state):
                 if n in corpus_nums:
                     grounded = True
                     break
+        # (v1.0.27, round-12 fix 1) A figure at the END
+        # of the title, set off by a separator ("Urban –
+        # 16,637,000"), is the item's field stated in its
+        # title — the body after the title need not repeat
+        # it. A bare year-range figure at title end is an
+        # attribution, not a field, and a date-demanded
+        # task still needs its grounded date.
+        if not grounded and not needs_date:
+            m = re.search(
+                r"[-–—:]\s*\$?([\d,]+(?:\.\d+)?)\s*$",
+                title)
+            if m and not re.fullmatch(
+                    r"(?:19|20)\d\d", m.group(1)):
+                for n in _asserted_numbers(m.group(1)):
+                    if n in corpus_nums:
+                        grounded = True
+                        break
         for _, _, iso in extract_dates(body):
             if _date_grounded(iso, corpus_raw):
                 grounded = True
@@ -2630,6 +2751,50 @@ def _verified_artifact_candidate(state):
                 and _format_constrained_finish(
                     state, content) is None:
             return content, [rel]
+    return None
+
+
+def _prose_deliverable_candidate(state):
+    """(summary, outputs) when a produced prose file IS
+    the deliverable: a structured text (at least three
+    list/table units, substantive length) whose content
+    covers a real share of the task's own content words.
+    (v1.0.27, round-12 fix 4) planning-a wrote the full
+    day-by-day plan to a file, then executed the plan
+    instead of delivering it and ended in plain text —
+    the verified-artifact close generalised beyond
+    JSON: at a stop path the loop closes on the
+    produced deliverable itself, judged by the full
+    finish gates like every candidate. The earliest
+    qualifying file stands (the deliverable, before any
+    execution drift produced its own artifacts); a file
+    covering almost none of the task's words is scratch,
+    not the deliverable, and never closes a task."""
+    task_words = _content_words(state.get("task_text") or "")
+    if len(task_words) < 3:
+        return None
+    changed = state.get("changed_step") or {}
+    rels = [rel for rel in (state.get("produced", []) or [])
+            if rel.lower().endswith(_PROSE_FILE_EXTS)
+            and not os.path.basename(rel).startswith("_lille_")]
+    rels.sort(key=lambda r: (changed.get(r, 1 << 30), r))
+    for rel in rels:
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read().strip()
+        except Exception:
+            continue
+        if len(content) < 150:
+            continue
+        if len(_deliverable_units(content)) < 3:
+            continue
+        covered = task_words & _content_words(content)
+        if len(covered) * 3 < len(task_words):
+            continue
+        return content, [rel]
     return None
 
 
@@ -3170,24 +3335,32 @@ def _names_unseen_tool(content, tool_names):
 
 
 def _search_listing_observations(state):
-    """(count, top_url) for web_search steps that returned
-    listing pages — 'Top web results' observations — in
-    this run. An instant/factual answer is not a listing:
-    it already carries the answer, so it earns no steer.
-    The top URL comes from the run's own latest listing,
-    so the steer names a real result to open."""
+    """(count, top_url, domains) for web_search steps
+    that returned listing pages — 'Top web results'
+    observations — in this run. An instant/factual
+    answer is not a listing: it already carries the
+    answer, so it earns no steer. The top URL comes
+    from the run's own first listing, so the steer
+    names a real result to open. (v1.0.27, round-12
+    fix 3) domains is every result domain the run's
+    own searches returned, in order of appearance —
+    the sources the run may open next."""
     count = 0
     top_url = None
+    domains = []
     for obs in _observation_texts(state.get("messages") or [],
                                   ("web_search",)):
         if "Top web results for" not in (obs or ""):
             continue
         count += 1
-        if top_url is None:
-            m = re.search(r"https?://\S+", obs)
-            if m:
-                top_url = m.group(0).rstrip(").,")
-    return count, top_url
+        for m in re.finditer(r"https?://\S+", obs):
+            url = m.group(0).rstrip(").,")
+            if top_url is None:
+                top_url = url
+            dom = browsertools.domain_of(url)
+            if dom and dom not in domains:
+                domains.append(dom)
+    return count, top_url, domains
 
 
 def _call_signature(tool, args_summary):
@@ -4455,6 +4628,20 @@ class TaskLoop:
         if reply and (not pf or reply != pf.get("summary", "")):
             candidates.append((reply, list(produced),
                                "the run's own deliverable reply"))
+        # (v1.0.27, round-12 fix 4) PLAN-DELIVERABLE
+        # CLOSE: a produced prose deliverable (the plan
+        # file) is a finish candidate at a stop path —
+        # plain-text end, step budget, refused finish —
+        # instead of parking criterion-met work. Not on
+        # the artifact-only path: a prose file appearing
+        # mid-run does not end the task by itself.
+        if not artifact_only:
+            prose = _prose_deliverable_candidate(state)
+            if prose is not None and all(
+                    prose[0] != c[0] for c in candidates):
+                candidates.append(
+                    (prose[0], prose[1],
+                     "the produced prose deliverable"))
         for summary, outputs, source in candidates:
             usable = True
             for rel in outputs:
@@ -4654,7 +4841,63 @@ class TaskLoop:
         top result's domain into the run's browser
         allowlist, derived from the run's own search
         evidence — the steer names a real result, so its
-        domain is the one the open needs."""
+        domain is the one the open needs.
+        (v1.0.27, round-12 fix 3) ADMIT WHAT THE SEARCHES
+        RETURNED: admitting only the top result's domain
+        left every later source sentinel-denied, and the
+        model knocked on denied doors until the wall
+        (both round-12 Research timeouts). Every domain
+        the run's own searches returned is admitted as
+        soon as the listing lands — before any open is
+        attempted — bounded so the allowlist cannot grow
+        without limit. A domain no search returned stays
+        denied; repeated denials earn one pivot steer
+        naming the admitted domains instead of another
+        knock."""
+        count, top_url, domains = \
+            _search_listing_observations(state)
+        if domains:
+            doms = list(state.get("browser_domains") or [])
+            added = [d for d in domains
+                     if d not in doms][:16]
+            if added:
+                doms = doms + added
+                self.sentinel.spec_context[
+                    "browser_domains"] = doms
+                tasktools.set_browser_domains(doms)
+                state["browser_domains"] = doms
+                # Admission is allowlist only: schema
+                # widening keeps its own triggers (the
+                # search-open steer, an unseen-tool denial,
+                # a call outside the subset), so a reply
+                # denying a hidden tool still earns the
+                # tool-list answer.
+                self._checkpoint(state)
+        denied = [s for s in state.get("steps") or []
+                  if (s.kind if hasattr(s, "kind")
+                      else s.get("kind"))
+                  == "sentinel-denied"
+                  and ((s.tool if hasattr(s, "tool")
+                        else s.get("tool")) or "")
+                  .startswith("browser")]
+        if len(denied) >= 2 \
+                and not state.get("denied_pivot_steered"):
+            state["denied_pivot_steered"] = True
+            admitted = ", ".join(
+                state.get("browser_domains") or []) \
+                or "none yet"
+            messages.append({"role": "user", "content":
+                "Two browser opens have been denied: those "
+                "domains are not in this task's allowlist. "
+                "Do not retry a denied domain. The domains "
+                "your own searches returned are now "
+                f"admitted ({admitted}) — open a result "
+                "from one of those, search again so the "
+                "source you need is returned (a returned "
+                "domain is admitted), or finish on the "
+                "evidence you already hold."})
+            self._checkpoint(state)
+            return
         if state.get("search_open_steered", 0) >= 2:
             return
         opens = [s for s in state.get("steps") or []
@@ -4664,7 +4907,6 @@ class TaskLoop:
                  == "browser_open"]
         if opens:
             return
-        count, top_url = _search_listing_observations(state)
         if count < 2:
             return
         at = state.get("search_open_steered_at", 0)
