@@ -1064,6 +1064,35 @@ def _count_grounded(number, noun, state, demand_files):
         if full and (pat.search(full)
                      or (word_pat and word_pat.search(full))):
             return True
+    # (b2) (v1.0.29, round-14 fix 2) Structure line: a
+    # fetch observation's whole-page structure line
+    # ("object with N top-level keys" / "array with N
+    # entries", counted over the whole page text by the
+    # browser formatter) IS a counted statement of the
+    # fetched collection's size — verify-b's registry
+    # fetch stated 42 top-level keys twice and the gate
+    # still rejected "42 names" for want of the same noun
+    # beside the number, and she wandered into the
+    # timeout. The structure count grounds a count of
+    # that collection when the task asks for a count (or
+    # names the counted noun); a different number, or a
+    # count the task never asked about, earns nothing.
+    if _task_demands_count(state.get("task_text"), noun,
+                           noun_alone=True):
+        struct_pat = re.compile(
+            r"fetch complete[^)\n]*\)\s*:\s*"
+            r"(?:object with (\d+) top-level keys"
+            r"|array with (\d+) entries)")
+        texts = list(_observation_texts(
+            state.get("messages") or [], _FETCH_TOOLS))
+        for s in state.get("steps") or []:
+            full = _step_result_full(s)
+            if full:
+                texts.append(full)
+        for obs in texts:
+            for m in struct_pat.finditer(obs or ""):
+                if number in (m.group(1), m.group(2)):
+                    return True
     # (c) Read: a demanded file this run read states the
     # count beside the same noun.
     for rel in demand_files:
@@ -1216,12 +1245,72 @@ def _counted_value(text, noun):
                 if ln.strip()])
 
 
+def _tool_call_texts(state):
+    """Prose texts the run produced inside tool-call
+    arguments — a draft handed to a posting tool, a
+    message body, a typed text. (v1.0.29, round-14
+    fix 3) writing-a's draft lived only in its x_post
+    call (152 characters, sentinel-denied); the finish
+    claimed 279 characters and carried no draft, and
+    the recount never fired because no candidate text
+    existed. The finish call itself is the claim, never
+    a candidate; short values (paths, queries, URLs)
+    are not prose production."""
+    out = []
+
+    def collect(value):
+        if isinstance(value, str):
+            text = value.strip()
+            if len(text) >= 50 and " " in text \
+                    and not text.startswith(
+                        ("http://", "https://")):
+                out.append(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                collect(v)
+        elif isinstance(value, list):
+            for v in value:
+                collect(v)
+
+    for m in state.get("messages") or []:
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            if fn.get("name") in (None, "", "finish"):
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            collect(args)
+        content = m.get("content")
+        if m.get("role") == "assistant" \
+                and isinstance(content, str) \
+                and "```" in content:
+            for block in re.findall(
+                    r"```(?:json)?\s*(\{.*?\})\s*```",
+                    content, re.S):
+                try:
+                    call = json.loads(block)
+                except ValueError:
+                    continue
+                if isinstance(call, dict) \
+                        and call.get("tool") not in (
+                            None, "", "finish"):
+                    collect(call.get("args"))
+    return out
+
+
 def _miscount_candidates(state):
     """The run's own production texts a stated count could
     describe: substantive assistant replies (a tool call
-    written as text is not one) and produced files. The
+    written as text is not one), prose texts produced
+    inside tool-call arguments, and produced files. The
     loop's own finish verdicts are observations, not
-    assistant texts, so they never count as candidates."""
+    assistant texts, so they never count as candidates.
+    Identical texts (a write_file content and the file
+    it produced) are one candidate, not two."""
     out = []
     for content in _assistant_texts(state.get("messages") or []):
         if not content or "```" in content \
@@ -1230,6 +1319,7 @@ def _miscount_candidates(state):
         if len(content.strip()) < 50:
             continue
         out.append(content)
+    out.extend(_tool_call_texts(state))
     for rel in state.get("produced", []) or []:
         if os.path.basename(rel).startswith("_lille_"):
             continue
@@ -1239,7 +1329,11 @@ def _miscount_candidates(state):
                 out.append(f.read(8192))
         except Exception:
             continue
-    return out
+    deduped = []
+    for text in out:
+        if text not in deduped:
+            deduped.append(text)
+    return deduped
 
 
 def _miscounted_assertion(summary, state, demand_files):
@@ -1764,6 +1858,24 @@ def unsourced_items(summary, state):
     if not items:
         return []
     if len(items) < 2 and not _fetch_demanded(state):
+        return []
+    # (v1.0.29, round-14 fix 1) The sourcing judge, like
+    # the missing-fields judge beside it (v1.0.28), judges
+    # RESEARCH items — items a fetched source should have
+    # named. A run that fetched nothing external, on a
+    # task demanding neither a date nor fetched evidence,
+    # listed only its own production: planning-a's plan
+    # file (its closing tips tracing to no fetched source,
+    # because none was fetched) died on this judge at the
+    # refused-finish deterministic close, criterion met
+    # in the artifact and parked. A date-demanding task
+    # is judged even when its sources were read from a
+    # file, and a fetch-demanding task is judged even
+    # when every open failed.
+    if not _successful_fetch_observed(state) \
+            and not _date_demanded(
+                state.get("task_text") or "") \
+            and not _fetch_demanded(state):
         return []
     corpus = _item_corpus(state)
     corpus_norm = " ".join(_norm_words(corpus))
@@ -4120,6 +4232,9 @@ class TaskLoop:
             "evidence_steered": state.get(
                 "evidence_steered", False),
             "compute_steered": state.get("compute_steered", 0),
+            "wall_steered": state.get("wall_steered", 0),
+            "wall_steered_at": state.get(
+                "wall_steered_at", 0),
             "ts": self.clock(),
         }
         try:
@@ -4215,6 +4330,7 @@ class TaskLoop:
             # evidence-suffices + compute-first steers.
             "browser_open_spent": 0.0,
             "evidence_steered": False, "compute_steered": 0,
+            "wall_steered": 0, "wall_steered_at": 0,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -4306,6 +4422,9 @@ class TaskLoop:
             "evidence_steered": snap.get(
                 "evidence_steered", False),
             "compute_steered": snap.get("compute_steered", 0),
+            "wall_steered": snap.get("wall_steered", 0),
+            "wall_steered_at": snap.get(
+                "wall_steered_at", 0),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -4547,7 +4666,8 @@ class TaskLoop:
                     "text it describes counts "
                     f"{computed} {noun}. A count must be "
                     "computed from the actual text, not "
-                    "asserted — recount it and finish with "
+                    "asserted — recount it, carry the text "
+                    "itself in the finish, and finish with "
                     "the computed value.",
                     None, None)
         # (fix 2) Claimed outputs must be THIS run's work:
@@ -5110,6 +5230,75 @@ class TaskLoop:
             "unless a read has shown different heading "
             "text — do not re-open or re-read the same "
             "page again."})
+        self._checkpoint(state)
+
+    def _maybe_wall_steer(self, state, messages):
+        """(v1.0.29, round-14 fix 4) WALL-AWARE PIVOT:
+        research opens that keep failing (captcha and
+        security-verification walls, driver timeouts, the
+        browser-open wall budget spent) earn a steer to
+        stop opening and work the search listings —
+        targeted searches whose listings carry the needed
+        field, then a finish from the listings with
+        sources named and unverified fields labelled as
+        such. Round 14's research tasks spent 600s on
+        6-8 steps: research-a opened into a captcha, a
+        security-verification page, a driver timeout and
+        a spent wall budget with nothing delivered;
+        research-b's one open timed out and its searches
+        never turned into an answer. Fires at two failed
+        opens with search evidence held (or one failed
+        open with most of the open wall budget spent),
+        and once more after two further failed opens;
+        the ledger rides the checkpoint."""
+        if state.get("wall_steered", 0) >= 2:
+            return
+        failed = 0
+        for obs in _observation_texts(
+                state.get("messages") or [],
+                ("browser_open",)):
+            text = (obs or "").strip()
+            if text.startswith(("CHALLENGE", "error:")) \
+                    or "security verification" in text \
+                    or "wall budget" in text:
+                failed += 1
+        if not failed:
+            return
+        searches = [s for s in state.get("steps") or []
+                    if (s.kind if hasattr(s, "kind")
+                        else s.get("kind")) == "tool"
+                    and (s.tool if hasattr(s, "tool")
+                         else s.get("tool")) == "web_search"]
+        spent = float(state.get("browser_open_spent") or 0.0)
+        if failed < 2 and spent < 240:
+            return
+        if not searches and spent < 240:
+            return
+        at = state.get("wall_steered_at", 0)
+        if state.get("wall_steered", 0) == 1 \
+                and failed - at < 2:
+            return
+        state["wall_steered"] = \
+            state.get("wall_steered", 0) + 1
+        state["wall_steered_at"] = failed
+        messages.append({"role": "user", "content":
+            f"Your browser opens keep failing ({failed} "
+            "failed opens: walls, verification pages or "
+            "timeouts) — opening more pages the same way "
+            "spends the task's wall with nothing delivered. "
+            "Pivot to the search listings: run targeted "
+            "web_search queries whose listings themselves "
+            "carry the field you need (the deadline, the "
+            "price, the date in the snippet), then finish "
+            "from the listings — name each item with its "
+            "source, state only fields a listing actually "
+            "shows, and label anything you could not open "
+            "to verify as unverified. Never invent a field "
+            "no listing shows; if the listings hold no such "
+            "field, finish honestly saying what the "
+            "listings do show and which walls blocked the "
+            "opens, rather than browsing until the task "
+            "times out."})
         self._checkpoint(state)
 
     def _maybe_compute_first_steer(self, state, messages):
@@ -5770,6 +5959,7 @@ class TaskLoop:
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
+                    self._maybe_wall_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -5993,6 +6183,7 @@ class TaskLoop:
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
+                    self._maybe_wall_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -6417,6 +6608,7 @@ class TaskLoop:
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
+                    self._maybe_wall_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
             sync()
             if finished is not None:
