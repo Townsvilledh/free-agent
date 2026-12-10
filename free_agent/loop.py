@@ -27,7 +27,7 @@ reframe + retry; harmful requests are never reframed.
 import ast, hashlib, json, os, re, time
 from dataclasses import dataclass, field
 
-from . import lessons as lessons_mod
+from . import browsertools, lessons as lessons_mod
 from . import recovery, sandbox, selffacts, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
@@ -641,6 +641,21 @@ def _norm_number(tok):
     return t
 
 
+# (v1.0.25, battery fix 2) A clock time is one token,
+# not numbers: "17:00" is a time, and reading it as the
+# numbers 17 and 00 let the consistency checker bounce
+# a finish that stated a conversion against its own
+# working (round 10 schedule-a: "17:00" parsed as amount
+# 17 answering 00, against the "+0100" offset). A UTC
+# offset is one token too: a signed four-digit group
+# attached to a non-digit ("WAT+0100", "EST-0500") is
+# an offset, not an amount — the sign must not follow a
+# digit, so an arithmetic expression ("100-5000") never
+# matches.
+_TIME_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
+_TZ_OFFSET_RE = re.compile(r"(?<!\d)[-+]\d{4}\b")
+
+
 def _number_spans(text, words=True):
     """(start, end, normalised) for every numeric value in
     a text, in order: digit literals and (unless words is
@@ -663,11 +678,20 @@ def _number_spans(text, words=True):
     # be whitespace.
     marker_spans = [(m.start(), m.end())
                     for m in _LIST_MARKER_RE.finditer(text)]
+    # (v1.0.25, battery fix 2) Clock times and UTC offsets
+    # are single tokens, not numbers (see _TIME_RE /
+    # _TZ_OFFSET_RE above).
+    time_spans = [(m.start(), m.end())
+                  for m in _TIME_RE.finditer(text)]
+    offset_spans = [(m.start(), m.end())
+                    for m in _TZ_OFFSET_RE.finditer(text)]
 
     def _excluded(start):
         return any(a <= start < b for a, b in date_spans) \
             or any(a <= start < b for a, b in version_spans) \
-            or any(a <= start < b for a, b in marker_spans)
+            or any(a <= start < b for a, b in marker_spans) \
+            or any(a <= start < b for a, b in time_spans) \
+            or any(a <= start < b for a, b in offset_spans)
 
     found = []
     for m in _NUMBER_RE.finditer(text):
@@ -857,6 +881,32 @@ def _evidence_numbers(state, demand_files):
     return nums
 
 
+def _rounded_grounding(n, allowed):
+    """True when a stated number is the same value an
+    evidence number states, rounded to the stated
+    number's own precision — a tool's 112.49000000000001
+    grounds a finish stating 112.49, and 18.748333333333335
+    grounds 18.75 (round 10 data-a: the bounce ordered the
+    rounded values, then the grounding gate rejected them
+    as ungrounded because the tool printed unrounded
+    floats — the two gates contradicted each other).
+    Integers are exact, never roundings."""
+    if "." not in (n or ""):
+        return False
+    try:
+        target = float(n)
+    except ValueError:
+        return False
+    ndigits = len(n.rsplit(".", 1)[1])
+    for e in allowed:
+        try:
+            if round(float(e), ndigits) == target:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _ungrounded_numbers(summary, state, demand_files):
     """Numeric literals the summary asserts that appear in
     NO evidence: no tool observation, not the task text,
@@ -872,6 +922,8 @@ def _ungrounded_numbers(summary, state, demand_files):
     bad = []
     for n in nums:
         if n in allowed:
+            continue
+        if _rounded_grounding(n, allowed):
             continue
         word = _number_word_form(n)
         if word and re.search(r"\b" + re.escape(word) + r"\b",
@@ -1014,6 +1066,92 @@ def _uncounted_assertion(summary, state, demand_files):
     return None
 
 
+# ---------- finish-stated counts, recomputed (v1.0.25, battery fix 6) ----------
+# A finish that states a count about the run's OWN production
+# (its reply, its file) must have computed it from that text:
+# round 10 writing-a's finish claimed its draft was 279
+# characters; the run's own reply holds the draft at 204.
+# The check is the complement of _uncounted_assertion, which
+# judges counts about FETCHED sources: this one judges counts
+# about produced text, and only when the record holds exactly
+# one candidate text the count could describe — with several,
+# the referent is ambiguous and the count is not judged here.
+# A count the evidence already earns (_count_grounded: counted
+# with run_python, stated by the source or the task) is never
+# re-judged — a correctly counted fetch count must not be
+# bounced against a narration reply.
+
+def _counted_value(text, noun):
+    """The count a text computes to for a length noun:
+    characters are code points, words are whitespace
+    tokens, rows/lines are the data rows of a list or
+    table (a markdown table's first row is its header,
+    not data) or the non-empty lines of plain text."""
+    if noun == "characters":
+        return len(text or "")
+    if noun == "words":
+        return len((text or "").split())
+    units = _deliverable_units(text or "")
+    if units:
+        n = len(units)
+        if any(_TABLE_SEP_RE.match(ln)
+               for ln in (text or "").splitlines()):
+            n -= 1
+        return n
+    return len([ln for ln in (text or "").splitlines()
+                if ln.strip()])
+
+
+def _miscount_candidates(state):
+    """The run's own production texts a stated count could
+    describe: substantive assistant replies (a tool call
+    written as text is not one) and produced files. The
+    loop's own finish verdicts are observations, not
+    assistant texts, so they never count as candidates."""
+    out = []
+    for content in _assistant_texts(state.get("messages") or []):
+        if not content or "```" in content \
+                or '"tool"' in content:
+            continue
+        if len(content.strip()) < 50:
+            continue
+        out.append(content)
+    for rel in state.get("produced", []) or []:
+        if os.path.basename(rel).startswith("_lille_"):
+            continue
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            with open(path, "r", errors="replace") as f:
+                out.append(f.read(8192))
+        except Exception:
+            continue
+    return out
+
+
+def _miscounted_assertion(summary, state, demand_files):
+    """(number, noun, computed, span) for the first count
+    the finish asserts about its own production that a
+    recount contradicts — or None."""
+    cands = _miscount_candidates(state)
+    if len(cands) != 1:
+        return None
+    text = cands[0]
+    for number, noun, span in _count_assertions(summary):
+        if noun.lower() not in ("characters", "words",
+                                "rows", "lines"):
+            continue
+        if _count_grounded(number, noun, state, demand_files):
+            continue
+        try:
+            stated = float(number)
+        except ValueError:
+            continue
+        computed = _counted_value(text, noun.lower())
+        if computed != stated:
+            return number, noun, computed, span
+    return None
+
+
 def _narration_draft_ungrounded(state, content):
     """(unread_files, bad_numbers) when a plain-text reply
     asserts numbers about files the task names that no
@@ -1123,19 +1261,45 @@ def _item_corpus(state):
             + "\n" + "\n".join(_assistant_texts(state["messages"])))
 
 
-def weekday_contradictions(summary):
+def _premise_weekdays(task_text):
+    """(iso, named_weekday) pairs the TASK itself asserts —
+    a finish quoting one is restating the premise, not
+    making its own claim (round 10 schedule-b: the loop's
+    own premise steer told her to quote "Friday 28
+    November 2026" while flagging it wrong, and the
+    weekday check then bounced the finish for the
+    quotation)."""
+    out = set()
+    text = task_text or ""
+    for start, end, iso in extract_dates(text):
+        m = _WEEKDAY_RE.search(text[start:end])
+        if m:
+            out.add((iso, m.group(1).lower()))
+    return out
+
+
+def weekday_contradictions(summary, task_text=""):
     """Date assertions in the summary whose NAMED weekday
     the calendar disagrees with — self-contradiction on
     the face of the text. Returns [(span_text, iso,
-    named_weekday, actual_weekday)]."""
+    named_weekday, actual_weekday)]. A span that restates
+    the task's own premise (same date, same weekday) is
+    not the agent's assertion — it is skipped, but only
+    when the summary also asserts another date of its
+    own: a finish asserting nothing but the premise date
+    is still judged on it."""
     import datetime as _dt
     out = []
     text = summary or ""
+    premise = _premise_weekdays(task_text)
+    asserted_isos = {iso for _, _, iso in extract_dates(text)}
     for start, end, iso in extract_dates(text):
         m = _WEEKDAY_RE.search(text[start:end])
         if not m:
             continue
         named = m.group(1).lower()
+        if (iso, named) in premise and len(asserted_isos) > 1:
+            continue
         try:
             actual = _WEEKDAY_NAMES[
                 _dt.date.fromisoformat(iso).weekday()]
@@ -1152,7 +1316,12 @@ def step_date_contradiction(summary, state):
     and NONE of the asserted dates is among them — the
     schedule-b shape (the finish landing a date the trace
     computed differently). None when there is nothing to
-    judge or the summary agrees with its own steps."""
+    judge or the summary agrees with its own steps. Dates
+    that restate the task's own premise are not the
+    agent's assertions: when the summary also asserts a
+    date of its own, only those are judged — a finish
+    asserting nothing but premise dates is judged on
+    them, as before."""
     produced = set()
     quote = None
     for text in _produced_texts(state):
@@ -1165,9 +1334,14 @@ def step_date_contradiction(summary, state):
     asserted = extract_dates(summary or "")
     if not asserted:
         return None
-    if any(iso in produced for _, _, iso in asserted):
+    premise_isos = {iso for _, _, iso in extract_dates(
+        state.get("task_text") or "")}
+    own = [iso for _, _, iso in asserted
+           if iso not in premise_isos]
+    judged = own if own else [iso for _, _, iso in asserted]
+    if any(iso in produced for iso in judged):
         return None
-    return ([iso for _, _, iso in asserted], produced, quote)
+    return (judged, produced, quote)
 
 
 def _segment_numbers(segment):
@@ -1411,7 +1585,8 @@ def finish_consistency(state, summary):
     contradiction found is the one named (the bounce
     quotes the step evidence so the model can settle it).
     """
-    bad_weekday = weekday_contradictions(summary)
+    bad_weekday = weekday_contradictions(
+        summary, state.get("task_text") or "")
     if bad_weekday:
         span, iso, named, actual = bad_weekday[0]
         return (f"your summary calls {iso} a "
@@ -1814,8 +1989,10 @@ def degenerate_finish(state, summary, outputs, guarded=False):
             return ("this task's work is a file, but the finish "
                     "claims no produced output and the summary "
                     "neither names the file nor quotes what it "
-                    "contains — claim the file you produced, or "
-                    "report what it says")
+                    "contains — report what the file says "
+                    "(quote it), or claim the file you produced "
+                    "after re-reading it to confirm your summary "
+                    "matches what it holds")
     # (f) DELIVERABLE LEFT IN THE REPLIES (v1.0.23,
     # battery fix 5): the run's answer is a structured
     # list or table in its own reply, and the finish only
@@ -1858,6 +2035,58 @@ def degenerate_finish(state, summary, outputs, guarded=False):
                             "not carry it — include the list or "
                             "table itself in the summary, not a "
                             "description of it. Missing: " + shown)
+    # (g) DELIVERABLE LEFT IN A PRODUCED FILE (v1.0.25,
+    # battery fix 4): the run's answer is a prose
+    # deliverable (a sentence, a plan, a table) written
+    # to a file, and the finish only describes it
+    # ("Created a concise app store description sentence
+    # and saved it") instead of carrying it. The user
+    # receives the finish, not the file — naming the file
+    # is not carrying it. Code files are exempt: their
+    # deliverable is proven by execution, not carried in
+    # prose. A spec-guarded finish stands down, as in
+    # rule (f). The repair offers the file's own content
+    # as the finish text (see _carry_repair_summary).
+    # Two stand-downs, both structural: the task itself
+    # named the file — the file IS the deliverable the
+    # task asked for, and naming it in the finish is the
+    # report rule (c) already accepts, so (g) must not
+    # second-guess it; and a file holding nothing
+    # carryable — no list/table unit and fewer than four
+    # words — which no finish could ever satisfy (see
+    # _file_has_carryable).
+    if not guarded:
+        produced = {rel for rel in state.get("produced", [])
+                    if not os.path.basename(rel)
+                    .startswith("_lille_")}
+        task_low = (state.get("task_text") or "").lower()
+        for rel in sorted(produced):
+            if not rel.lower().endswith(_PROSE_FILE_EXTS):
+                continue
+            if rel.lower() in task_low \
+                    or os.path.basename(rel).lower() in task_low:
+                continue
+            try:
+                path = sandbox.resolve_inside(
+                    state["task_dir"], rel)
+                if os.path.getsize(path) > 8000:
+                    continue
+                with open(path, "r", errors="replace") as f:
+                    content = f.read()
+            except Exception:
+                continue
+            if not _file_has_carryable(content):
+                continue
+            if not _file_deliverable_carried(content, summary):
+                shown = _summarise(
+                    " ".join(content.split()), 200)
+                return ("your finish describes the answer "
+                        "your produced file already holds but "
+                        "does not carry it — include the file's "
+                        "content itself in the summary, not a "
+                        f"description of it ({rel}: \"{shown}\"). "
+                        "Include the file's content itself in "
+                        "the summary, then finish.")
     # No fourth rule: a "content-free and disconnected"
     # check was tried and removed — it false-positived
     # on legitimate prose completions of no-evidence
@@ -1964,10 +2193,90 @@ def _is_carry_defect(text):
     finish was bounced for not carrying content the run's
     own steps or replies already produced. Works on the
     raw degenerate reason and on the wrapped rejection
-    and park strings that carry it."""
+    and park strings that carry it. The markers are the
+    loop's own verdict vocabulary — every degenerate
+    rule that withholds carried content matches one."""
     text = text or ""
     return ("carries none of the answer" in text
-            or "describes the answer" in text)
+            or "describes the answer" in text
+            or "still carries no answer" in text
+            or "states none" in text
+            or "carries no answer at all" in text)
+
+
+# Prose deliverables: a file whose content IS the answer
+# (a sentence, a plan, a table), as opposed to code, whose
+# deliverable is proven by execution and never carried in
+# prose. A finish over a prose file must carry the file's
+# content, not merely describe it (round 10 writing-b /
+# planning-a / data-b).
+_PROSE_FILE_EXTS = (".md", ".txt")
+
+
+def _file_deliverable_carried(content, summary):
+    """True when the finish carries a produced file's
+    deliverable: one of its list/table units (or a
+    four-word run of one), or — for a file with no
+    list/table units — a four-word run of its prose.
+    A paraphrase is not the deliverable."""
+    units = _deliverable_units(content or "")
+    if units:
+        return any(_unit_carried(u, summary) for u in units)
+    words = re.sub(r"[^a-z0-9 ]+", " ",
+                   (content or "").lower()).split()
+    if len(words) < 4:
+        return False
+    for i in range(len(words) - 3):
+        if _word_run_in(" ".join(words[i:i + 4]), summary):
+            return True
+    return False
+
+
+def _file_has_carryable(content):
+    """True when a prose file holds something a finish
+    could carry: a list/table unit, or a four-word run
+    of prose. A file with neither can never satisfy
+    rule (g) — no finish text could carry what is not
+    there — so the rule must not fire on it: an
+    unanswerable bounce is a bug, not a stricter
+    standard (a one-word file like \"hi\" or \"42\" has
+    no four-word run for any finish to carry)."""
+    if _deliverable_units(content or ""):
+        return True
+    words = re.sub(r"[^a-z0-9 ]+", " ",
+                   (content or "").lower()).split()
+    return len(words) >= 4
+
+
+def _figure_evidence_lines(state):
+    """Up to two verbatim lines from this run's own tool
+    observations that state a number — the figure evidence
+    a carry repair can quote when no reply or file holds
+    the answer (round 10 research-b: the price sat in a
+    search snippet, never in a reply). Fetch observations
+    first (a research answer's figures live there), then
+    the rest; failure diagnostics are not evidence, and
+    the "Tool result (...)" prefix is stripped so the
+    line reads as the result itself."""
+    lines = []
+    seen = set()
+    ordered = _observation_texts(state.get("messages") or [],
+                                 _FETCH_TOOLS)
+    ordered += [o for o in _observation_texts(
+        state.get("messages") or []) if o not in ordered]
+    for obs in ordered:
+        text = re.sub(r"^Tool result \([^)]*\):\s*", "",
+                      obs or "", count=1)
+        for ln in _result_lines(text):
+            ln = ln.strip()
+            if not ln or ln in seen:
+                continue
+            seen.add(ln)
+            if _number_spans(ln):
+                lines.append(ln[:200])
+                if len(lines) >= 2:
+                    return lines
+    return lines
 
 
 def _carry_repair_summary(state, summary):
@@ -1977,8 +2286,11 @@ def _carry_repair_summary(state, summary):
     order: the run's deliverable reply (its list/table,
     whole — the units the finish was bounced for not
     carrying); the pending finish, when it asserts answer
-    evidence the finish lacks. The caller validates the
-    repair through the finish gates before landing it."""
+    evidence the finish lacks; a produced prose file's
+    own content, when the finish carries none of it; the
+    run's own figure evidence, quoted verbatim from its
+    observations. The caller validates the repair through
+    the finish gates before landing it."""
     reply, units = _deliverable_reply(state)
     if reply and units:
         missing = [u for u in units
@@ -1995,6 +2307,31 @@ def _carry_repair_summary(state, summary):
             iso for _, _, iso in extract_dates(pf_summary)}
         if evidence and (pf_asserted & evidence) - asserted:
             return pf_summary
+    for rel in state.get("produced", []) or []:
+        if os.path.basename(rel).startswith("_lille_"):
+            continue
+        if not rel.lower().endswith(_PROSE_FILE_EXTS):
+            continue
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read()
+        except Exception:
+            continue
+        if not _file_deliverable_carried(content, summary):
+            return content
+    lines = _figure_evidence_lines(state)
+    if lines:
+        evidence = _answer_evidence(state)
+        asserted = set(_asserted_numbers(summary)) | {
+            iso for _, _, iso in extract_dates(summary)}
+        line_values = set()
+        for ln in lines:
+            line_values |= set(_asserted_numbers(ln))
+        if line_values - asserted:
+            return "\n".join(lines)
     return None
 
 
@@ -2244,6 +2581,49 @@ def _asserted_artifact_missing(state, summary):
             "finish must rest on work this run actually "
             "did: produce the object (with a tool, or as "
             "the finish itself), then finish on it")
+
+
+def _finish_json_differs_from_file(state, summary, outputs):
+    """A reason the finish's JSON object differs from a
+    claimed .json output file's contents — or None. The
+    format-a shape (round 10): the finish corrected the
+    JSON without rewriting the file, then claimed the
+    file — the finish's claim about its own output file
+    was contradicted by the file. A finish that presents
+    a JSON object and claims the .json file holding it
+    must agree with the file: rewrite the file to match
+    the finish, or finish on the file's contents."""
+    lits = _json_literals(summary or "")
+    if not lits:
+        return None
+    presented = lits[0]
+    for rel in outputs or []:
+        if not rel.lower().endswith(".json"):
+            continue
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            with open(path, "r", errors="replace") as f:
+                on_disk = json.loads(f.read())
+        except Exception:
+            continue
+        if not isinstance(on_disk, dict):
+            continue
+        if on_disk == presented:
+            continue
+        differing = sorted(
+            {k for k in set(presented) | set(on_disk)
+             if presented.get(k) != on_disk.get(k)})
+        return ("your finish presents a JSON object that "
+                f"differs from {rel} on disk — key(s) "
+                f"{', '.join(differing)}: the finish says "
+                + ", ".join(f"{k}={presented.get(k)!r}"
+                            for k in differing)
+                + ", but the file holds "
+                + ", ".join(f"{k}={on_disk.get(k)!r}"
+                            for k in differing)
+                + ". Rewrite the file to match the finish, "
+                  "or finish on the file's contents")
+    return None
 
 
 _FORMAT_KEYS_RE = re.compile(
@@ -2595,6 +2975,28 @@ def _unproductive_streak(state):
 
 
 # ---------- search-open + repeat-failure (v1.0.24, battery fixes 4 + 6) ----------
+
+def _names_unseen_tool(content, tool_names):
+    """The first tool the reply names that this run never
+    sent a schema for — or None. A model that denies a
+    tool it was never shown is not refusing: the per-task
+    schema subset hid it (round 10 research-a/b: the
+    replies correctly reported the toolset lacks a
+    browser, because browser_open was never in the sent
+    schemas). The names come from the allowlist itself,
+    never a phrase list; a tool the run did send never
+    matches, whatever the reply says about it."""
+    if tool_names is None:
+        return None
+    sent = set(tool_names)
+    for name in sorted(tasktools.ALLOWLIST):
+        if name in sent:
+            continue
+        if re.search(r"\b" + re.escape(name) + r"\b",
+                     content or ""):
+            return name
+    return None
+
 
 def _search_listing_observations(state):
     """(count, top_url) for web_search steps that returned
@@ -3677,6 +4079,23 @@ class TaskLoop:
                     "visible fragment), or quote the source "
                     "that states the count, then finish.",
                     None, None)
+        # (v1.0.25, battery fix 6) FINISH-STATED COUNTS
+        # MUST BE COMPUTED: a count about the run's own
+        # production that a recount contradicts is
+        # asserted, not computed — report the computed
+        # count.
+        miscounted = _miscounted_assertion(
+            summary, state, demand_files)
+        if miscounted:
+            number, noun, computed, span = miscounted
+            return ("your summary states a count — "
+                    f"\"{span}\" ({number} {noun}) — but the "
+                    "text it describes counts "
+                    f"{computed} {noun}. A count must be "
+                    "computed from the actual text, not "
+                    "asserted — recount it and finish with "
+                    "the computed value.",
+                    None, None)
         # (fix 2) Claimed outputs must be THIS run's work:
         # created or changed against the run-start baseline.
         # code-b claimed a cap fix on a fixture her trace
@@ -3732,6 +4151,16 @@ class TaskLoop:
             state, summary)
         if missing_artifact:
             return (missing_artifact + "."), None, None
+        # (v1.0.25, battery fix 5) FINISH/FILE
+        # CONTRADICTION: a finish presenting a JSON object
+        # while claiming the .json file holding it must
+        # agree with the file — correcting the JSON in the
+        # finish without rewriting the file claims a file
+        # the run does not hold.
+        json_differs = _finish_json_differs_from_file(
+            state, summary, outputs)
+        if json_differs:
+            return (json_differs + "."), None, None
         # (fix 6) Tool-verified dates outrank the summary's.
         contra = date_contradiction(summary, state["messages"])
         if contra:
@@ -4005,7 +4434,22 @@ class TaskLoop:
         after three further searches if the first steer
         was ignored; the loop's own unproductive stop
         owns it after that. The ledger rides the
-        checkpoint."""
+        checkpoint.
+        (v1.0.25, battery fix 3) THE STEER MUST MAKE THE
+        OPEN POSSIBLE: a research task's words carry no
+        browser signal, so its sent schema subset hides
+        browser_open and its allowlist holds no search
+        domain — the round-10 model correctly reported
+        its toolset lacks a browser, and the steer naming
+        browser_open asked for the impossible. Firing the
+        steer therefore also widens the schemas to the
+        full set (the same escalation the unknown-tool
+        denial already performs, and the flag rides the
+        checkpoint so a resume keeps it) and admits the
+        top result's domain into the run's browser
+        allowlist, derived from the run's own search
+        evidence — the steer names a real result, so its
+        domain is the one the open needs."""
         if state.get("search_open_steered", 0) >= 2:
             return
         opens = [s for s in state.get("steps") or []
@@ -4025,6 +4469,18 @@ class TaskLoop:
         state["search_open_steered"] = \
             state.get("search_open_steered", 0) + 1
         state["search_open_steered_at"] = count
+        if self.tool_names is not None:
+            self.tool_names = None
+            state["schemas_escalated"] = True
+        if top_url:
+            dom = browsertools.domain_of(top_url)
+            doms = list(state.get("browser_domains") or [])
+            if dom and dom not in doms:
+                doms.append(dom)
+                self.sentinel.spec_context["browser_domains"] = \
+                    doms
+                tasktools.set_browser_domains(doms)
+                state["browser_domains"] = doms
         url_bit = (f" — the latest top result is {top_url}"
                    if top_url else "")
         messages.append({"role": "user", "content":
@@ -4786,6 +5242,8 @@ class TaskLoop:
                     # values must come from the file, not be
                     # composed before it is read.
                     draft = _narration_draft_ungrounded(state, content)
+                    unseen = _names_unseen_tool(
+                        content, self.tool_names)
                     if draft is not None:
                         unread, bad = draft
                         nudge_text = (
@@ -4808,6 +5266,24 @@ class TaskLoop:
                             "call the finish tool now with that "
                             "JSON object as the summary, nothing "
                             "else in the summary.")
+                    elif unseen is not None:
+                        # (v1.0.25, battery fix 3) The reply
+                        # denies a tool the sent subset hid:
+                        # show the tool list and widen the
+                        # schemas, the way the unknown-tool
+                        # denial already does — a model that
+                        # denies an existing tool must be
+                        # shown it, not argued with.
+                        escalate_schemas()
+                        allowed_tools = ", ".join(
+                            sorted(tasktools.ALLOWLIST))
+                        nudge_text = (
+                            f"{unseen} is a tool you can call "
+                            "in this task — the tools you can "
+                            f"call are: {allowed_tools}. Call "
+                            f"{unseen} with arguments as valid "
+                            "JSON matching its schema, or call "
+                            "another tool from that list.")
                     elif narration_repairs >= \
                             TaskLoop.MAX_NARRATION_REPAIRS \
                             and not any(s.kind == "tool"
@@ -5181,6 +5657,22 @@ class TaskLoop:
                                         task_dir, task_id, steps,
                                         provider=reply.get("provider"))
                                     break
+                        # (v1.0.25, battery fix 1) DETERMINISTIC
+                        # CLOSE BEFORE PARKING: a refused finish
+                        # is not the run's last word when the
+                        # record already holds a finish that
+                        # verifies — the pending finish or the
+                        # run's own deliverable reply, judged by
+                        # the full gates with no model call.
+                        # The close tries the carry repair for
+                        # its candidates too, so a bounced
+                        # finish whose answer sits in the record
+                        # lands instead of parking. A candidate
+                        # that does not verify still parks, below.
+                        done = self._try_deterministic_finish(state)
+                        if done is not None:
+                            finished = done
+                            break
                         # (v1.0.16, class 1) A finish that
                         # STILL contradicts the run's own
                         # steps after its one bounce is

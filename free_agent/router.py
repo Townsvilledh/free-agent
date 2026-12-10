@@ -94,7 +94,10 @@ def _apply_provider_headers(req, provider):
 class RouteEvent:
     provider: str
     category: str      # e.g. "public", "private:gmail" — never content
-    outcome: str       # ok | skipped-privacy | cooldown-skip | http-<code> | error
+    outcome: str       # ok | skipped-privacy | cooldown-skip | http-<code> |
+                       # error | empty-reply (a 200 with no usable reply —
+                       # a failure to serve, not an HTTP error, so it
+                       # must not read as one in the tallies)
 
 class PrivacyBlocked(RuntimeError):
     pass
@@ -704,7 +707,14 @@ class Router:
                 self.fail_counts.pop(p.name, None)
                 self.audit.append(RouteEvent(p.name, category, "ok"))
                 return {"provider": p.name, "message": message}
-            self.audit.append(RouteEvent(p.name, category, f"http-{status}"))
+            # (v1.0.25) A 200 with no usable reply is a failure
+            # to serve, not an HTTP error: recording it as
+            # "http-200" reads as an HTTP error in the route
+            # tallies (round 10 data-b). It keeps its own
+            # outcome so the tallies stay honest.
+            outcome = ("empty-reply" if status == 200
+                       else f"http-{status}")
+            self.audit.append(RouteEvent(p.name, category, outcome))
             tried.append((p.name, status))
             unlock = self._note_failure(p, status, retry_after)
             if unlock is not None:
@@ -872,7 +882,11 @@ class Router:
                 self.fail_counts.pop(p.name, None)
                 self.audit.append(RouteEvent(p.name, category, "ok"))
                 return {"provider": p.name, "text": text}
-            self.audit.append(RouteEvent(p.name, category, f"http-{status}"))
+            # (v1.0.25) As above: a 200 with no usable reply
+            # is "empty-reply", not "http-200".
+            outcome = ("empty-reply" if status == 200
+                       else f"http-{status}")
+            self.audit.append(RouteEvent(p.name, category, outcome))
             tried.append((p.name, status))
             unlock = self._note_failure(p, status, retry_after)
             if unlock is not None:
