@@ -44,7 +44,22 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 # "x_post_approved": bool}. The Sentinel gates calls; this module
 # enforces the same rules again at execution time (defence in depth).
 _CONTEXT = {"browser_domains": [], "x_post_mode": None,
-            "x_post_approved": False}
+            "x_post_approved": False,
+            "browser_open_spent": 0.0}
+
+# (v1.0.26, round-11 fix 2) PER-TASK BROWSER-OPEN WALL
+# BUDGET: load patience per open (120s navigate x 3 paced
+# attempts, 480s RPC) must not consume the task — round 11
+# verify-a's single open ate the whole 600s wall and
+# research-a died on two opens. Opens in one task share
+# this cumulative budget; each RPC's timeout is capped by
+# what remains, a timeout retry / https retry only runs
+# while budget remains, and an exhausted budget fails
+# fast with a pivot steer instead of hanging. The loop
+# seeds and reads back browser_open_spent via the context
+# (it rides the task checkpoint).
+OPEN_WALL_BUDGET_SECONDS = 300.0
+OPEN_MIN_REMAINING_SECONDS = 20.0
 
 
 def set_context(ctx):
@@ -304,6 +319,50 @@ def _fmt_elements(elements, cap=120):
     return "\n".join(lines)
 
 
+def _json_structure_line(full):
+    """A complete-structure line when the page text IS a
+    JSON object/array: the driver holds the WHOLE text,
+    so its top-level count is a complete count, not a
+    count off the excerpt the model sees (round 11
+    verify-b counted 3 names from a truncated read of a
+    42-name registry). Keys ride along, capped."""
+    text = (full or "").strip()
+    if not text or text[0] not in "{[":
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(obj, dict):
+        keys = list(obj)
+        shown = ", ".join(keys[:60])
+        if len(keys) > 60:
+            shown += f", … (+{len(keys) - 60} more)"
+        return (f"JSON structure (fetch complete — counted "
+                f"over the whole page text, not the excerpt): "
+                f"object with {len(keys)} top-level keys: "
+                f"{shown}")
+    if isinstance(obj, list):
+        return (f"JSON structure (fetch complete — counted "
+                f"over the whole page text, not the excerpt): "
+                f"array with {len(obj)} entries")
+    return None
+
+
+def _completeness_line(full):
+    """Whether the excerpt below is the whole page text
+    or a truncation of it — stated, so a count over the
+    excerpt can never pass as a count over the source."""
+    n = len(full or "")
+    if n <= MAX_TEXT_CHARS:
+        return f"TEXT (fetch complete: all {n} chars):"
+    return (f"TEXT (fetch truncated: first {MAX_TEXT_CHARS} "
+            f"of {n} chars — counting items in this excerpt "
+            f"does not count the source; read a region with "
+            f"browser_read text=..., or use the complete "
+            f"structure line when one is shown):")
+
+
 def _fmt_window(state, header, needle):
     """(v1.0.24, battery fix 7) The page's text around the
     first occurrence of `needle` — the region the read is
@@ -353,9 +412,12 @@ def _fmt_state(state, header):
     out = [header, f"URL: {state.get('url', '')}",
            f"Title: {state.get('title', '')}"]
     full = state.get("text") or ""
+    struct = _json_structure_line(full)
+    if struct:
+        out.append(struct)
     text = full[:MAX_TEXT_CHARS]
     if text:
-        out.append("TEXT:\n" + text)
+        out.append(_completeness_line(full) + "\n" + text)
     if len(full) > MAX_TEXT_CHARS + 400:
         # Form errors and footers live at the END of a page's
         # text; a head-only excerpt hid them in the v0.8 X proof
@@ -530,10 +592,35 @@ def h_browser_open(task_dir, args):
         return (f"error: domain {domain_of(url)!r} is not in this "
                 "task's browser allowlist "
                 f"({', '.join(effective_domains()) or 'none authorised'})")
+    # (v1.0.26, fix 2) Wall budget: fail fast when spent,
+    # cap every attempt by what remains, charge the
+    # elapsed wall to the task whatever the outcome.
+    spent = float(_CONTEXT.get("browser_open_spent") or 0.0)
+    remaining = OPEN_WALL_BUDGET_SECONDS - spent
+    if remaining < OPEN_MIN_REMAINING_SECONDS:
+        return (f"error: this task's browser-open wall "
+                f"budget ({int(OPEN_WALL_BUDGET_SECONDS)}s) is "
+                f"spent ({int(spent)}s of opens) — the page "
+                f"did not load inside it. Do not open again: "
+                f"pivot to web_search for the value, read a "
+                f"page already open, or finish honestly with "
+                f"what the evidence holds.")
+    started = time.time()
+
+    def _charge():
+        _CONTEXT["browser_open_spent"] = spent + \
+            (time.time() - started)
+
+    def _left():
+        return max(OPEN_MIN_REMAINING_SECONDS,
+                   OPEN_WALL_BUDGET_SECONDS - spent
+                   - (time.time() - started))
+
     retried = False
     try:
         state = _rpc("open", url=url,
-                     settle=float(args.get("settle") or 4))
+                     settle=float(args.get("settle") or 4),
+                     _timeout=int(min(480, _left())))
     except BrowserError as e:
         # (v1.0.20, battery fix 9) A DRIVER TIMEOUT is a
         # transient load failure, not an answer: the open
@@ -543,12 +630,16 @@ def h_browser_open(task_dir, args):
         # error returns as before. The retry falls through
         # to the same chrome-error and domain guards as a
         # first-attempt open.
-        if "timeout" not in str(e).lower():
+        if "timeout" not in str(e).lower() or _left() <= \
+                OPEN_MIN_REMAINING_SECONDS:
+            _charge()
             return f"error: {e}"
         try:
             state = _rpc("open", url=url,
-                         settle=float(args.get("settle") or 4))
+                         settle=float(args.get("settle") or 4),
+                         _timeout=int(min(480, _left())))
         except BrowserError as e2:
+            _charge()
             return f"error: {e2}"
         retried = True
     # (v1.0.18, class 4) A load that lands on the
@@ -560,18 +651,23 @@ def h_browser_open(task_dir, args):
     # page (round 5 browser-b finished after a single
     # http attempt).
     landed = state.get("url") or ""
-    if _is_chrome_error(landed) and url.startswith("http://"):
+    if _is_chrome_error(landed) and url.startswith("http://") \
+            and _left() > OPEN_MIN_REMAINING_SECONDS:
         https_url = "https://" + url[len("http://"):]
         try:
             state = _rpc("open", url=https_url,
-                         settle=float(args.get("settle") or 4))
+                         settle=float(args.get("settle") or 4),
+                         _timeout=int(min(480, _left())))
         except BrowserError as e:
+            _charge()
             return f"error: {e}"
         if not _is_chrome_error(state.get("url") or ""):
+            _charge()
             return _fmt_state(state, f"BROWSER_OK opened {https_url} "
                               "(retried over https after the http "
                               "open failed to load)")
         url = https_url
+    _charge()
     guard = _domain_guard(state)
     if guard and not state.get("challenge"):
         return guard

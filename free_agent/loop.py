@@ -1051,6 +1051,28 @@ def _count_grounded(number, noun, state, demand_files):
     return False
 
 
+def _fetch_completeness(state):
+    """(truncated, complete) over this run's fetch
+    observations: the browser formatter marks an excerpt
+    as truncated and a whole-text / complete-JSON read as
+    complete (browsertools._fmt_state), so a count can
+    prove its fetch was whole instead of assuming it."""
+    truncated = complete = False
+    for obs in _observation_texts(state.get("messages") or [],
+                                  _FETCH_TOOLS):
+        if "fetch truncated" in obs:
+            truncated = True
+        if "fetch complete" in obs:
+            complete = True
+    for step in state.get("steps") or []:
+        full = _step_result_full(step)
+        if "fetch truncated" in full:
+            truncated = True
+        if "fetch complete" in full:
+            complete = True
+    return truncated, complete
+
+
 def _uncounted_assertion(summary, state, demand_files):
     """(number, noun, span) for the first count the finish
     asserts with no counting step behind it — or None.
@@ -1060,8 +1082,25 @@ def _uncounted_assertion(summary, state, demand_files):
     run's own work, not a claim about a source."""
     if not _successful_fetch_observed(state) and not demand_files:
         return None
+    truncated, complete = _fetch_completeness(state)
     for number, noun, span in _count_assertions(summary):
         if not _count_grounded(number, noun, state, demand_files):
+            return number, noun, span
+        # (v1.0.26, round-11 fix 5) NO COUNTING FROM A
+        # TRUNCATED FETCH: a count an execution step
+        # computed over a truncated excerpt is grounded
+        # by the counting and still false — the input was
+        # partial (round 11 verify-b counted 3 names from
+        # a partial browser_read of a 42-name registry).
+        # When every fetch this run made was truncated
+        # and none was complete, a count of the fetched
+        # collection does not land: fetch the whole
+        # source (or its complete structure) and count
+        # that. Counts of the run's own production
+        # (characters/words/rows/lines) are not fetched
+        # collections and stay judged by the recount.
+        if truncated and not complete and noun.lower() not in (
+                "characters", "words", "rows", "lines"):
             return number, noun, span
     return None
 
@@ -1388,6 +1427,24 @@ def _segment_result(segment, nums):
     ("$15, which is capped at $2" answers $2)."""
     if "=" in (segment or ""):
         tail = segment.rsplit("=", 1)[1]
+        # (v1.0.26, round-11 fix 1b) A top-level clause
+        # AFTER the equation supersedes its result:
+        # "= $15.00, but capped at $2.00 (since $15 > $2)"
+        # answers $2 — the equation computed the uncapped
+        # value and the following clause capped it.
+        # Numbers inside parentheses are justification,
+        # not supersession ("= $0.15 (no cap applied,
+        # since $0.15 < $2)" still answers $0.15), so only
+        # depth-0 numbers in the tail compete, and the
+        # last of them is the asserted answer.
+        depth0 = []
+        for start, _end, n in _number_spans(tail):
+            depth = tail[:start].count("(") \
+                - tail[:start].count(")")
+            if depth <= 0:
+                depth0.append(n)
+        if depth0:
+            return depth0[-1]
         for _, _, n in _number_spans(tail):
             return n
         # An "=" with no number after it asserts no
@@ -1466,6 +1523,18 @@ def number_contradiction(summary, state):
                     len(numset & o_numset) / len(union) < 0.5:
                 continue
             if result not in o_numset and o_result not in numset:
+                continue
+            # (v1.0.26, round-11 fix 1b) A segment carrying
+            # its own working is not two answers: when BOTH
+            # segments state BOTH disputed values (a table
+            # row "| $3,000 | $15.00 | Yes | **$2.00** |"
+            # against the working line that computed $15
+            # and capped it at $2), they agree on the
+            # working and differ only in which value the
+            # result extraction picks — extraction
+            # ambiguity, not contradiction. A segment
+            # stating only its own answer still bounces.
+            if result in o_numset and o_result in numset:
                 continue
             return anchor, result, o_result, o_seg, seg
     return None
@@ -1878,6 +1947,16 @@ def degenerate_finish(state, summary, outputs, guarded=False):
     # completion statement that happens to repeat an
     # earlier narration line.
     rep = _repeated_unit(summary)
+    # (v1.0.26, round-11 fix 1a) Recurrence is not
+    # degeneration: a line recurring as STRUCTURE inside a
+    # carried deliverable ("**Lunch break (1h)**" once per
+    # day of a day-by-day plan) is the deliverable's shape.
+    # The degenerate shape is one line DOMINATING the
+    # summary — _mostly_repetition's half-the-units test,
+    # the same discipline the narration ladder already
+    # applies. A dominating repeat still bounces here.
+    if rep is not None and not _mostly_repetition(summary):
+        rep = None
     if rep is None:
         counts = state.get("no_call_unit_counts") or {}
         for unit in _reply_units(summary):
@@ -2438,6 +2517,19 @@ def _items_missing_fields(summary, state):
         # links stripped (an address is not a field).
         body = _URL_RE.sub("", seg[len(title):])
         grounded = False
+        # (v1.0.26, round-11 fix 1c) An item whose TITLE
+        # is itself the figure ("- **21,000,000** —
+        # estimated metro population") carries its field
+        # in the title: a title with no alphabetic words
+        # once its numbers are removed IS the figure, and
+        # a grounded title figure satisfies the item. A
+        # title merely containing a year ("Summit 2026")
+        # keeps the old rule — its words remain.
+        if not re.sub(r"[\d,.:%$£€()\-–—/ ]", "", title):
+            for n in _asserted_numbers(title):
+                if n in corpus_nums:
+                    grounded = True
+                    break
         for _, _, iso in extract_dates(body):
             if _date_grounded(iso, corpus_raw):
                 grounded = True
@@ -2461,6 +2553,85 @@ def _items_missing_fields(summary, state):
 # observation for its canonical source: a browser_open
 # step naming a canonical host (a browser_read inherits
 # the open it follows), or an observation carrying one.
+
+_CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+
+def _compute_first_shaped(task_text):
+    """A deterministic date/time task: a clock time and a
+    calendar date in the task's own words. Converting a
+    stated time between zones on a stated date is
+    arithmetic over the calendar, not a fact to fetch —
+    run_python (datetime/zoneinfo) settles it exactly,
+    where a web search for offsets can only approximate
+    and, round 11 schedule-a, time out."""
+    text = task_text or ""
+    return bool(_CLOCK_RE.search(text)) and bool(
+        extract_dates(text))
+
+
+def _evidence_suffices(state):
+    """(hosts, figure_lines) when a figure task's evidence
+    already holds figures from at least two distinct
+    fetched sources — the criterion is in evidence and
+    further browsing can only spend the wall (round 11
+    research-b held two named prices, then browsed into
+    denied domains until the timeout). Count tasks are
+    excluded: a count needs completeness, not two
+    fragments; date/list tasks are excluded: their
+    criterion is coverage, not two figures."""
+    task = state.get("task_text") or ""
+    low = task.lower()
+    if not _number_demanded(task) or _date_demanded(task):
+        return None
+    if "how many" in low or "count" in low:
+        return None
+    hosts = []
+    for obs in _observation_texts(state.get("messages") or [],
+                                  _FETCH_TOOLS):
+        m = _URL_RE.search(obs or "")
+        if not m:
+            continue
+        host = m.group(0).split("://", 1)[-1] \
+            .split("/", 1)[0].lower()
+        if host in hosts:
+            continue
+        if _asserted_numbers(obs):
+            hosts.append(host)
+    if len(hosts) < 2:
+        return None
+    return hosts, _figure_evidence_lines(state)
+
+
+def _verified_artifact_candidate(state):
+    """(summary, outputs) when a produced file IS the
+    verified deliverable: a format-constrained task whose
+    produced .json file's content passes the format
+    validator whole. The loop's own validator is the
+    verification — closing on it deterministically beats
+    looping for a model finish that may never land
+    (round 11 format-a: correct output.json at step 10,
+    read back at 11, no finish in 600s)."""
+    for rel in sorted(state.get("produced", []) or []):
+        if not rel.lower().endswith(".json"):
+            continue
+        if os.path.basename(rel).startswith("_lille_"):
+            continue
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read().strip()
+        except Exception:
+            continue
+        low = (state.get("task_text") or "").lower()
+        if content and "json" in low and "nothing else" in low \
+                and _format_constrained_finish(
+                    state, content) is None:
+            return content, [rel]
+    return None
+
 
 def _verify_shaped(state):
     text = state.get("task_text") or ""
@@ -3585,6 +3756,12 @@ class TaskLoop:
             self.sentinel.spec_context["browser_domains"] = merged
         tasktools.set_browser_domains(merged)
         state["browser_domains"] = merged
+        # (v1.0.26, fix 2) The per-task browser-open wall
+        # budget rides the checkpoint into the handler
+        # context — a resumed run keeps what it spent.
+        browsertools.set_context(
+            {"browser_open_spent":
+             float(state.get("browser_open_spent") or 0.0)})
 
     # ---------- checkpointing (v0.4 durable tasks) ----------
     def _checkpoint(self, state):
@@ -3675,6 +3852,11 @@ class TaskLoop:
             "search_open_steered_at": state.get(
                 "search_open_steered_at", 0),
             "browser_domains": state.get("browser_domains", []),
+            "browser_open_spent": state.get(
+                "browser_open_spent", 0.0),
+            "evidence_steered": state.get(
+                "evidence_steered", False),
+            "compute_steered": state.get("compute_steered", 0),
             "ts": self.clock(),
         }
         try:
@@ -3766,6 +3948,10 @@ class TaskLoop:
             # search-open steers spent so far, and the
             # listing-search count the last one fired at.
             "search_open_steered": 0, "search_open_steered_at": 0,
+            # v1.0.26 ledgers: browser-open wall spent,
+            # evidence-suffices + compute-first steers.
+            "browser_open_spent": 0.0,
+            "evidence_steered": False, "compute_steered": 0,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -3852,6 +4038,11 @@ class TaskLoop:
                 "search_open_steered", 0),
             "search_open_steered_at": snap.get(
                 "search_open_steered_at", 0),
+            "browser_open_spent": snap.get(
+                "browser_open_spent", 0.0),
+            "evidence_steered": snap.get(
+                "evidence_steered", False),
+            "compute_steered": snap.get("compute_steered", 0),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -4214,7 +4405,7 @@ class TaskLoop:
                     "settles it, then finish."), None, None
         return None, None, None
 
-    def _try_deterministic_finish(self, state):
+    def _try_deterministic_finish(self, state, artifact_only=False):
         """Apply the pending finish — her own completion
         statement plus verified work products — as a STATE
         WRITE, with no model call (fix 1: a finish is a state
@@ -4235,7 +4426,20 @@ class TaskLoop:
         produced = [rel for rel in (state.get("produced", []) or [])
                     if not os.path.basename(rel).startswith("_lille_")]
         candidates = []
-        pf = state.get("pending_finish")
+        # (v1.0.26, round-11 fix 6) CLOSE ON THE VERIFIED
+        # ARTIFACT: a produced file that passes the task's
+        # own format validator whole is a finish candidate
+        # in its own right — no model statement needed.
+        artifact = _verified_artifact_candidate(state)
+        if artifact is not None:
+            candidates.append((artifact[0], artifact[1],
+                               "the verified produced artifact"))
+        if artifact_only:
+            candidates = [c for c in candidates
+                          if c[2] == "the verified produced artifact"]
+            pf = None
+        else:
+            pf = state.get("pending_finish")
         if pf:
             # The sandbox's own scratch script is not a work
             # product: claiming _lille_run.py as an output
@@ -4246,7 +4450,8 @@ class TaskLoop:
                        .startswith("_lille_")]
             candidates.append((pf.get("summary", ""), outputs,
                                "her own completion statement"))
-        reply, _units = _deliverable_reply(state)
+        reply, _units = (None, []) if artifact_only else \
+            _deliverable_reply(state)
         if reply and (not pf or reply != pf.get("summary", "")):
             candidates.append((reply, list(produced),
                                "the run's own deliverable reply"))
@@ -4492,6 +4697,61 @@ class TaskLoop:
             "another search until you have opened one."})
         self._checkpoint(state)
 
+    def _maybe_evidence_steer(self, state, messages):
+        """(v1.0.26, round-11 fix 3) FINISH WHEN THE
+        EVIDENCE SUFFICES: a figure task already holding
+        figures from two distinct fetched sources gets
+        steered to finish on them instead of browsing on
+        into denied domains until the wall. Fires once;
+        the ledger rides the checkpoint."""
+        if state.get("evidence_steered"):
+            return
+        got = _evidence_suffices(state)
+        if not got:
+            return
+        hosts, lines = got
+        state["evidence_steered"] = True
+        shown = "; ".join(_summarise(ln, 140) for ln in lines)
+        messages.append({"role": "user", "content":
+            "Your evidence already holds figures from "
+            f"{len(hosts)} distinct sources ({', '.join(hosts)}"
+            + (f"): {shown}. " if shown else "). ")
+            + "That meets the task's criterion — finish NOW "
+            "stating each figure with its source. Do not open "
+            "or search further unless the figures you hold "
+            "contradict each other."})
+        self._checkpoint(state)
+
+    def _maybe_compute_first_steer(self, state, messages):
+        """(v1.0.26, round-11 fix 4) COMPUTE-FIRST: a
+        deterministic date/time task that has gone to the
+        web (or is about to) without an execution step is
+        steered to run_python — the calendar settles it
+        exactly. Fires at most twice: once before work
+        starts (the caller invokes it pre-loop), once
+        after a fetch step if still uncomputed."""
+        if not _compute_first_shaped(state.get("task_text")):
+            return
+        steps = state.get("steps") or []
+        if any(s.kind == "tool" and s.tool in EXECUTION_TOOLS
+               for s in steps):
+            return
+        spent = state.get("compute_steered", 0)
+        fetched = any(s.kind == "tool" and s.tool in _FETCH_TOOLS
+                      for s in steps)
+        if spent >= 1 and not (fetched and spent < 2):
+            return
+        state["compute_steered"] = spent + 1
+        messages.append({"role": "user", "content":
+            "This task is a deterministic date/time "
+            "conversion: a stated clock time on a stated "
+            "date. Compute it with run_python (datetime + "
+            "zoneinfo) FIRST — the calendar and the zone "
+            "rules settle it exactly. Do not web_search for "
+            "UTC offsets; search results approximate what "
+            "the computation proves."})
+        self._checkpoint(state)
+
     def _execute(self, state):
         try:
             return self._execute_inner(state)
@@ -4658,6 +4918,9 @@ class TaskLoop:
                     "your answer and work from the "
                     "calendar-correct weekday."})
                 self._checkpoint(state)
+        # (v1.0.26, fix 4) Compute-first rides before the
+        # first model call on a deterministic date/time task.
+        self._maybe_compute_first_steer(state, messages)
         steered_streaks = set()
         unproductive_steered_for = None
         brief_swapped = state["iterations_done"] >= 1
@@ -5115,6 +5378,8 @@ class TaskLoop:
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
+                    self._maybe_evidence_steer(state, messages)
+                    self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
                 # No tool call at all: refusal? plain-text ending?
@@ -5317,6 +5582,8 @@ class TaskLoop:
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
+                    self._maybe_evidence_steer(state, messages)
+                    self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
                 # NARRATION REPAIR (v1.0.17, battery fix 2):
@@ -5711,6 +5978,10 @@ class TaskLoop:
                                           provider=reply.get("provider"))
                     break
                 obs = tasktools.execute(name, args, task_dir)
+                if name == "browser_open":
+                    state["browser_open_spent"] = float(
+                        browsertools.context().get(
+                            "browser_open_spent") or 0.0)
                 total_chars += len(obs)
                 # (v1.0.23, battery fix 6) The full result
                 # rides the step record — the summary above
@@ -5725,8 +5996,17 @@ class TaskLoop:
                 self._observe(messages, c, obs)
 
             if finished is None:
-                self._maybe_verify_steer(state, messages)
-                self._maybe_search_open_steer(state, messages)
+                # (v1.0.26, fix 6) A verified artifact closes
+                # the task now, without another model call.
+                done = self._try_deterministic_finish(
+                    state, artifact_only=True)
+                if done is not None:
+                    finished = done
+                else:
+                    self._maybe_verify_steer(state, messages)
+                    self._maybe_search_open_steer(state, messages)
+                    self._maybe_evidence_steer(state, messages)
+                    self._maybe_compute_first_steer(state, messages)
             sync()
             if finished is not None:
                 result = finished
