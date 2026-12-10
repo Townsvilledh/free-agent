@@ -961,6 +961,25 @@ def _count_assertions(summary):
         # and still matches.
         if noun.lower().endswith(("us", "is", "ss")):
             continue
+        # (v1.0.28, round-13 fix 2) A VERB is not a plural
+        # noun: "one else has" is a pronoun subject with
+        # its auxiliary ("no one else has ..."), not a
+        # count of one "has" — summary-b's finish bounced
+        # on exactly that reading. The closed grammatical
+        # class of auxiliaries (has/does/was) can never be
+        # the counted noun, and a number-WORD followed by
+        # "else" or directly by an auxiliary is a pronoun,
+        # not a determiner counting a noun phrase.
+        if noun.lower() in ("has", "does", "was"):
+            continue
+        if word is not None:
+            following = re.match(
+                r"\s+([a-z]+)\b",
+                text[m.end(2):], re.I)
+            if following and following.group(1).lower() in (
+                    "else", "has", "does", "was", "is",
+                    "are", "were"):
+                continue
         if digit is not None:
             # A time component is not a count: "18:00" is
             # not 18 of anything, and the "00" after the
@@ -1480,13 +1499,28 @@ def _anchor_number(segment, nums):
 # "depends on 2, 3, 4" answering 4). The clause is
 # stripped before a segment's numbers are read; the
 # rest of the segment is judged as before.
+# (v1.0.28, round-13 fix 1b) The abbreviated form escapes
+# the full-word strip: planning-b's "*Deps: 9, 10, 11*"
+# read as a calculation answering 11 against the plan's
+# dependency-graph line. "dep"/"deps" is the same clause
+# abbreviated; a dependency-GRAPH line (the label, then
+# only step references and separators/arrows) is pure
+# reference structure and asserts no result at all.
 _DEPENDENCY_CLAUSE_RE = re.compile(
-    r"\(?\bdepend\w*\s*(?:on\s*)?:?\s*"
+    r"\(?\b(?:depend\w*|deps?)\b\s*(?:on\s*)?:?\s*"
     r"(?:steps?\s*)?[\d][\d\s,and]*\)?",
+    re.I)
+
+_DEPENDENCY_GRAPH_RE = re.compile(
+    r"^\s*(?:[-*+]\s*)?\**\s*(?:depend\w*|deps?)"
+    r"(?:\s+(?:graph|map|chain|order))?\**\s*[:\-]\s*"
+    r"[\d\s,;()andstep→\->]*$",
     re.I)
 
 
 def _strip_reference_clauses(segment):
+    if _DEPENDENCY_GRAPH_RE.match(segment or ""):
+        return " "
     return _DEPENDENCY_CLAUSE_RE.sub(" ", segment or "")
 
 
@@ -2601,6 +2635,23 @@ def _items_missing_fields(summary, state):
     segs = _item_segments(summary)
     if not segs:
         return []
+    # (v1.0.28, round-13 fix 1a) The field check judges
+    # RESEARCH items — items a fetched source named, on
+    # a task that asks for a field per item. A run that
+    # fetched nothing external, on a task demanding no
+    # date, listed only its own production: planning-a's
+    # day-by-day plan (its "Every 90min" listed item
+    # tracing to her own read-back of the plan file) died
+    # on this judge at the deterministic close, criterion
+    # met in the artifact and never delivered. A
+    # date-demanding task is judged even when its sources
+    # were read from a file (the research fixture shape:
+    # sources.txt stands in for the fetched pages, and
+    # its items still owe their deadlines).
+    if not _successful_fetch_observed(state) \
+            and not _date_demanded(
+                state.get("task_text") or ""):
+        return []
     obs = "\n".join(_observation_texts(state["messages"]))
     obs_norm = " ".join(_norm_words(obs))
     obs_words = set(obs_norm.split())
@@ -2986,6 +3037,23 @@ def _format_constrained_finish(state, summary):
     try:
         obj = json.loads((summary or "").strip())
     except ValueError:
+        # (v1.0.28, round-13 fix 3) NAME THE DEFECT, not
+        # just the shape: a reply wrapping a JSON object
+        # whose amount is the string "2.5 SOL" bounced on
+        # "JSON alone" only, and the model repeated the
+        # identical reply into the narration stop — the
+        # bounce never said what was wrong with the
+        # object itself. When an object literal stands in
+        # the reply, validate THAT and name its defect
+        # first; the prose wrapping is named after it.
+        lits = _json_literals(summary or "")
+        if lits:
+            inner = _format_constrained_finish(
+                state, json.dumps(lits[0]))
+            if inner:
+                return (inner + " — and reply with the "
+                        "corrected JSON object alone, no "
+                        "prose around it")
         return ("the task asks for nothing else in your "
                 "reply but the JSON object — reply with the "
                 "JSON object alone, no prose around it")
@@ -3073,6 +3141,28 @@ def _bare_json_reply(state, content):
     if _format_constrained_finish(state, text) is not None:
         return None
     return text
+
+
+def _format_reply_defect(state, content):
+    """The validator's defect in a plain-text reply on a
+    format-constrained task — or None. (v1.0.28,
+    round-13 fix 3) format-a replied with the bare JSON
+    object but amount as the string "2.5 SOL": not a
+    valid bare-JSON reply, so the loop gave the generic
+    plain-text nudge, which never named the defect, and
+    she repeated the identical reply into the narration
+    stop. A reply that IS (or wraps) a JSON object on
+    such a task earns a nudge naming the validator's
+    actual defect, so the repair changes the value
+    instead of repeating the reply."""
+    task_text = state.get("task_text") or ""
+    low = task_text.lower()
+    if "json" not in low or "nothing else" not in low:
+        return None
+    text = (content or "").strip()
+    if not text or not _json_literals(text):
+        return None
+    return _format_constrained_finish(state, text)
 
 
 def _malformed_shape(content, error):
@@ -4964,6 +5054,64 @@ class TaskLoop:
             "contradict each other."})
         self._checkpoint(state)
 
+    def _maybe_heading_steer(self, state, messages):
+        """(v1.0.28, round-13 fix 4) FINISH ON TITLE
+        EVIDENCE: a heading/title task whose page title
+        already stands in the browser evidence, while the
+        run keeps re-opening/re-reading the same page
+        hunting the heading's markup, gets steered to
+        finish on the evidence held. browser-b held
+        "Title: Example Domain" from step 1, then read
+        for "h1" (browser_read searches visible text,
+        never HTML tags — the hunt could not succeed),
+        re-opened the page, and exhausted the step budget
+        at 458s undelivered. Fires at three same-page
+        browser steps carrying the same title, and once
+        more after three further such steps; the ledger
+        rides the checkpoint."""
+        task = (state.get("task_text") or "").lower()
+        if "heading" not in task and "title" not in task:
+            return
+        if state.get("heading_steered", 0) >= 2:
+            return
+        titles = {}
+        for obs in _observation_texts(
+                state.get("messages") or [],
+                ("browser_open", "browser_read")):
+            m = re.search(r"^Title:\s*(.+?)\s*$", obs or "",
+                          re.M)
+            if not m or not m.group(1).strip():
+                continue
+            u = re.search(r"^URL:\s*(\S+)", obs or "", re.M)
+            key = ((u.group(1) if u else ""),
+                   m.group(1).strip())
+            titles[key] = titles.get(key, 0) + 1
+        if not titles:
+            return
+        (url, title), count = max(
+            titles.items(), key=lambda kv: kv[1])
+        if count < 3:
+            return
+        at = state.get("heading_steered_at", 0)
+        if state.get("heading_steered", 0) == 1 \
+                and count - at < 3:
+            return
+        state["heading_steered"] = \
+            state.get("heading_steered", 0) + 1
+        state["heading_steered_at"] = count
+        messages.append({"role": "user", "content":
+            f"The page's own title is already in your "
+            f"evidence — every read of {url or 'the page'} "
+            f"shows \"Title: {title}\" ({count} times). "
+            "browser_read searches the page's visible "
+            "text, not its HTML tags, so reading for "
+            "\"h1\" cannot find heading markup. Finish NOW "
+            "stating the heading/title the evidence shows, "
+            "unless a read has shown different heading "
+            "text — do not re-open or re-read the same "
+            "page again."})
+        self._checkpoint(state)
+
     def _maybe_compute_first_steer(self, state, messages):
         """(v1.0.26, round-11 fix 4) COMPUTE-FIRST: a
         deterministic date/time task that has gone to the
@@ -5621,6 +5769,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_heading_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -5773,6 +5922,24 @@ class TaskLoop:
                             "call the finish tool now with that "
                             "JSON object as the summary, nothing "
                             "else in the summary.")
+                    elif _format_reply_defect(
+                            state, content) is not None:
+                        # (v1.0.28, round-13 fix 3) The
+                        # reply IS the JSON object but the
+                        # validator rejects a value in it:
+                        # name that defect, so the repair
+                        # changes the value (amount as a
+                        # number) instead of repeating the
+                        # identical reply.
+                        nudge_text = (
+                            "That JSON object is not yet "
+                            "right: "
+                            + _format_reply_defect(state, content)
+                            + ". Reply with the corrected JSON "
+                            "object alone, or call the finish "
+                            "tool with the corrected JSON "
+                            "object as the summary — do not "
+                            "repeat the same object unchanged.")
                     elif unseen is not None:
                         # (v1.0.25, battery fix 3) The reply
                         # denies a tool the sent subset hid:
@@ -5825,6 +5992,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_heading_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
                     sync()
                     continue
@@ -6248,6 +6416,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_heading_steer(state, messages)
                     self._maybe_compute_first_steer(state, messages)
             sync()
             if finished is not None:

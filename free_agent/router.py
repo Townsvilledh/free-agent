@@ -478,7 +478,24 @@ class Router:
             return None
         fails = self.fail_counts.get(provider.name, 0) + 1
         self.fail_counts[provider.name] = fails
-        if retry_after:
+        if retry_after and status == 429 and fails >= 2:
+            # (v1.0.28, round-13 fix 5) A 429's Retry-After
+            # is the provider's minute window, and resting
+            # exactly that long re-probes into the same
+            # wall: round 13 recorded groq http-429 x29
+            # between cooldown-skips, the escalation never
+            # engaging because Retry-After overrode it
+            # whole. A FIRST 429 still honours Retry-After
+            # (a near recovery is waited out in-run, as
+            # before); from the second consecutive 429 the
+            # rest is the LONGER of Retry-After and the
+            # escalated cooldown, so repeated limiting
+            # rests longer each time instead of paying a
+            # 429 per window.
+            cd = max(retry_after,
+                     provider.cooldown_seconds
+                     * (2 ** min(fails - 1, 3)))
+        elif retry_after:
             cd = retry_after
         elif status == 402 and getattr(
                 provider, "quota_resets_daily", False):
@@ -499,7 +516,17 @@ class Router:
         and let the walk retry the same route on the spare.
         The rotation persists for the process (the config
         object is per-process); a success on the new lead
-        clears the route's health record as usual."""
+        clears the route's health record as usual.
+        (v1.0.28, round-13 fix 5) A 429 rotates too —
+        for the next re-probe, not an immediate retry:
+        the config has always documented spare models as
+        drawing on their OWN per-model quota (Groq's
+        llama-3.1-8b-instant pool behind gpt-oss-120b),
+        but the walk only rotated on 404, so every
+        cooldown expiry re-probed the same limited lead
+        while its spare pool sat idle (round 13: groq
+        http-429 x29, cooldown-skip x86, 8 ok all
+        round)."""
         if len(provider.models) > 1:
             provider.models.append(provider.models.pop(0))
             return True
@@ -658,6 +685,7 @@ class Router:
                 self.audit.append(RouteEvent(p.name, category, "budget-skip"))
                 unlock_times.append(budget_unlock)
                 continue
+            rotations = 0
             while True:
                 self._record_call(p.name)
                 if getattr(p, "kind", "openai") == "horde":
@@ -696,10 +724,24 @@ class Router:
                 else:
                     status, message, retry_after = self.raw_transport(
                         p, messages, tools)
-                if status == 404 and self._rotate_model(p):
+                if status == 404 \
+                        and rotations < len(p.models) - 1 \
+                        and self._rotate_model(p):
+                    rotations += 1
                     self.audit.append(RouteEvent(p.name, category,
                                                  "model-rotated"))
                     continue
+                if status == 429 and self._rotate_model(p):
+                    # (v1.0.28, round-13 fix 5) Rotate for
+                    # the NEXT re-probe, never retry now:
+                    # a rate-limited route falls through
+                    # silently (pinned law), but when its
+                    # cooldown expires the re-probe leads
+                    # with the spare model — its own quota
+                    # pool — instead of hammering the same
+                    # limited lead again.
+                    self.audit.append(RouteEvent(p.name, category,
+                                                 "model-rotated"))
                 break
             if status == 200 and message is not None and (
                     message.get("content") or message.get("tool_calls")):
@@ -869,13 +911,28 @@ class Router:
                 unlock_times.append(budget_unlock)
                 continue
 
+            rotations = 0
             while True:
                 self._record_call(p.name)
                 status, text, retry_after = self._dispatch(p, messages)
-                if status == 404 and self._rotate_model(p):
+                if status == 404 \
+                        and rotations < len(p.models) - 1 \
+                        and self._rotate_model(p):
+                    rotations += 1
                     self.audit.append(RouteEvent(p.name, category,
                                                  "model-rotated"))
                     continue
+                if status == 429 and self._rotate_model(p):
+                    # (v1.0.28, round-13 fix 5) Rotate for
+                    # the NEXT re-probe, never retry now:
+                    # a rate-limited route falls through
+                    # silently (pinned law), but when its
+                    # cooldown expires the re-probe leads
+                    # with the spare model — its own quota
+                    # pool — instead of hammering the same
+                    # limited lead again.
+                    self.audit.append(RouteEvent(p.name, category,
+                                                 "model-rotated"))
                 break
             if status == 200 and text:
                 self.cooldowns.pop(p.name, None)
