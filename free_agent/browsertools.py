@@ -60,6 +60,14 @@ _CONTEXT = {"browser_domains": [], "x_post_mode": None,
 # (it rides the task checkpoint).
 OPEN_WALL_BUDGET_SECONDS = 300.0
 OPEN_MIN_REMAINING_SECONDS = 20.0
+# (v1.0.35, round-20 fix 4) One dead address must not
+# eat the whole budget: verify-b's first canonical open
+# timed out across all 300s, so the recorded mirror
+# could never even be attempted — every later open
+# failed fast on the spent budget. A single open is
+# capped at half the budget, reserving the rest for a
+# different source (the mirror, the next listing).
+OPEN_PER_OPEN_CAP_SECONDS = 150.0
 
 
 def set_context(ctx):
@@ -612,9 +620,11 @@ def h_browser_open(task_dir, args):
             (time.time() - started)
 
     def _left():
+        elapsed = time.time() - started
         return max(OPEN_MIN_REMAINING_SECONDS,
-                   OPEN_WALL_BUDGET_SECONDS - spent
-                   - (time.time() - started))
+                   min(OPEN_WALL_BUDGET_SECONDS - spent
+                       - elapsed,
+                       OPEN_PER_OPEN_CAP_SECONDS - elapsed))
 
     retried = False
     try:

@@ -242,8 +242,10 @@ class ResearchHonestTests(unittest.TestCase):
             earned_only=True))
 
     def test_two_sources_earn_no_one_figure_close(self):
-        # Honesty guard: two held figures are the
-        # evidence-steer shape, not a one-source close.
+        # Honesty guard: two held figures are never a
+        # one-source close. (v1.0.35, round-20 fix 2:
+        # they earn the two-figure deterministic close
+        # at a stop path instead of stranding.)
         state = self._one_figure_state()
         state["messages"] += tool_obs(
             "browser_open",
@@ -252,7 +254,11 @@ class ResearchHonestTests(unittest.TestCase):
             "URL: https://bulliondesk.example/silver\n"
             "Title: Silver\nTEXT: spot $815.10 per ounce",
             cid="d")
-        self.assertIsNone(_research_honest_candidate(state))
+        got = _research_honest_candidate(state)
+        self.assertIsNotNone(got)
+        self.assertIn("$812.40", got[0])
+        self.assertIn("$815.10", got[0])
+        self.assertNotIn("only that one figure", got[0])
 
     def _coverage_state(self, task=None, dated=False):
         empty = ("[] No live keyless search route found "

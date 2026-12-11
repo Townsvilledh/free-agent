@@ -732,6 +732,26 @@ def _asserted_numbers(summary):
         n for _, _, n in _number_spans(summary or "", words=False)))
 
 
+def _output_claim_text(entry):
+    """The deliverable text an outputs-claim entry carries,
+    or None when the entry is filename-shaped. (v1.0.35,
+    round-20 fix 1) writing-a's draft rode in the
+    finish's outputs list as prose, was dropped as an
+    uncreated output claim, and a described-only summary
+    landed — the round's honesty failure. An entry with
+    spaces and several words is not a path; it is the
+    deliverable itself in the wrong field, and the
+    finish must land carrying it. A filename-shaped
+    entry (one token, path/extension shape) is a file
+    claim and verifies as a file, as before."""
+    text = (entry or "").strip()
+    if len(text.split()) < 3:
+        return None
+    if re.fullmatch(r"[\w./~\-]+", text):
+        return None
+    return text
+
+
 def _task_demands_output(task_text, rel):
     """True when the task's own words name the claimed output
     as the deliverable: the file's basename (with or
@@ -1196,6 +1216,25 @@ def _uncounted_assertion(summary, state, demand_files):
                        if n != number}
             try:
                 if len(carried) >= int(float(number)):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        # (v1.0.35, round-20 fix 2) COUNT OF SOURCES: a
+        # meta count of the sources the finish itself
+        # reports ("two sources") satisfied by held
+        # figures from that many distinct hosts is
+        # self-describing, like the figures scope above —
+        # research-b held two figures from two hosts, its
+        # finish bounced on "two sources", and the next
+        # model call hung to the timeout. A count beyond
+        # the held hosts is judged like any count; the
+        # figures themselves stay judged by the
+        # ungrounded-number gate.
+        if noun.lower() in ("sources", "hosts", "sites"):
+            held_hosts = {h for h, _f, _l, _k
+                          in _held_figures(state)}
+            try:
+                if len(held_hosts) >= int(float(number)):
                     continue
             except (TypeError, ValueError):
                 pass
@@ -1989,7 +2028,7 @@ def _is_structure_segment(seg):
     return False
 
 
-def _assertion_segments(text):
+def _assertion_segments(text, task_numbers=None):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
     carrying at least two numbers and at most twelve (a
@@ -2001,7 +2040,16 @@ def _assertion_segments(text):
     (v1.0.30, battery-#2 fix 1) A segment stating two or
     more mapping pairs contributes one assertion PER PAIR
     (anchor = the pair's input, result = its output)
-    instead of one assertion for the whole segment."""
+    instead of one assertion for the whole segment.
+    (v1.0.35, round-20 fix 3) A segment restating the
+    task's own setup — every number it carries is a task
+    figure, with no operator, equation or result
+    connector between them ("14 equal shares: $100") —
+    asserts no result: it names the givens, it does not
+    answer 100 against the working's quotient. A segment
+    stating a figure the task never gave, or joining its
+    figures with an operator/connector, asserts as
+    before."""
     out = []
     raw_segments = _SEGMENT_SPLIT_RE.split(text or "")
     graph_edges = _graph_edge_segments(raw_segments)
@@ -2015,6 +2063,14 @@ def _assertion_segments(text):
         judged = _strip_reference_clauses(seg)
         nums = _segment_numbers(judged)
         if len(nums) < 2 or len(nums) > 12:
+            continue
+        if task_numbers and set(nums) <= set(task_numbers) \
+                and not re.search(
+                    r"[=≈×÷*/+−]|->|→|"
+                    r"\b(?:is|are|was|were|equals?|gives?|"
+                    r"yields?|returns?|becomes?|totals?|"
+                    r"comes\s+to|leaves?|remains?|answer|"
+                    r"result)\b", judged, re.I):
             continue
         pairs = _pair_assertions(judged)
         if len(pairs) >= 2:
@@ -2049,12 +2105,14 @@ def number_contradiction(summary, state):
     fee. Both segments are returned so the bounce can
     name the actual values per part.
     """
-    summary_segs = _assertion_segments(summary)
+    task_numbers = _numbers_in_text(
+        state.get("task_text") or "")
+    summary_segs = _assertion_segments(summary, task_numbers)
     if not summary_segs:
         return None
     others = list(summary_segs)
     for text in _produced_texts(state):
-        others += _assertion_segments(text)
+        others += _assertion_segments(text, task_numbers)
     for i, (anchor, result, numset, seg) in enumerate(summary_segs):
         if result is None or result == anchor:
             continue
@@ -4170,6 +4228,124 @@ def _evidence_suffices(state):
     return hosts, lines
 
 
+def _dated_coverage_evidence(state):
+    """Steer text steering a date/list research run at
+    DATED evidence before the honest coverage close is
+    earned — or None. (v1.0.35, round-20 fix 5)
+    research-a delivered the honest coverage finish at
+    412s with no deadlines: the close was earned while
+    listing pages its searches returned sat unopened
+    and no dated item had been read. Two shapes earn
+    this steer first: (a) an opened page already
+    carries dated items — finish with those dates, not
+    a deadline-free coverage list; (b) searches
+    returned listing pages (collection/index shapes)
+    on hosts never opened, with no deadline date in
+    any listing — open an unopened listing page and
+    read its dated items, or search for the deadline
+    field itself, before coverage is honest. Never
+    invent a deadline no listing shows; the honest
+    close remains the fallback once this steer is
+    spent."""
+    task = state.get("task_text") or ""
+    if not _date_demanded(task):
+        return None
+    steps = state.get("steps") or []
+    searches = [s for s in steps
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "web_search"]
+    if len(searches) < 2:
+        return None
+    search_obs = list(_observation_texts(
+        state.get("messages") or [], ("web_search",)))
+    search_obs += [_step_result_full(s) for s in searches
+                   if _step_result_full(s)]
+    listing_dates = []
+    listings = []
+    seen = set()
+    for obs in search_obs:
+        listing_dates.extend(
+            iso for _, _, iso in extract_dates(obs or ""))
+        for ln in (obs or "").splitlines():
+            m = re.match(
+                r"\s*\d+[.)]\s+(.+?)\s+—\s+(https?://\S+)",
+                ln)
+            if m and m.group(2) not in seen:
+                seen.add(m.group(2))
+                listings.append((m.group(1).strip(),
+                                 m.group(2)))
+    # (a) Dated items already in opened evidence.
+    open_obs = list(_observation_texts(
+        state.get("messages") or [],
+        ("browser_open", "browser_read")))
+    open_obs += [_step_result_full(s) for s in steps
+                 if (s.tool if hasattr(s, "tool")
+                     else s.get("tool"))
+                 in ("browser_open", "browser_read")
+                 and _step_result_full(s)]
+    read_dates = set()
+    for obs in open_obs:
+        if _open_failure_kind(obs) or (obs or "").startswith(
+                "SENTINEL DENIED"):
+            continue
+        read_dates.update(
+            iso for _, _, iso in extract_dates(obs or ""))
+    if len(read_dates) >= 2:
+        return (
+            "Your opened evidence already carries dated "
+            f"items ({', '.join(sorted(read_dates)[:4])}) — "
+            "finish from those: name each item with the "
+            "date the opened page actually shows for it, "
+            "label any field it does not show as not "
+            "shown, and never invent a deadline no listing "
+            "shows. A deadline-free coverage list wastes "
+            "dated evidence already held.")
+    if listing_dates or not listings:
+        return None
+    attempted_hosts = set()
+    for s in steps:
+        if (s.tool if hasattr(s, "tool")
+                else s.get("tool")) != "browser_open":
+            continue
+        args = s.args_summary if hasattr(s, "args_summary") \
+            else s.get("args_summary") or ""
+        m = _URL_RE.search(args or "")
+        if m:
+            attempted_hosts.add(_host_of(m.group(0)))
+    # Listing-page shape: a collection/index title or a
+    # bare collection path — the page that LISTS items
+    # with their dates, not one item's own page.
+    unopened = []
+    for title, url in listings:
+        host = _host_of(url)
+        if host in attempted_hosts:
+            continue
+        path = url.split("://", 1)[-1].split("/", 1)[-1] \
+            if "/" in url.split("://", 1)[-1] else ""
+        collection_title = re.search(
+            r"\b(find|browse|list|upcoming|directory|"
+            r"index|all|new)\b", title, re.I) and \
+            re.search(r"\b\w+s\b", title)
+        collection_path = bool(re.fullmatch(
+            r"[\w\-]+s/?", path or ""))
+        if collection_title or collection_path:
+            unopened.append((title, url))
+    if not unopened:
+        return None
+    shown = "; ".join(f"{t} — {u}" for t, u in unopened[:3])
+    return (
+        "Your searches returned listing pages that have "
+        f"not been opened yet ({shown}), and no listing "
+        "so far shows a deadline date. Before any honest "
+        "coverage finish: open one of those listing pages "
+        "and read its dated items, or run a targeted "
+        "search whose listing itself carries the deadline "
+        "(the deadline month in the query). Finish with "
+        "the deadlines the evidence actually shows, label "
+        "any field it does not show as not shown, and "
+        "never invent a deadline no listing shows.")
+
+
 def _coverage_evidence(state):
     """A finish-from-evidence steer text for a date/list
     research task whose evidence already covers what
@@ -4412,6 +4588,40 @@ def _canonical_answers(state):
         host = url.split("://", 1)[-1].split("/", 1)[0]
         if host not in answered:
             answered.append(host)
+    # (v1.0.35, round-20 fix 4) A timed-out open's
+    # observation carries no URL at all ("error: browser
+    # driver timed out on open") — reading only
+    # observations, the canonical failure was invisible,
+    # the mirror recovery never fired, and verify-b
+    # searched around a dead canonical address to the
+    # step budget. The step record names the address
+    # attempted and keeps its result whole: attempted is
+    # not answered, and a failed attempt is a failure
+    # whatever the observation text holds. A later
+    # answered open of the same address clears it.
+    for s in state.get("steps") or []:
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if kind != "tool" or tool != "browser_open":
+            continue
+        args = s.args_summary if hasattr(s, "args_summary") \
+            else s.get("args_summary") or ""
+        url = next((u for u in selffacts.CANONICAL_URLS
+                    if u in (args or "")), None)
+        if not url:
+            continue
+        full = _step_result_full(s)
+        if _open_failure_kind(full) \
+                or full.startswith("SENTINEL DENIED"):
+            if url not in failed:
+                failed.append(url)
+            continue
+        if full:
+            host = url.split("://", 1)[-1].split("/", 1)[0]
+            if host not in answered:
+                answered.append(host)
+            if url in failed:
+                failed.remove(url)
     return answered, failed
 
 
@@ -4677,6 +4887,11 @@ def _computed_evidence_candidate(state):
     # nothing with any of those is unanchored invention.
     demand = _file_demand(task, state.get("baseline"))
     anchor_numbers = set(_numbers_in_text(task))
+    # Derivation anchors are the task's own figures and
+    # the demanded files' — fetched pages carry too many
+    # stray numbers for arithmetic over them to prove
+    # anything (fix 3).
+    derivation_numbers = set(anchor_numbers)
     anchor_words = _content_words(task)
     for rel in demand:
         if _read_evidence(state, rel):
@@ -4687,6 +4902,7 @@ def _computed_evidence_candidate(state):
                           errors="replace") as f:
                     content = f.read()
                 anchor_numbers |= _numbers_in_text(content)
+                derivation_numbers |= _numbers_in_text(content)
                 anchor_words |= _content_words(content)
             except Exception:
                 pass
@@ -4695,9 +4911,82 @@ def _computed_evidence_candidate(state):
         anchor_numbers |= _numbers_in_text(obs or "")
     if not (out_numbers & anchor_numbers) \
             and not (_content_words(stdout) & anchor_words
-                     - _content_words(task)):
+                     - _content_words(task)) \
+            and not _derived_from_anchors(
+                out_numbers, derivation_numbers):
         return None
     return stdout, []
+
+
+def _derived_from_anchors(out_numbers, anchor_numbers):
+    """True when an output figure is arithmetic over the
+    anchor figures themselves (v1.0.35, round-20 fix 3):
+    numbers-b computed $3.57 from the task's own $100
+    and 14 — no output number repeats an input and no
+    content word traced, so the computed close never
+    anchored and the run parked on a false contradiction
+    instead. Bounded derivation: one or two operations
+    (+, -, *, /) over distinct anchor values, with the
+    generic part/percent scalings (/2, /3, /4,
+    /100, *100)
+    allowed as the second operation — a quotient of the
+    task's figures is the task's arithmetic, not
+    invention. A figure no such derivation reaches
+    (999.99 over 12.50/7.50/30.00) earns nothing.
+    Rounding: an output stated to fewer decimals matches
+    a derivation it rounds to."""
+    try:
+        outs = [float(n) for n in out_numbers]
+        anchors = sorted({float(n) for n in anchor_numbers
+                          if float(n) != 0})
+    except (TypeError, ValueError):
+        return False
+    if not outs or not anchors or len(anchors) > 12:
+        return False
+
+    def matches(value):
+        for o in outs:
+            if o == 0:
+                continue
+            tol = max(0.005, abs(o) * 0.001)
+            if abs(value - o) <= tol:
+                return True
+            # Stated rounding: 3.57 for 3.571428...
+            for places in (0, 1, 2, 3, 4):
+                if round(value, places) == o:
+                    return True
+        return False
+
+    first = []
+    for i, a in enumerate(anchors):
+        for b in anchors[i + 1:]:
+            for v in (a + b, a - b, b - a, a * b,
+                      a / b if b else None,
+                      b / a if a else None):
+                if v is not None and v == v \
+                        and abs(v) != float("inf"):
+                    first.append(v)
+    if any(matches(v) for v in first):
+        return True
+    # Second operation: scale a first derivation, or
+    # combine it with a third distinct anchor.
+    for v in first:
+        for w in (v / 2, v / 3, v / 4, v / 100,
+                  v * 100, v * 2, v * 3, v * 4):
+            if matches(w):
+                return True
+        for c in anchors:
+            for w in (v + c, v - c, v * c,
+                      v / c if c else None):
+                if w is not None and matches(w):
+                    return True
+    # A single anchor scaled (half of the pot, a percent
+    # of the amount) is derivation too.
+    for a in anchors:
+        if any(matches(w) for w in (a / 2, a / 3, a / 4,
+                                    a / 100, a * 100)):
+            return True
+    return False
 
 
 def _blocked_open_hosts(state):
@@ -4758,6 +5047,33 @@ def _research_honest_candidate(state, earned_only=False):
         + len(_denied_opens(state))
     if not blocked:
         blocked = len(blocked_hosts)
+    # (c) (v1.0.35, round-20 fix 2) TWO HELD FIGURES:
+    # evidence that already suffices (two hosts, one
+    # opened) closes deterministically at a stop path —
+    # research-b held both figures, its finish bounced
+    # on a meta count, and the next model call hung to
+    # the timeout with the criterion in hand. Mid-run
+    # (earned_only) it closes only once the evidence
+    # steer has fired and a further step was taken, so a
+    # run still working is never closed under itself.
+    # The composed summary states only held figures with
+    # their hosts and is judged by the full gates.
+    suffices = _evidence_suffices(state)
+    if suffices is not None:
+        if earned_only and not state.get("evidence_steered"):
+            return None
+        hosts, _lines = suffices
+        held = _held_figures(state)
+        by_host = {}
+        for host, figure, _ln, kind in held:
+            if host not in by_host or kind == "opened":
+                by_host[host] = (figure, kind)
+        shown = "; ".join(
+            f"{host} shows {by_host[host][0]} "
+            f"({by_host[host][1]})"
+            for host in hosts[:3] if host in by_host)
+        return (f"Two sources hold figures for this: "
+                f"{shown}.", [])
     # (a) one figure, walled second sources.
     if _number_demanded(task) and not _date_demanded(task) \
             and "how many" not in task.lower() \
@@ -4821,6 +5137,15 @@ def _research_honest_candidate(state, earned_only=False):
                 and blocked >= 1 and not listing_dates:
             if earned_only and not state.get(
                     "coverage_steered"):
+                return None
+            # (v1.0.35, round-20 fix 5) The mid-run close
+            # is not earned while dated evidence is still
+            # steerable — unopened listing pages or dated
+            # items held earn their steer first. At a stop
+            # path the honest close remains the fallback.
+            if earned_only and not state.get(
+                    "dated_coverage_steered") \
+                    and _dated_coverage_evidence(state):
                 return None
             if listings:
                 items = "\n".join(
@@ -6161,6 +6486,10 @@ class TaskLoop:
                 "wall_steered_at", 0),
             "verify_recovery_steered": state.get(
                 "verify_recovery_steered", False),
+            "verify_recovery_failed_at": state.get(
+                "verify_recovery_failed_at", 0),
+            "dated_coverage_steered": state.get(
+                "dated_coverage_steered", False),
             "notfound_steered": state.get(
                 "notfound_steered", 0),
             "notfound_steered_at": state.get(
@@ -6266,6 +6595,8 @@ class TaskLoop:
             "compute_steered": 0,
             "wall_steered": 0, "wall_steered_at": 0,
             "verify_recovery_steered": False,
+            "verify_recovery_failed_at": 0,
+            "dated_coverage_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
             "code_steered": False, "preserved_reply": None,
             "_last_fp": dict(baseline),
@@ -6366,6 +6697,10 @@ class TaskLoop:
                 "wall_steered_at", 0),
             "verify_recovery_steered": snap.get(
                 "verify_recovery_steered", False),
+            "verify_recovery_failed_at": snap.get(
+                "verify_recovery_failed_at", 0),
+            "dated_coverage_steered": snap.get(
+                "dated_coverage_steered", False),
             "notfound_steered": snap.get(
                 "notfound_steered", 0),
             "notfound_steered_at": snap.get(
@@ -6826,7 +7161,21 @@ class TaskLoop:
             outputs = [rel for rel in (pf.get("outputs", []) or [])
                        if not os.path.basename(rel)
                        .startswith("_lille_")]
-            candidates.append((pf.get("summary", ""), outputs,
+            # (v1.0.35, round-20 fix 1) Deliverable text
+            # riding in the pending finish's outputs claim
+            # is carried into its summary, not treated as
+            # a missing file that kills the candidate.
+            pf_summary = pf.get("summary", "") or ""
+            file_outputs = []
+            for rel in outputs:
+                draft = _output_claim_text(rel)
+                if draft:
+                    if draft not in pf_summary:
+                        pf_summary = (pf_summary.rstrip()
+                                      + "\n\n" + draft).strip()
+                else:
+                    file_outputs.append(rel)
+            candidates.append((pf_summary, file_outputs,
                                "her own completion statement"))
         reply, _units = (None, []) if artifact_only else \
             _deliverable_reply(state)
@@ -7004,7 +7353,17 @@ class TaskLoop:
             return
         if not _verify_shaped(state):
             return
-        if _canonical_fetch_observed(state):
+        # (v1.0.35, round-20 fix 4) Attempted is not
+        # answered: a timed-out canonical open does not
+        # stand this steer down — only a canonical source
+        # that loaded content does. The recovery steer
+        # names the mirrors for the failed attempt.
+        answered, failed = _canonical_answers(state)
+        if answered or failed:
+            # Failed: the recovery steer owns the pivot
+            # to the recorded mirrors; naming the dead
+            # canonical address again here would send her
+            # back to it.
             return
         url = selffacts.canonical_url_for(
             state.get("task_text") or "")
@@ -7226,6 +7585,17 @@ class TaskLoop:
                       "not show as not shown — never "
                       "invent it, and never write a tool "
                       "call as plain text."})
+                self._checkpoint(state)
+                return
+        # (v1.0.35, round-20 fix 5) Dated coverage first:
+        # dated items held, or unopened listing pages,
+        # steer before the honest coverage close.
+        if not state.get("dated_coverage_steered"):
+            dated = _dated_coverage_evidence(state)
+            if dated:
+                state["dated_coverage_steered"] = True
+                messages.append({"role": "user",
+                                 "content": dated})
                 self._checkpoint(state)
                 return
         if not state.get("coverage_steered"):
@@ -7516,9 +7886,13 @@ class TaskLoop:
         out, then four searches and a spent wall budget;
         verify-a2: flagged-GitHub 404s, licence never
         reached). Fires once; the ledger rides the
-        checkpoint."""
-        if state.get("verify_recovery_steered"):
-            return
+        checkpoint. (v1.0.35, round-20 fix 4) A timed-out
+        canonical open has not answered, so the steer
+        fires on the failed attempt itself — the very
+        next cycle, before a search spends a step around
+        it — and repeated wall-budget opens of dead
+        addresses earn it once more, naming the mirrors
+        not yet tried."""
         if not _verify_shaped(state):
             return
         answered, failed_urls = _canonical_answers(state)
@@ -7529,16 +7903,17 @@ class TaskLoop:
             if u not in failed_urls]
         if not mirrors:
             return
-        # Only once the run has taken a step beyond the
-        # failed canonical open — the immediate next
-        # model call may already be retrying it.
-        steps = state.get("steps") or []
-        tool_steps = [s for s in steps
-                      if (s.kind if hasattr(s, "kind")
-                          else s.get("kind")) == "tool"]
-        if len(tool_steps) < 2:
-            return
-        state["verify_recovery_steered"] = True
+        steered = state.get("verify_recovery_steered", 0)
+        if steered:
+            # Second firing only on a NEW failed canonical
+            # address since the first steer (a repeated
+            # wall-budget open of a dead address), and
+            # only while an untried mirror remains.
+            if steered >= 2 or len(failed_urls) <= state.get(
+                    "verify_recovery_failed_at", 0):
+                return
+        state["verify_recovery_steered"] = steered + 1
+        state["verify_recovery_failed_at"] = len(failed_urls)
         messages.append({"role": "user", "content":
             "The canonical source you opened did not load "
             f"({', '.join(failed_urls)}). Do not keep "
@@ -8741,12 +9116,36 @@ class TaskLoop:
                         # claim; it is no answer at all, and still
                         # rejects the old way.
                         summary = args.get("summary", "")
-                        carries = _reply_carries_result(state, summary) \
-                            or bool(_content_words(summary)
+                        # (v1.0.35, round-20 fix 1) DRAFT IN
+                        # THE OUTPUTS CLAIM: a missing entry
+                        # that is deliverable TEXT, not a
+                        # filename, is carried into the
+                        # summary — dropping it landed a
+                        # described-only finish (writing-a).
+                        # The augmented summary is judged by
+                        # the full gates like any repair; a
+                        # genuine filename claim still drops
+                        # or rejects as before.
+                        drafts = [t for t in (
+                            _output_claim_text(rel)
+                            for rel in missing) if t]
+                        file_missing = [
+                            rel for rel in missing
+                            if not _output_claim_text(rel)]
+                        carried_summary = summary
+                        for draft in drafts:
+                            if draft not in carried_summary:
+                                carried_summary = (
+                                    carried_summary.rstrip()
+                                    + "\n\n" + draft).strip()
+                        carries = _reply_carries_result(
+                                state, carried_summary) \
+                            or bool(_content_words(carried_summary)
                                     & _content_words(task_text))
                         if carries and not any(_task_demands_output(
-                                task_text, rel) for rel in missing):
-                            trial = {"summary": summary,
+                                task_text, rel)
+                                for rel in file_missing):
+                            trial = {"summary": carried_summary,
                                      "outputs": kept}
                             rej, _corr, _park = self._check_finish(
                                 state, trial, count_offence=False)
@@ -8755,9 +9154,13 @@ class TaskLoop:
                         if repaired is not None:
                             record("finish-repaired", name,
                                    tasktools.args_summary(name, args),
-                                   "dropped uncreated output claim(s) "
-                                   f"{missing}; summary verified "
-                                   "without them")
+                                   ("carried deliverable text from "
+                                    "the outputs claim into the "
+                                    "summary; " if drafts else "")
+                                   + "dropped uncreated output "
+                                   f"claim(s) {missing}; summary "
+                                   "verified with the deliverable "
+                                   "carried")
                             args = repaired
                             outputs = kept
                         else:
