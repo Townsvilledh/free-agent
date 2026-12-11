@@ -56,12 +56,15 @@ class BrowserActivity : AppCompatActivity() {
                 "done here, hand the session back to her."
         }
 
-        BrowserSession.fileChooserHook = { callback ->
+        // PER-TASK LANES (v1.0.39): this screen shows
+        // the parked task's OWN lane — its exact page,
+        // while other lanes keep working elsewhere.
+        BrowserSession.setFileChooserHook(taskId) { callback ->
             pendingChooserCallback = callback
             pickFile.launch(arrayOf("*/*"))
         }
         val container = findViewById<ViewGroup>(R.id.browserContainer)
-        BrowserSession.attachTo(this, container)
+        BrowserSession.attachTo(this, container, taskId)
 
         findViewById<Button>(R.id.handBackButton).setOnClickListener {
             handBack()
@@ -95,10 +98,10 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        BrowserSession.fileChooserHook = null
+        BrowserSession.setFileChooserHook(taskId, null)
         pendingChooserCallback?.onReceiveValue(null)
         pendingChooserCallback = null
-        BrowserSession.detach()
+        BrowserSession.detach(taskId)
         super.onDestroy()
     }
 

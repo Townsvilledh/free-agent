@@ -1870,7 +1870,9 @@ class MainActivity : AppCompatActivity() {
             panelTaskId,
             ::browserPanel.isInitialized &&
                 browserPanel.visibility == View.VISIBLE,
-            TaskGate.shared.browserOwnerTask()
+            panelTaskId?.takeIf {
+                TaskGate.shared.laneOf(it) != null
+            }
         )
         plan.haltTaskId?.let { haltId ->
             TaskWorker.cancel(this, haltId)
@@ -1908,13 +1910,17 @@ class MainActivity : AppCompatActivity() {
     private fun openBrowserCommand(chatId: String) {
         val store = TaskStore(this)
         val task = StatusProbe.latestTaskForChat(store.all(), chatId)
-        val ownerId = TaskGate.shared.browserOwnerTask()
         val taskId = task?.optString("id") ?: ""
+        // PER-TASK LANES (v1.0.39): this chat's work
+        // watches its OWN lane; the waiting state shows
+        // only when every lane is busy with other work.
         val state = BrowserPanel.stateFor(
             task?.optString("state"),
             task != null && TaskRunner.isBrowserTask(task),
-            ownerId != null && ownerId == taskId,
-            ownerId != null && ownerId != taskId,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.laneOf(taskId) != null,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.allLanesBusyFor(taskId),
             task?.optBoolean("browserTakeover", false) == true
         )
         val dismissed = taskId.isNotEmpty() &&
@@ -2603,13 +2609,17 @@ class MainActivity : AppCompatActivity() {
         val task = StatusProbe.latestTaskForChat(
             TaskStore(this).all(), renderedChatId
         )
-        val ownerId = TaskGate.shared.browserOwnerTask()
         val taskId = task?.optString("id") ?: ""
+        // PER-TASK LANES (v1.0.39): this chat's work
+        // watches its OWN lane; the waiting state shows
+        // only when every lane is busy with other work.
         val state = BrowserPanel.stateFor(
             task?.optString("state"),
             task != null && TaskRunner.isBrowserTask(task),
-            ownerId != null && ownerId == taskId,
-            ownerId != null && ownerId != taskId,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.laneOf(taskId) != null,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.allLanesBusyFor(taskId),
             task?.optBoolean("browserTakeover", false) == true
         )
         // A dismissal belongs to ONE task; a different
@@ -2689,7 +2699,13 @@ class MainActivity : AppCompatActivity() {
             BrowserPanel.State.WAITING_OTHER -> {
                 browserPanel.visibility = View.VISIBLE
                 browserPanelLabel.text = "Lille's browser"
-                browserPanelWaiting.text = BrowserPanel.WAITING_OTHER_LINE
+                browserPanelWaiting.text = BrowserPanel.waitingLine(
+                    TaskGate.shared.laneOwners().values.mapNotNull { ownerId ->
+                        TaskStore(this).get(ownerId)?.let {
+                            TaskTransparency.titleFor(it)
+                        }
+                    }
+                )
                 browserPanelWaiting.visibility = View.VISIBLE
                 browserPanelContainer.visibility = View.GONE
                 browserPanelAction.visibility = View.GONE
@@ -2725,7 +2741,9 @@ class MainActivity : AppCompatActivity() {
                         BrowserPanel.HAND_BACK_LABEL
                 }
                 if (browserPanelContainer.childCount == 0) {
-                    BrowserSession.attachTo(this, browserPanelContainer)
+                    BrowserSession.attachTo(
+                        this, browserPanelContainer, panelTaskId
+                    )
                 }
             }
         }

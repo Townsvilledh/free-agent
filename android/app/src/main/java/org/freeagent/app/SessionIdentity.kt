@@ -43,6 +43,15 @@ object SessionIdentity {
     /** When the identity was last read from the page. */
     const val AT_FIELD = "signedInAt"
 
+    /** Which browser lane read the stamp (v1.0.39,
+     *  per-task lanes). Lanes share one cookie store,
+     *  so the identity is one fact — but the stamp
+     *  records its reader lane, and freshness is
+     *  judged against activity on ANY lane: another
+     *  lane's page can move the shared sign-in, which
+     *  makes this stamp stale, never silently wrong. */
+    const val LANE_FIELD = "signedInLane"
+
     /** When a handback's verification was announced in
      *  the originating chat — the dedup stamp (one
      *  announcement per handback, never a stack). */
@@ -85,9 +94,13 @@ object SessionIdentity {
      *  signed OUT (an explicit read, recorded as such).
      *  A concluded read supersedes an unreadable mark
      *  and satisfies a pending re-check request. */
-    fun stamp(task: JSONObject, handle: String?, now: Long) {
+    fun stamp(
+        task: JSONObject, handle: String?, now: Long,
+        lane: Int = -1
+    ) {
         task.put(AS_FIELD, handle ?: "")
         task.put(AT_FIELD, now)
+        if (lane >= 0) task.put(LANE_FIELD, lane)
         task.remove(UNREADABLE_FIELD)
         task.remove(UNREADABLE_AT_FIELD)
         task.remove(RECHECK_AT_FIELD)

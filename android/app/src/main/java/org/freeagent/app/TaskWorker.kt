@@ -48,38 +48,64 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         // pass — the record's sign-in read runs to a
         // conclusion (or an explicit unreadable) WITHOUT
         // running the task: no state transitions, no
-        // un-parking, no reporter. It takes the browser
-        // lane's gate like any browser work; contention
-        // retries later, and the request stamp on the
-        // record survives until a read lands.
+        // un-parking, no reporter. IDENTITY-EXCLUSIVE
+        // (v1.0.39): lanes share one cookie store, so
+        // the read runs only when no other task holds a
+        // lane — never across another task's mid-sign-in
+        // page; contention retries later, and the
+        // request stamp on the record survives until a
+        // read lands.
         if (inputData.getString(KEY_MODE) == MODE_IDENTITY_RECHECK) {
-            TaskStore(applicationContext).get(taskId)
+            val rec = TaskStore(applicationContext).get(taskId)
                 ?: return Result.failure()
             watchdogPass(applicationContext, excluding = taskId)
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val lane = TaskGate.shared
+                .acquireIdentityExclusive(taskId)
+            if (lane == null) {
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                return Result.retry()
+            }
+            BrowserSession.bindLane(lane)
             try {
                 TaskRunner(applicationContext)
                     .runIdentityRecheck(taskId)
             } finally {
-                TaskGate.shared.release(taskId)
+                BrowserSession.bindLane(null)
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
             }
             return Result.success()
         }
         // ACCOUNT-SESSION mode (v1.0.10): the spoken
         // session commands' execution ("log out of X",
-        // "switch to @…") — the scripted routines run
-        // under the browser gate like any browser work,
-        // and the pass lands its own deterministic line
-        // in the record's origin chat.
+        // "switch to @…") — IDENTITY-EXCLUSIVE
+        // (v1.0.39): an account is never switched under
+        // another task's running lane, and no new lane
+        // is handed out while the switch runs. The pass
+        // lands its own deterministic line in the
+        // record's origin chat.
         if (inputData.getString(KEY_MODE) == MODE_ACCOUNT_SESSION) {
-            TaskStore(applicationContext).get(taskId)
+            val rec = TaskStore(applicationContext).get(taskId)
                 ?: return Result.failure()
             watchdogPass(applicationContext, excluding = taskId)
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val lane = TaskGate.shared
+                .acquireIdentityExclusive(taskId)
+            if (lane == null) {
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                return Result.retry()
+            }
+            BrowserSession.bindLane(lane)
             try {
                 TaskRunner(applicationContext).runAccountSession(
                     taskId,
@@ -88,17 +114,21 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                     inputData.getString(KEY_TARGET)
                 )
             } finally {
-                TaskGate.shared.release(taskId)
+                BrowserSession.bindLane(null)
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
             }
             return Result.success()
         }
-        // Bounded concurrency (v1.0.1, TaskGate): at most
-        // two task runs progress at once, and the exclusive
-        // browser lane admits one browser run at a time. A
-        // denied run retries later WITHOUT touching the
-        // record — the task's state and checkpoint are
-        // exactly as they were, so serialisation on the
-        // lane never fails either task.
+        // Bounded concurrency (v1.0.39, TaskGate):
+        // admission never waits on a browser lane — a
+        // browser task is admitted lane or no lane, its
+        // non-browser steps proceed, and its browser
+        // steps take a free lane or queue honestly
+        // inside the run. A run denied admission (run
+        // slots full) retries later WITHOUT touching
+        // the record.
         val record = TaskStore(applicationContext).get(taskId)
             ?: return Result.failure()
         // Watchdog (v1.0.2): every worker pass also sweeps
@@ -112,10 +142,35 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         ) {
             return Result.retry()
         }
+        // Bind this run's browser lane when one is free
+        // (preferring the lane its record was stamped
+        // with — page affinity). No lane free is not a
+        // denial: the run proceeds unbound and the
+        // runner acquires at its first browser step.
+        if (TaskRunner.isBrowserTask(record)) {
+            val preferred = if (record.has(BROWSER_LANE_FIELD)) {
+                record.optInt(BROWSER_LANE_FIELD)
+            } else {
+                null
+            }
+            TaskGate.shared.acquireLane(taskId, preferred)
+                ?.let { lane ->
+                    BrowserSession.bindLane(lane)
+                    TaskStore(applicationContext).update(taskId) {
+                        it.put(BROWSER_LANE_FIELD, lane)
+                    }
+                }
+        }
         try {
             return doWorkAdmitted(taskId)
         } finally {
-            TaskGate.shared.release(taskId)
+            BrowserSession.bindLane(null)
+            val settled = TaskStore(applicationContext).get(taskId)
+            TaskGate.shared.release(
+                taskId,
+                reserveLane = settled != null &&
+                    restsOnPage(settled)
+            )
         }
     }
 
@@ -167,7 +222,7 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                         state == TaskStates.PARKED_AT_WALL
                     ) {
                         SessionIdentity.stampRestingPage(
-                            it, BrowserSession.currentUrl()
+                            it, BrowserSession.currentUrl(taskId)
                         )
                     }
                 }
@@ -221,7 +276,18 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         }
     }
 
+    /** True when the record rests on its browser page
+     *  (parked/paused) — its lane stays reserved for
+     *  that page across the settle. */
+    private fun restsOnPage(record: org.json.JSONObject): Boolean =
+        record.optString("state") == TaskStates.PARKED_AT_WALL ||
+            record.optString("state") == TaskStates.PAUSED
+
     companion object {
+        /** The lane index the task's page lives on
+         *  (v1.0.39) — affinity across runs/restarts. */
+        const val BROWSER_LANE_FIELD = "browserLane"
+
         const val KEY_TASK_ID = "task_id"
         const val KEY_MODE = "mode"
         const val MODE_IDENTITY_RECHECK = "identity_recheck"

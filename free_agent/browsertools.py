@@ -592,6 +592,62 @@ def _vault_value(key):
 
 # ---------- loop tool handlers ----------
 
+def _canonical_fetch_url(url):
+    """True when `url` is one of her recorded canonical
+    addresses in machine-readable form (a .json source
+    or the licence text) — the addresses a direct fetch
+    can read whole (v1.0.39, battery-#2 fix 4)."""
+    from . import selffacts
+    if url not in selffacts.CANONICAL_URLS:
+        return False
+    path = urllib.parse.urlparse(url).path.lower()
+    return path.endswith(".json") or path.endswith("/license")
+
+
+def _direct_fetch(url, timeout=20):
+    """(observation, None) when a direct HTTPS fetch of a
+    canonical machine-readable address answers, else
+    (None, reason). The reader path for canonical
+    addresses: verify-b2's two canonical opens both
+    driver-timed-out and ate the whole open wall budget
+    (150s cap each), leaving only the honest wall close
+    — while the addresses themselves are plain JSON a
+    fetch reads in seconds. Fetch first, browser as
+    fallback: the wall budget is spent only when the
+    cheap path fails. Allowlist already checked by the
+    caller; a redirect landing off the allowlist is
+    refused, the body is size-capped, and the
+    observation says plainly it was a fetch, not the
+    browser."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "lille/1.0.39"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            final = r.geturl()
+            if not domain_allowed(final):
+                return None, "redirect left the allowlist"
+            status = getattr(r, "status", 200) or 200
+            if status != 200:
+                return None, f"HTTP {status}"
+            raw = r.read(200_001)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"[:160]
+    if len(raw) > 200_000:
+        return None, "body too large for a direct fetch"
+    text = raw.decode("utf-8", "replace")
+    out = [f"FETCH_OK fetched {url} (direct fetch of the "
+           f"canonical address — the browser was not "
+           f"needed)", f"URL: {final}"]
+    struct = _json_structure_line(text)
+    if struct:
+        out.append(struct)
+    out.append(_completeness_line(text) + "\n"
+               + text[:MAX_TEXT_CHARS])
+    return "\n".join(out), None
+
+
 def h_browser_open(task_dir, args):
     url = str(args.get("url", ""))
     if not re.match(r"^https?://", url):
@@ -600,6 +656,29 @@ def h_browser_open(task_dir, args):
         return (f"error: domain {domain_of(url)!r} is not in this "
                 "task's browser allowlist "
                 f"({', '.join(effective_domains()) or 'none authorised'})")
+    # (v1.0.39, battery-#2 fix 4) CANONICAL FETCH
+    # RESILIENCE: a canonical machine-readable address
+    # is fetched directly BEFORE the browser wall
+    # budget spends — two driver timeouts on plain
+    # JSON must not eat the task (verify-b2). A fetch
+    # failure falls through to the browser open, the
+    # mirror rotation unchanged.
+    fetch_note = ""
+    # Host-gated (FREEAGENT_CANONICAL_FETCH=1, set by
+    # hostkeys for real runs): a direct fetch is real
+    # network, so it never fires inside unit tests or
+    # unconfigured embeddings by surprise.
+    if os.environ.get("FREEAGENT_CANONICAL_FETCH") == "1" \
+            and _canonical_fetch_url(url):
+        fetch_started = time.time()
+        fetched, fetch_err = _direct_fetch(url)
+        _CONTEXT["browser_open_spent"] = float(
+            _CONTEXT.get("browser_open_spent") or 0.0) + \
+            (time.time() - fetch_started)
+        if fetched is not None:
+            return fetched
+        fetch_note = (f" (direct fetch also failed: "
+                      f"{fetch_err})")
     # (v1.0.26, fix 2) Wall budget: fail fast when spent,
     # cap every attempt by what remains, charge the
     # elapsed wall to the task whatever the outcome.
@@ -612,7 +691,7 @@ def h_browser_open(task_dir, args):
                 f"did not load inside it. Do not open again: "
                 f"pivot to web_search for the value, read a "
                 f"page already open, or finish honestly with "
-                f"what the evidence holds.")
+                f"what the evidence holds.{fetch_note}")
     started = time.time()
 
     def _charge():
@@ -643,14 +722,14 @@ def h_browser_open(task_dir, args):
         if "timeout" not in str(e).lower() or _left() <= \
                 OPEN_MIN_REMAINING_SECONDS:
             _charge()
-            return f"error: {e}"
+            return f"error: {e}{fetch_note}"
         try:
             state = _rpc("open", url=url,
                          settle=float(args.get("settle") or 4),
                          _timeout=int(min(480, _left())))
         except BrowserError as e2:
             _charge()
-            return f"error: {e2}"
+            return f"error: {e2}{fetch_note}"
         retried = True
     # (v1.0.18, class 4) A load that lands on the
     # browser's error page is retried once over https
@@ -670,7 +749,7 @@ def h_browser_open(task_dir, args):
                          _timeout=int(min(480, _left())))
         except BrowserError as e:
             _charge()
-            return f"error: {e}"
+            return f"error: {e}{fetch_note}"
         if not _is_chrome_error(state.get("url") or ""):
             _charge()
             return _fmt_state(state, f"BROWSER_OK opened {https_url} "

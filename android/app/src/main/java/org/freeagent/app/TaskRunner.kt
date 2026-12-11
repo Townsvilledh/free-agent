@@ -483,7 +483,16 @@ class TaskRunner(private val context: Context) {
             var verifiedHandle: String? = null
             var identityRead = false
             var unreadableReason: String? = null
-            if (packaged && isXDomainTask(task)) {
+            if (packaged && isXDomainTask(task) &&
+                BrowserSession.boundLane() == null
+            ) {
+                // No lane free for the handback read: the
+                // verification defers honestly (unreadable
+                // + re-check owed), never reads another
+                // task's page.
+                unreadableReason =
+                    "every browser lane is busy with other work"
+            } else if (packaged && isXDomainTask(task)) {
                 // THE READ RUNS TO A DEFINITE RESULT
                 // (v1.0.9): 1.0.8 read only when the
                 // browser happened to rest on x.com — a
@@ -2515,7 +2524,7 @@ class TaskRunner(private val context: Context) {
             // must not be navigated away.
             if (isBrowserTask(it)) {
                 SessionIdentity.stampRestingPage(
-                    it, BrowserSession.currentUrl()
+                    it, BrowserSession.currentUrl(id)
                 )
             }
         }
@@ -3392,9 +3401,60 @@ class TaskRunner(private val context: Context) {
         return null
     }
 
+    /**
+     * PER-TASK LANES (v1.0.39): a browser step takes
+     * this task's own lane — acquired at the step, not
+     * at the run's door, so non-browser steps never
+     * waited on another chat's browser. When every
+     * lane is busy the step polls briefly (contention
+     * often clears at the other run's settle), then
+     * queues honestly: the observation steers the run
+     * to its non-browser steps and the browser step
+     * retries later. Null = proceed on the bound lane.
+     */
+    private fun browserLaneGate(id: String, name: String): String? {
+        if (!name.startsWith("browser_") &&
+            name != UserHandoff.TOOL
+        ) {
+            return null
+        }
+        if (BrowserSession.boundLane() != null) return null
+        val record = store.get(id)
+        val preferred = if (record?.has(
+                TaskWorker.BROWSER_LANE_FIELD
+            ) == true
+        ) {
+            record.optInt(TaskWorker.BROWSER_LANE_FIELD)
+        } else {
+            null
+        }
+        val deadline = System.currentTimeMillis() + 45_000L
+        while (true) {
+            val lane = TaskGate.shared.acquireLane(id, preferred)
+            if (lane != null) {
+                BrowserSession.bindLane(lane)
+                store.update(id) {
+                    it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
+                }
+                return null
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return BrowserPanel.QUEUED_OBSERVATION
+            }
+            val state = store.get(id)?.optString("state")
+            if (state == TaskStates.CANCELLED ||
+                state == TaskStates.PAUSED
+            ) {
+                return BrowserPanel.QUEUED_OBSERVATION
+            }
+            Thread.sleep(500L)
+        }
+    }
+
     private fun executeBrowserTool(
         id: String, task: JSONObject, name: String, args: JSONObject
     ): String {
+        browserLaneGate(id, name)?.let { return it }
         val domains = browserDomains(task)
         return try {
             when (name) {
@@ -3744,7 +3804,10 @@ class TaskRunner(private val context: Context) {
     private fun stampIdentityOn(
         t: JSONObject, handle: String?, now: Long
     ) {
-        SessionIdentity.stamp(t, handle, now)
+        SessionIdentity.stamp(
+            t, handle, now,
+            BrowserSession.boundLane() ?: -1
+        )
         if (handle != null) {
             val her = t.optString(FinishGate.HER_HANDLE_FIELD)
             if (!LilleXState.isCreationTask(t) ||
@@ -4782,6 +4845,48 @@ class TaskRunner(private val context: Context) {
      */
     private fun startPackagedLane(id: String, messages: JSONArray) {
         val task = store.get(id) ?: return
+        // PER-TASK LANES (v1.0.39): the identity
+        // precondition reads THIS task's lane or none —
+        // never another task's page. No lane free: the
+        // read defers as unreadable (re-check owed) and
+        // the account separation judges nothing on a
+        // guess; browser steps queue until a lane frees.
+        if (BrowserSession.boundLane() == null) {
+            val preferred = if (task.has(
+                    TaskWorker.BROWSER_LANE_FIELD
+                )
+            ) {
+                task.optInt(TaskWorker.BROWSER_LANE_FIELD)
+            } else {
+                null
+            }
+            val lane = TaskGate.shared.acquireLane(id, preferred)
+            if (lane == null) {
+                val now = System.currentTimeMillis()
+                store.update(id) {
+                    SessionIdentity.stampUnreadable(
+                        it,
+                        "every browser lane is busy with " +
+                            "other work",
+                        now
+                    )
+                }
+                messages.put(
+                    JSONObject().put("role", "user").put(
+                        "content",
+                        SessionIdentity.unreadableInstruction(
+                            "every browser lane is busy " +
+                                "with other work"
+                        )
+                    )
+                )
+                return
+            }
+            BrowserSession.bindLane(lane)
+            store.update(id) {
+                it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
+            }
+        }
         val domains = browserDomains(task)
         // The identity read: in place when the browser
         // already rests on x.com (a mid-signup flow page

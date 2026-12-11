@@ -23,73 +23,172 @@ import kotlin.random.Random
 class BrowserException(message: String) : Exception(message)
 
 /**
- * The device-lane browser driver (v0.9): ONE WebView, owned by
- * this singleton, driven by deterministic ops that mirror the
- * host lane's browse.mjs actions (open/read/click/type/wait/
- * screenshot/eval) with the same semantics:
+ * The device-lane browser driver (v0.9; per-task lanes
+ * v1.0.39): [TaskGate.MAX_LANES] WebViews, one per
+ * browser lane, each driven by deterministic ops that
+ * mirror the host lane's browse.mjs actions (open/read/
+ * click/type/wait/screenshot/eval) with the same
+ * semantics.
+ *
+ * PER-TASK LANES (Ethuram, 2026-12-11 — "Not really
+ * multi tasking"): one WebView serialised every job
+ * needing the browser. Now each task drives its OWN
+ * lane: its own WebView, page, element refs, staged
+ * upload, page latch and last-collected state. A run
+ * binds its lane on its worker thread ([bindLane]);
+ * every op below acts on the bound lane, so two tasks
+ * in different chats browse concurrently without
+ * touching each other's pages. Unbound callers (panel,
+ * sensing, status) read the most recently active lane
+ * — reads only; driving ops require a bound lane or
+ * fall back to lane 0 only when nobody holds it.
+ *
+ * IDENTITY, STATED PLAINLY: Android's CookieManager is
+ * a process-wide singleton — every WebView in the app
+ * shares ONE cookie store, so lanes CANNOT hold
+ * different sign-ins, and this design does not pretend
+ * otherwise. The identity is one shared fact however
+ * many pages are open. Separation is kept by rule,
+ * not by storage: account-mutating and identity-
+ * reading passes are identity-exclusive in TaskGate
+ * (no other lane held, no new lane handed out), the
+ * identity stamp records which lane read it
+ * (SessionIdentity), and stamp freshness is judged
+ * against activity on ANY lane ([lastActivityAt] is
+ * the max across lanes) because any lane can move the
+ * shared sign-in. A task's account precondition is
+ * therefore never weakened by another lane's browsing:
+ * it can be made stale, never silently wrong — stale
+ * stamps are not quoted, they are re-read.
  *
  * - Structural perception via BrowserPerception.COLLECT_JS —
- *   visible text + ref-addressed elements; refs are reassigned
- *   on every collect, exactly like the host lane.
- * - The WebView's own storage (cookies, local storage, DOM
- *   storage) is the persistent on-device profile: sessions
- *   survive app restarts. It never leaves the app sandbox.
- * - Human pacing before clicks/typing; SPA shells are waited
- *   out on open (the host lane learned this in the v0.8 X proof:
- *   a blank shell is not a page).
- * - Challenges are detected by BrowserPerception on every
- *   collect and surface in the formatted observation as a
- *   CHALLENGE result. Nothing here solves or bypasses one.
- * - PARKED_AT_WALL handoff: the SAME WebView instance is
- *   re-parented into BrowserActivity so Ethuram passes a human
- *   check in the exact parked page state — no reload, no lost
- *   form (WALLS.md handoff protocol). attachTo/detach do that.
+ *   visible text + ref-addressed elements; refs are
+ *   reassigned on every collect, per lane.
+ * - The WebViews' shared storage (cookies, local
+ *   storage, DOM storage) is the persistent on-device
+ *   profile: sessions survive app restarts. It never
+ *   leaves the app sandbox.
+ * - Human pacing before clicks/typing; SPA shells are
+ *   waited out on open.
+ * - Challenges are detected by BrowserPerception on
+ *   every collect and surface as a CHALLENGE result.
+ *   Nothing here solves or bypasses one.
+ * - PARKED_AT_WALL handoff: the task's OWN lane
+ *   WebView is re-parented into the panel /
+ *   BrowserActivity so Ethuram passes a human check in
+ *   the exact parked page state — attachTo/detach take
+ *   the task id and move that lane only.
  *
- * Threading: all ops BLOCK and must be called from a background
- * thread (the task runner's worker). WebView calls hop to the
- * main thread; evaluateJavascript answers are awaited on a latch.
+ * Threading: all ops BLOCK and must be called from a
+ * background thread (the task runner's worker). WebView
+ * calls hop to the main thread; evaluateJavascript
+ * answers are awaited on a latch.
  */
 object BrowserSession {
 
+    /** One lane's whole state. Nothing here is shared
+     *  between lanes except the platform cookie store. */
+    class Lane(val index: Int) {
+        @Volatile
+        var webView: WebView? = null
+
+        @Volatile
+        var pageLatch: CountDownLatch? = null
+
+        @Volatile
+        var stagedUpload: File? = null
+
+        @Volatile
+        var lastState: BrowserPerception.PageState? = null
+
+        @Volatile
+        var lastActivityAt: Long = 0L
+
+        @Volatile
+        var fileChooserHook:
+            ((ValueCallback<Array<Uri>>) -> Unit)? = null
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    @Volatile
-    private var webView: WebView? = null
+    private val lanes: List<Lane> =
+        (0 until TaskGate.MAX_LANES).map { Lane(it) }
 
-    @Volatile
-    private var pageLatch: CountDownLatch? = null
+    /** The lane this thread's run drives. Worker threads
+     *  bind at run start and unbind at settle; the
+     *  binding is how every existing call site reaches
+     *  its own lane without threading a lane parameter
+     *  through the whole runner. */
+    private val bound = ThreadLocal<Int?>()
 
-    @Volatile
-    private var stagedUpload: File? = null
+    fun bindLane(index: Int?) {
+        if (index == null) bound.remove() else bound.set(index)
+    }
 
-    @Volatile
-    var lastState: BrowserPerception.PageState? = null
-        private set
+    fun boundLane(): Int? = bound.get()
+
+    fun lane(index: Int): Lane = lanes[index]
+
+    /** The lane an op acts on: the bound lane; unbound,
+     *  the most recently active lane for reads. Driving
+     *  ops from an unbound thread use lane 0 only when
+     *  no task holds it — never another task's page. */
+    private fun currentLane(): Lane {
+        bound.get()?.let { return lanes[it] }
+        return lanes.maxByOrNull { it.lastActivityAt } ?: lanes[0]
+    }
+
+    private fun drivingLane(): Lane {
+        bound.get()?.let { return lanes[it] }
+        val owner = TaskGate.shared.laneOwners()[0]
+        if (owner != null) {
+            throw BrowserException(
+                "browser lane is held by other work — " +
+                    "this step queues for a lane"
+            )
+        }
+        return lanes[0]
+    }
+
+    /** The most recently collected page state across
+     *  lanes (or the bound lane's own, when bound). */
+    val lastState: BrowserPerception.PageState?
+        get() = currentLane().lastState
 
     /**
-     * The browser lane's last-activity marker (v1.0.9):
-     * stamped on every page finish and every collect —
-     * page changes included. SessionIdentity's
-     * freshness rule reads it beside the records'
-     * takeover/handback stamps: an identity stamp
-     * older than this marker may never be quoted as
-     * the current sign-in.
+     * The browser's last-activity marker: the newest
+     * page activity on ANY lane. SessionIdentity's
+     * freshness rule reads it — an identity stamp older
+     * than this may never be quoted as the current
+     * sign-in, because any lane's page can move the
+     * shared cookie identity.
      */
-    @Volatile
-    var lastActivityAt: Long = 0L
-        private set
+    val lastActivityAt: Long
+        get() = lanes.maxOf { it.lastActivityAt }
 
-    /** Set by BrowserActivity while it is on screen: how a page's
-     *  file chooser should be answered when no upload is staged
-     *  (the real system picker). Unset (headless running): a
-     *  chooser with nothing staged is cancelled honestly. */
-    @Volatile
-    var fileChooserHook: ((ValueCallback<Array<Uri>>) -> Unit)? = null
+    /** Set by BrowserActivity while it is on screen for
+     *  a task: how that lane's file chooser is answered
+     *  when no upload is staged (the system picker). */
+    fun setFileChooserHook(
+        taskId: String?,
+        hook: ((ValueCallback<Array<Uri>>) -> Unit)?
+    ) {
+        val index = taskId?.let { TaskGate.shared.laneOf(it) }
+            ?: bound.get() ?: 0
+        lanes[index].fileChooserHook = hook
+    }
+
+    /** Legacy single-lane hook surface: lane 0's hook. */
+    var fileChooserHook: ((ValueCallback<Array<Uri>>) -> Unit)?
+        get() = lanes[0].fileChooserHook
+        set(value) {
+            lanes[0].fileChooserHook = value
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
-    private fun ensure(context: Context): WebView {
-        webView?.let { return it }
+    private fun ensure(context: Context, lane: Lane): WebView {
+        lane.webView?.let { return it }
         val created = onMain {
             val wv = WebView(context.applicationContext)
             wv.settings.javaScriptEnabled = true
@@ -101,8 +200,8 @@ object BrowserSession {
             cookies.setAcceptThirdPartyCookies(wv, true)
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    lastActivityAt = System.currentTimeMillis()
-                    pageLatch?.countDown()
+                    lane.lastActivityAt = System.currentTimeMillis()
+                    lane.pageLatch?.countDown()
                 }
             }
             wv.webChromeClient = object : WebChromeClient() {
@@ -111,15 +210,15 @@ object BrowserSession {
                     filePathCallback: ValueCallback<Array<Uri>>?,
                     fileChooserParams: WebChromeClient.FileChooserParams?
                 ): Boolean {
-                    val staged = stagedUpload
+                    val staged = lane.stagedUpload
                     if (staged != null && staged.isFile) {
-                        stagedUpload = null
+                        lane.stagedUpload = null
                         filePathCallback?.onReceiveValue(
                             arrayOf(Uri.fromFile(staged))
                         )
                         return true
                     }
-                    val hook = fileChooserHook
+                    val hook = lane.fileChooserHook
                     if (hook != null && filePathCallback != null) {
                         hook(filePathCallback)
                         return true
@@ -130,7 +229,7 @@ object BrowserSession {
             }
             wv
         }
-        webView = created
+        lane.webView = created
         return created
     }
 
@@ -158,11 +257,14 @@ object BrowserSession {
         return holder[0] as T
     }
 
-    private fun evalJs(context: Context, js: String, timeoutMs: Long = 30_000): String? {
+    private fun evalJs(
+        context: Context, lane: Lane, js: String,
+        timeoutMs: Long = 30_000
+    ): String? {
         check(Looper.myLooper() != Looper.getMainLooper()) {
             "browser ops must run off the main thread"
         }
-        val wv = ensure(context)
+        val wv = ensure(context, lane)
         val latch = CountDownLatch(1)
         val holder = arrayOfNulls<String>(1)
         mainHandler.post {
@@ -185,21 +287,24 @@ object BrowserSession {
         Thread.sleep(700L + Random.nextLong(0, 600))
     }
 
-    /** Collect the current page state (also refreshes lastState
-     *  and flushes cookies to the persistent profile). */
+    /** Collect the bound lane's current page state (also
+     *  refreshes its lastState and flushes cookies to the
+     *  persistent profile). */
     fun collect(context: Context): BrowserPerception.PageState {
-        val json = evalJs(context, BrowserPerception.COLLECT_JS)
+        val lane = drivingLane()
+        val json = evalJs(context, lane, BrowserPerception.COLLECT_JS)
             ?: throw BrowserException("page collect returned nothing")
         val state = BrowserPerception.parseCollect(json)
-        lastState = state
-        lastActivityAt = System.currentTimeMillis()
+        lane.lastState = state
+        lane.lastActivityAt = System.currentTimeMillis()
         // CONTINUOUS SESSION AWARENESS (v1.0.10): every
-        // settled page the lane reads is sensed — the
+        // settled page a lane reads is sensed — the
         // browser's sign-in state refreshes from the
         // system's own motion, with no task having to
-        // ask. Sensing never breaks a read.
+        // ask. The sensing stamps which lane read it.
+        // Sensing never breaks a read.
         try {
-            sensePageSettled(context, state)
+            sensePageSettled(context, state, lane.index)
         } catch (e: Exception) {
             // best-effort; the read itself stands.
         }
@@ -213,9 +318,10 @@ object BrowserSession {
 
     fun open(context: Context, url: String, settleSeconds: Double = 4.0):
         BrowserPerception.PageState {
-        val wv = ensure(context)
+        val lane = drivingLane()
+        val wv = ensure(context, lane)
         val latch = CountDownLatch(1)
-        pageLatch = latch
+        lane.pageLatch = latch
         onMain { wv.loadUrl(url) }
         latch.await(45, TimeUnit.SECONDS)
         Thread.sleep((settleSeconds * 1000).toLong())
@@ -236,11 +342,14 @@ object BrowserSession {
         return state
     }
 
-    fun read(context: Context): BrowserPerception.PageState = collect(context)
+    fun read(context: Context): BrowserPerception.PageState =
+        collect(context)
 
-    fun clickRef(context: Context, ref: Int): BrowserPerception.PageState {
+    fun clickRef(context: Context, ref: Int):
+        BrowserPerception.PageState {
         pace()
-        val r = evalJs(context, BrowserPerception.clickRefJs(ref))
+        val lane = drivingLane()
+        val r = evalJs(context, lane, BrowserPerception.clickRefJs(ref))
         if (r == "missing") {
             throw BrowserException(
                 "click target missing: ref $ref (call browser_read first)"
@@ -250,9 +359,11 @@ object BrowserSession {
         return collect(context)
     }
 
-    fun clickText(context: Context, text: String): BrowserPerception.PageState {
+    fun clickText(context: Context, text: String):
+        BrowserPerception.PageState {
         pace()
-        val r = evalJs(context, BrowserPerception.clickTextJs(text))
+        val lane = drivingLane()
+        val r = evalJs(context, lane, BrowserPerception.clickTextJs(text))
         if (r == "NOT FOUND") {
             throw BrowserException("click text not found: $text")
         }
@@ -261,23 +372,20 @@ object BrowserSession {
     }
 
     /** Tap a Set-of-Marks region (v1.0.4): the fallback for
-     *  pages with no element tree. The mark's centre, as a
-     *  fraction of the WebView, becomes a real touch pair
-     *  (down+up) dispatched to the view on the main thread —
-     *  the same gesture a finger makes, at the number the
-     *  model picked. Marks come from the LAST collected
-     *  state; a page that has since grown a tree answers
-     *  with refs instead, and the caller re-reads. */
-    fun clickMark(context: Context, n: Int): BrowserPerception.PageState {
+     *  pages with no element tree. Marks come from the
+     *  bound lane's LAST collected state. */
+    fun clickMark(context: Context, n: Int):
+        BrowserPerception.PageState {
         pace()
-        val state = lastState
+        val lane = drivingLane()
+        val state = lane.lastState
             ?: throw BrowserException("no page collected yet — browser_read first")
         val mark = BrowserPerception.mark(BrowserPerception.marksFor(state), n)
             ?: throw BrowserException(
                 "no mark $n on this page (marks exist only when the " +
                     "page gives no element tree — browser_read again)"
             )
-        val wv = ensure(context)
+        val wv = ensure(context, lane)
         onMain {
             val x = mark.cx * wv.width
             val y = mark.cy * wv.height
@@ -300,19 +408,20 @@ object BrowserSession {
         return collect(context)
     }
 
-    /** Type into a field by ref. The live probe is the driver-side
-     *  half of the type guards: plain typing into a SECRET field
-     *  is refused (SECRET_FIELD), and a vault value into a
-     *  non-secret field is refused (NOT_A_SECRET_FIELD) — the
-     *  runner's snapshot check (BrowserPerception) is the other
-     *  half, mirroring the host lane's two-layer refusal. The
-     *  value itself is never logged or returned. */
+    /** Type into a field by ref, on the bound lane. The
+     *  live probe is the driver-side half of the type
+     *  guards: plain typing into a SECRET field is
+     *  refused (SECRET_FIELD), and a vault value into a
+     *  non-secret field is refused (NOT_A_SECRET_FIELD).
+     *  The value itself is never logged or returned. */
     fun type(
         context: Context, ref: Int, value: String, secret: Boolean
     ): BrowserPerception.PageState {
         pace()
-        val probeJson = evalJs(context, BrowserPerception.typeProbeJs(ref))
-            ?: throw BrowserException("type probe returned nothing: ref $ref")
+        val lane = drivingLane()
+        val probeJson = evalJs(
+            context, lane, BrowserPerception.typeProbeJs(ref)
+        ) ?: throw BrowserException("type probe returned nothing: ref $ref")
         val probe = JSONObject(probeJson)
         if (probe.optBoolean("missing", false)) {
             throw BrowserException(
@@ -334,7 +443,9 @@ object BrowserSession {
                     "field — the vault value was NOT typed"
             )
         }
-        val r = evalJs(context, BrowserPerception.typeSetJs(ref, value))
+        val r = evalJs(
+            context, lane, BrowserPerception.typeSetJs(ref, value)
+        )
         if (r == "missing") {
             throw BrowserException("type target missing: ref $ref")
         }
@@ -365,23 +476,25 @@ object BrowserSession {
     }
 
     /** Evaluate one of BrowserPerception's fixed X-lane scripts
-     *  and return its (unquoted) string value. Internal machinery
-     *  only — never a model-supplied expression. */
-    fun evalValue(context: Context, js: String): String? = evalJs(context, js)
+     *  on the bound lane and return its (unquoted) string
+     *  value. Internal machinery only — never a
+     *  model-supplied expression. */
+    fun evalValue(context: Context, js: String): String? =
+        evalJs(context, drivingLane(), js)
 
-    /** Stage a file for the page's next file chooser (the
-     *  browser_upload mechanism in a WebView: the chooser is the
-     *  only door a page offers, so the staged file answers it). */
+    /** Stage a file for the bound lane's next file chooser. */
     fun stageUpload(file: File) {
-        stagedUpload = file
+        drivingLane().stagedUpload = file
     }
 
-    /** True while a staged upload has not yet been consumed by a
-     *  file chooser — how browser_upload reports STAGED vs OK. */
-    fun stagedUploadPending(): Boolean = stagedUpload != null
+    /** True while the bound lane's staged upload has not
+     *  yet been consumed by a file chooser. */
+    fun stagedUploadPending(): Boolean =
+        drivingLane().stagedUpload != null
 
     fun screenshot(context: Context, dir: File, name: String): File {
-        val wv = ensure(context)
+        val lane = drivingLane()
+        val wv = ensure(context, lane)
         val bmp = onMain {
             val w = if (wv.width > 0) wv.width else 1080
             val h = if (wv.height > 0) wv.height else 1920
@@ -409,11 +522,23 @@ object BrowserSession {
 
     // ---------- PARKED_AT_WALL handoff (re-parenting) ----------
 
-    /** Move the session WebView into `container` (BrowserActivity)
-     *  so Ethuram sees — and can pass — the exact parked page.
-     *  Main thread only (activity lifecycle). */
-    fun attachTo(context: Context, container: ViewGroup) {
-        val wv = ensure(context)
+    /** The lane a task's page lives on: its held/reserved
+     *  lane, else the bound lane, else lane 0. */
+    private fun laneForTask(taskId: String?): Lane {
+        val index = taskId?.let { TaskGate.shared.laneOf(it) }
+            ?: bound.get() ?: 0
+        return lanes[index]
+    }
+
+    /** Move the task's own lane WebView into `container`
+     *  (panel / BrowserActivity) so Ethuram sees — and
+     *  can pass — the exact parked page. Main thread
+     *  only (activity lifecycle). */
+    fun attachTo(
+        context: Context, container: ViewGroup, taskId: String? = null
+    ) {
+        val lane = laneForTask(taskId)
+        val wv = ensure(context, lane)
         (wv.parent as? ViewGroup)?.removeView(wv)
         container.addView(
             wv,
@@ -424,12 +549,27 @@ object BrowserSession {
         )
     }
 
-    /** Take the WebView back from the handoff screen. The page
-     *  state is untouched — the runner re-collects and continues. */
-    fun detach() {
-        val wv = webView ?: return
-        (wv.parent as? ViewGroup)?.removeView(wv)
+    /** Take a lane's WebView back from the handoff
+     *  screen. With no task named, every lane detaches
+     *  (the panel hid; no lane's page is touched). */
+    fun detach(taskId: String? = null) {
+        val targets = if (taskId != null) {
+            listOf(laneForTask(taskId))
+        } else {
+            lanes
+        }
+        for (lane in targets) {
+            val wv = lane.webView ?: continue
+            (wv.parent as? ViewGroup)?.removeView(wv)
+        }
     }
 
-    fun currentUrl(): String = lastState?.url ?: ""
+    fun currentUrl(): String = currentLane().lastState?.url ?: ""
+
+    /** A named task's lane URL (its resting page), or ""
+     *  when it holds no lane. */
+    fun currentUrl(taskId: String): String {
+        val index = TaskGate.shared.laneOf(taskId) ?: return ""
+        return lanes[index].lastState?.url ?: ""
+    }
 }

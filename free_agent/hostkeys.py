@@ -115,6 +115,10 @@ def launch(child_cmd, surrogate, popen=subprocess.Popen, out=None, env_base=None
     out = out if out is not None else sys.stdout
     env = dict(env_base if env_base is not None else os.environ)
     env["GROQ_API_KEY"] = surrogate
+    # Real runs enable the canonical direct-fetch
+    # reader path (browsertools); unit tests never set
+    # it, so no test does live network by surprise.
+    env["FREEAGENT_CANONICAL_FETCH"] = "1"
     proc = popen(child_cmd, env=env, stdout=subprocess.PIPE,
                  stderr=subprocess.STDOUT, text=True, bufsize=1)
     scrubber = Scrubber(surrogate)

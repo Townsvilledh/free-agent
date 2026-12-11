@@ -398,7 +398,30 @@ def args_summary(name, args):
     if name == "write_file":
         return f"path={args.get('path')!r} chars={len(str(args.get('content', '')))}"
     if name == "run_python":
-        return f"code_chars={len(str(args.get('code', '')))} timeout={args.get('timeout', 30)}"
+        # (v1.0.39, battery-#2 honesty fix) PROOF SCOPE
+        # RECORDING: which files the executed code
+        # references (by filename or import stem) and
+        # whether it runs them through a subprocess
+        # wrapper — filenames only, never code content.
+        # The verified-code close reads this: a wrapper
+        # that prints a subprocess's captured stderr and
+        # exits 0 proves nothing about the claimed file
+        # (code-a2 closed "verified" over a syntax-broken
+        # wordfreq.py exactly that way).
+        code = str(args.get("code", ""))
+        refs = sorted(set(_re.findall(
+            r"[\w./-]+\.(?:py|js|ts|sh|rb|go|rs|java|kt|"
+            r"php|c|cpp)\b", code)))
+        refs += ["import:" + m for m in sorted(set(
+            _re.findall(
+                r"(?m)^\s*(?:import|from)\s+([A-Za-z_]\w*)",
+                code)))]
+        via = " via=subprocess" if _re.search(
+            r"\bsubprocess\b|\bPopen\b|os\.system|"
+            r"os\.popen", code) else ""
+        return (f"code_chars={len(code)} "
+                f"timeout={args.get('timeout', 30)} "
+                f"refs={refs!r}{via}")
     if name == "capture_walkthrough":
         # Step bodies can contain typed values (e.g. a demo password):
         # summarise counts only, never contents.

@@ -5611,6 +5611,17 @@ def _verified_artifact_candidate(state):
 _CODE_FILE_EXTS = (".py", ".js", ".ts", ".sh", ".rb", ".go",
                    ".rs", ".java", ".kt", ".php", ".c", ".cpp")
 
+# (v1.0.39) The shapes a failed execution leaves in its
+# output, wherever they land — stderr proper, or stdout
+# when a wrapper prints captured stderr there. A green
+# proof carries none of them.
+_EXEC_ERROR_RE = re.compile(
+    r"Traceback \(most recent call last\)"
+    r"|File \"[^\"]+\", line \d+"
+    r"|\b(?:SyntaxError|IndentationError|TabError)\b"
+    r"|^[A-Za-z_][\w.]*(?:Error|Exception):"
+    r"|\^\^\^+", re.M)
+
 
 def _verified_code(state):
     """(rel, green_exec_steps) when a produced code file
@@ -5650,6 +5661,8 @@ def _verified_code(state):
             continue
         last_change = changed.get(rel, 0)
         green, failed_after = [], False
+        base = os.path.basename(rel)
+        stem = os.path.splitext(base)[0]
         for s in steps:
             n = s.n if hasattr(s, "n") else s.get("n", 0)
             tool = s.tool if hasattr(s, "tool") else s.get("tool")
@@ -5662,9 +5675,41 @@ def _verified_code(state):
             summ = (s.result_summary
                     if hasattr(s, "result_summary")
                     else s.get("result_summary")) or ""
+            args = (s.args_summary
+                    if hasattr(s, "args_summary")
+                    else s.get("args_summary")) or ""
+            # (v1.0.39, battery-#2 honesty fix) PROOF
+            # SCOPE: green means an execution OF the
+            # claimed file itself succeeded — exit 0, no
+            # traceback/error shape anywhere in its
+            # output (a wrapper printing captured stderr
+            # to stdout carries the error in its own
+            # result), and not run through a subprocess
+            # wrapper, whose exit code is the wrapper's,
+            # not the file's. code-a2 closed "verified
+            # by execution" over a syntax-broken
+            # wordfreq.py on exactly that wrapper shape.
+            # Steps recorded before refs existed (no
+            # refs= in the summary) keep the legacy
+            # reading, error shapes still disqualifying.
+            references = True
+            if "refs=" in args:
+                references = base in args or \
+                    f"import:{stem}" in args
+            if not references:
+                continue
+            error_shape = bool(_EXEC_ERROR_RE.search(
+                full or summ))
             if "exit_code=0" in full or "exit_code=0" in summ:
-                green.append(s)
-                failed_after = False
+                if error_shape:
+                    failed_after = True
+                elif "via=subprocess" in args:
+                    # A wrapper's clean exit neither
+                    # proves nor disproves the file.
+                    continue
+                else:
+                    green.append(s)
+                    failed_after = False
             elif "exit_code=" in full or "exit_code=" in summ:
                 failed_after = True
         if green and not failed_after:
@@ -5813,6 +5858,72 @@ def _prose_deliverable_candidate(state):
         if len(covered) * 3 < len(task_words):
             continue
         return content, [rel]
+    return None
+
+
+def _combine_flag_candidate(state):
+    """(summary, outputs) closing a produced summary
+    that carries BOTH values of a contradicted fact,
+    with the contradiction flagged mechanically, or
+    None (v1.0.39, battery-#2 fix 3): files-b2 combined
+    three notes into beacon_summary.txt carrying both
+    demo dates (10 and 12 December) unflagged; the
+    finish bounced on the contradiction, the model
+    never landed the flag, and the step budget parked
+    criterion-adjacent work. At a stop path the loop
+    itself appends the flag — naming both dates from
+    the summary itself, resolving neither — the same
+    mechanical honesty the duplicate-row flag applies.
+    A summary that silently picks ONE value earns
+    nothing here (no contradiction stands in it to
+    flag; the model finish path still bounces it),
+    and a contradiction whose dates trace to no source
+    this run read earns nothing either — the flag
+    certifies a disagreement between sources, so both
+    values must stand in source evidence (the summary's
+    own readback does not count). Judged by the full
+    finish gates like every candidate."""
+    changed = state.get("changed_step") or {}
+    rels = [rel for rel in (state.get("produced", []) or [])
+            if rel.lower().endswith(_PROSE_FILE_EXTS)
+            and not os.path.basename(rel).startswith("_lille_")]
+    rels.sort(key=lambda r: (changed.get(r, 1 << 30), r))
+    for rel in rels:
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read().strip()
+        except Exception:
+            continue
+        if len(content) < 100:
+            continue
+        contra = combine_contradiction(content)
+        if not contra:
+            continue
+        label, iso_a, iso_b, _seg_a, _seg_b = contra
+        sourced = set()
+        for st in state.get("steps") or []:
+            kind = st.kind if hasattr(st, "kind") \
+                else st.get("kind")
+            tool = st.tool if hasattr(st, "tool") \
+                else st.get("tool")
+            args = (st.args_summary
+                    if hasattr(st, "args_summary")
+                    else st.get("args_summary")) or ""
+            if kind != "tool" or tool != "read_file" \
+                    or os.path.basename(rel) in args:
+                continue
+            sourced |= {iso for _, _, iso in extract_dates(
+                _step_result_full(st))}
+        if not {iso_a, iso_b} <= sourced:
+            continue
+        flag = (f"Note: the sources conflict on the "
+                f"{label} — both {iso_a} and {iso_b} "
+                f"appear above; the contradiction is "
+                f"flagged here, not resolved.")
+        return content + "\n\n" + flag, [rel]
     return None
 
 
@@ -6296,9 +6407,10 @@ def _held_evidence_candidate(state, earned_only=False):
         steered = bool(state.get("evidence_steered")
                        or state.get("search_open_steered")
                        or state.get("coverage_steered"))
-        if not repeats and failed_since_load < 2 and not (
-                steered and failed_since_load >= 1):
-            return None
+        earned = bool(repeats) or failed_since_load >= 2 \
+            or (steered and failed_since_load >= 1)
+    else:
+        earned = True
     task_words = {w for w in _content_words(task)
                   if len(w) > 3}
     per_url = {}
@@ -6317,10 +6429,12 @@ def _held_evidence_candidate(state, earned_only=False):
     for obs in observations:
         if _open_failure_kind(obs):
             continue
-        if "BROWSER_OK" not in obs and "PAGE" not in obs:
+        if "BROWSER_OK" not in obs and "PAGE" not in obs \
+                and "FETCH_OK" not in obs:
             continue
         m = re.search(r"URL:\s*(https?://\S+)", obs) or \
-            re.search(r"opened\s+(https?://\S+)", obs)
+            re.search(r"(?:opened|fetched)\s+(https?://\S+)",
+                      obs)
         url = m.group(1) if m else ""
         host = _host_of(url) if url else "an opened page"
         scored = []
@@ -6362,6 +6476,25 @@ def _held_evidence_candidate(state, earned_only=False):
         for _h, lines in per_url.values() for ln in lines)
     if total_lines < 2 and not strong:
         return None
+    if not earned:
+        # (v1.0.39, battery-#2 fix 2) HELD PAGES + STEP
+        # PRESSURE: three or more distinct pages already
+        # held with quotable lines, deep into the run's
+        # steps, earns the close even while opens keep
+        # succeeding — latency, not failure, is the
+        # wall (research-a2 opened three programme
+        # pages in 10 steps and the external timeout
+        # killed the held evidence; no repeat, no
+        # stall, so no earning ever fired). A run early
+        # in its steps still gathering earns nothing:
+        # the same three pages at step four are a run
+        # mid-gather, not a run out of wall.
+        tool_steps = sum(
+            1 for st in steps
+            if (st.kind if hasattr(st, "kind")
+                else st.get("kind")) == "tool")
+        if not (len(per_url) >= 3 and tool_steps >= 8):
+            return None
     parts = []
     seen_parts = set()
     for key in order:
@@ -8554,6 +8687,17 @@ class TaskLoop:
                 candidates.append(
                     (prose[0], prose[1],
                      "the produced prose deliverable"))
+            # (v1.0.39, battery-#2 fix 3) A produced
+            # summary carrying both values of a
+            # contradicted fact closes with the flag
+            # appended mechanically (files-b2).
+            combine = _combine_flag_candidate(state)
+            if combine is not None and all(
+                    combine[0] != c[0] for c in candidates):
+                candidates.append(
+                    (combine[0], combine[1],
+                     "the produced summary with its "
+                     "contradiction flagged"))
             # (v1.0.34, round-19 fixes 1+3) At a stop
             # path the computed evidence and the honest
             # research finish are candidates too — a
