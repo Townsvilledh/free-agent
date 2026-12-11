@@ -1379,6 +1379,92 @@ def _miscounted_assertion(summary, state, demand_files):
     return None
 
 
+_STATED_LIMIT_RE = re.compile(
+    r"\b(at most|no more than|maximum of|max(?:imum)?|"
+    r"under|within|exactly|only)\s+(\d+|one|two|three|"
+    r"four|five|six|seven|eight|nine|ten)\s+"
+    r"(lines?|sentences?)\b", re.I)
+_LIMIT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4,
+                "five": 5, "six": 6, "seven": 7,
+                "eight": 8, "nine": 9, "ten": 10}
+
+
+def _stated_count_defect(state, outputs):
+    """A produced deliverable breaking the task's stated
+    line/sentence limit — or None. (v1.0.32, battery-#2
+    fix 6) writing-b2's email file ran 6 non-blank lines
+    against "at most 4 lines" and the finish landed
+    claiming 4 by excluding subject and signature: the
+    count was asserted, never judged. The judge recounts
+    the produced deliverable itself (claimed prose
+    outputs first, else produced prose files) against
+    the task's own stated limit — every non-blank line
+    counts unless the task itself excludes part of it,
+    and a per-item limit ("each under 15 words") is not
+    a whole-deliverable limit. A deliverable inside its
+    limit passes untouched."""
+    task = state.get("task_text") or ""
+    limits = []
+    for m in _STATED_LIMIT_RE.finditer(task):
+        before = task[max(0, m.start() - 24):m.start()].lower()
+        if re.search(r"\b(each|per|every)\b[^.;]*$", before):
+            continue
+        kind = m.group(1).lower()
+        raw = m.group(2).lower()
+        n = int(raw) if raw.isdigit() else _LIMIT_WORDS[raw]
+        noun = m.group(3).lower().rstrip("s")
+        limits.append((kind, n, noun))
+    if not limits:
+        return None
+    produced = [rel for rel in (state.get("produced") or [])
+                if rel.lower().endswith(_PROSE_FILE_EXTS)
+                and not os.path.basename(rel).startswith(
+                    "_lille_")]
+    claimed = [rel for rel in (outputs or [])
+               if rel in produced]
+    judged = claimed or produced
+    for rel in judged:
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read()
+        except Exception:
+            continue
+        if not content.strip():
+            continue
+        for kind, n, noun in limits:
+            if noun == "line":
+                actual = len([ln for ln in
+                              content.splitlines()
+                              if ln.strip()])
+            else:
+                actual = len([s for s in re.split(
+                    r"(?<=[.!?])\s+", content.strip())
+                    if s.strip()])
+            if kind in ("exactly", "only"):
+                bad = actual != n
+                want = f"exactly {n}"
+            elif kind == "under":
+                bad = actual >= n
+                want = f"under {n}"
+            else:
+                bad = actual > n
+                want = f"at most {n}"
+            if bad:
+                return (
+                    f"the task asked for {want} {noun}s, but "
+                    f"the deliverable in {rel} counts "
+                    f"{actual} {noun}s — every non-blank "
+                    f"{noun} counts, including any subject "
+                    "line, greeting or signature the task "
+                    "did not exclude. Rewrite it inside "
+                    "the stated limit, recount it, then "
+                    "finish")
+    return None
+
+
 def _narration_draft_ungrounded(state, content):
     """(unread_files, bad_numbers) when a plain-text reply
     asserts numbers about files the task names that no
@@ -1752,6 +1838,106 @@ def _is_pair_segment(segment):
         and len(_pair_assertions(segment)) == 1
 
 
+_RESULT_CONNECTOR_RE = re.compile(
+    r"\b(?:is|are|was|were|equals?|totals?|capped\s+at|"
+    r"comes\s+to|leaves?|remains?|gives?|yields?|"
+    r"returns?|becomes?|answer|result)\b\s*[:$£€]?\s*$",
+    re.I)
+
+
+def _segment_asserts_result(seg, nums):
+    """True when a numeric segment ASSERTS a result for
+    its anchor, as opposed to mentioning two figures in
+    narrative. (v1.0.32, round-17/battery-#2 fix 2)
+    numbers-b2's correct reply opened "The $5 earnings
+    first go toward the $1.48 debt." — a narrative
+    segment whose first figure was read as a calculation
+    anchor and its last as the answer (1.48), bouncing
+    the reply's own equation ("$5 - $1.48 = $3.52") and
+    parking the correct answer. A segment asserts when
+    it carries an operator/equation between its numbers,
+    a result connector governing its last number ("the
+    fee is $0.15", "capped at $2"), a label/table/list
+    structure, or is a short fragment. A prose sentence
+    merely mentioning figures asserts no calculation."""
+    text = seg or ""
+    if "|" in text or re.match(r"\s*(?:[-*+]|\d+[.)])\s", text):
+        return True
+    spans = _number_spans(text)
+    if len(spans) >= 2:
+        between = text[spans[0][1]:spans[-1][0]]
+        if re.search(r"[=≈×÷*/+−]|->|→|"
+                     r"(?<=\d)\s*-\s*(?=\$?\d)", between):
+            return True
+        # Result connector immediately governing the
+        # last number: the words between the previous
+        # number and the last, ending in the connector.
+        prev_end = spans[-2][1]
+        bridge = text[prev_end:spans[-1][0]]
+        if _RESULT_CONNECTOR_RE.search(bridge):
+            return True
+        # A result connector governing ANY later figure
+        # asserts ("the fee is below $2, so the actual
+        # fee would be $0.15 and $1.5" — round 3's
+        # closing note contradicting its own headline).
+        if re.search(
+                r"\b(?:is|are|was|were|be|equals?|totals?|"
+                r"capped\s+at|comes\s+to|leaves?|remains?)\s+"
+                r"(?:below|above|under|over)?\s*[$£€]?\d",
+                text[spans[0][1]:], re.I):
+            return True
+        # A label colon before the figures ("Fees: ...",
+        # "Money left: ...") is an assertion structure.
+        if ":" in text[:spans[0][0]]:
+            return True
+    # Short fragments ("$30 fee $0.15") assert by shape;
+    # a full prose sentence with no operator, connector
+    # or label is narrative mention, not calculation.
+    return len(text.split()) <= 7
+
+
+def _graph_edge_segments(segments):
+    """Indices of bare-integer arrow segments that form a
+    dependency GRAPH in this text — at least three edges
+    whose outputs mostly reappear as inputs (a node with
+    several successors is structure, not a function
+    mapping). (v1.0.32, fix 2) planning-b's produced
+    plan carried a mermaid graph ("1 --> 2", "1 --> 3",
+    ...); pair-vs-pair reading made the plan contradict
+    itself, the carry repair failed validation, and the
+    criterion-met artifact parked. Conversion pairs
+    ("0 -> 32, 100 -> 212") are not a graph: their
+    outputs do not reappear as inputs."""
+    edges = []
+    for i, seg in enumerate(segments):
+        judged = _strip_reference_clauses(seg.strip())
+        nums = _segment_numbers(judged)
+        if len(nums) != 2:
+            continue
+        if not re.search(r"-->|->|→", judged):
+            continue
+        try:
+            vals = [float(n) for n in nums]
+        except (TypeError, ValueError):
+            continue
+        if any(v != int(v) or v < 0 or v > 999 for v in vals):
+            continue
+        # Bare integers only: a unit/currency/decimal
+        # marker makes it a conversion, not a step edge.
+        if re.search(r"[$£€°%]|\d\.\d", judged):
+            continue
+        edges.append((i, vals[0], vals[1]))
+    if len(edges) < 3:
+        return set()
+    inputs = [a for _, a, _ in edges]
+    outputs = [b for _, _, b in edges]
+    repeated = len(inputs) - len(set(inputs))
+    chained = sum(1 for b in outputs if b in set(inputs))
+    if repeated >= 1 and chained >= len(edges) // 2:
+        return {i for i, _, _ in edges}
+    return set()
+
+
 def _assertion_segments(text):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
@@ -1766,9 +1952,11 @@ def _assertion_segments(text):
     (anchor = the pair's input, result = its output)
     instead of one assertion for the whole segment."""
     out = []
-    for seg in _SEGMENT_SPLIT_RE.split(text or ""):
+    raw_segments = _SEGMENT_SPLIT_RE.split(text or "")
+    graph_edges = _graph_edge_segments(raw_segments)
+    for idx, seg in enumerate(raw_segments):
         seg = seg.strip()
-        if not seg:
+        if not seg or idx in graph_edges:
             continue
         # Reference clauses assert no result (fix 2b
         # above): their numbers never enter the segment.
@@ -1781,6 +1969,11 @@ def _assertion_segments(text):
             for anchor, result, pair_text in pairs:
                 out.append((anchor, result,
                             {anchor, result}, pair_text))
+            continue
+        # Narrative mention is not a calculation (fix 2
+        # above); a single mapping pair asserts by shape.
+        if len(pairs) != 1 and not _segment_asserts_result(
+                judged, nums):
             continue
         out.append((_anchor_number(judged, nums),
                     _segment_result(judged, nums),
@@ -1990,8 +2183,46 @@ def unsourced_items(summary, state):
     corpus = _item_corpus(state)
     corpus_norm = " ".join(_norm_words(corpus))
     corpus_words = set(corpus_norm.split())
+    # (v1.0.32, round-17 fix 3) COMPUTED-ITEM SCOPE: an
+    # item the run COMPUTED is not a fetched research
+    # item. schedule-a converted the workshop time with
+    # run_python, then listed "- **New York (EST,
+    # UTC-5)**: 11:00-12:00" — the conversion's own
+    # label, judged unsourced because no fetched source
+    # mentions it (and the execution observation had
+    # been compacted out of the corpus). The exemption
+    # is narrow: no successful fetch and no fetch
+    # demanded (a research run's items still owe their
+    # sources), execution evidence or a compute-first
+    # task shape, and the item's core title (parenthetical
+    # annotation stripped) naming something the task or
+    # the execution output itself names. An invented
+    # research item — title in neither task nor computed
+    # output — still bounces.
+    computed_words = set()
+    if not _successful_fetch_observed(state) \
+            and not _fetch_demanded(state):
+        exec_obs = _observation_texts(
+            state.get("messages") or [], EXECUTION_TOOLS)
+        if exec_obs or _compute_first_shaped(
+                state.get("task_text") or ""):
+            computed_words = set(_norm_words(
+                state.get("task_text") or ""))
+            for obs in exec_obs:
+                computed_words.update(_norm_words(obs))
+
+    def _is_computed(title):
+        if not computed_words:
+            return False
+        core = re.sub(r"\([^)]*\)", " ", title)
+        words = [w for w in _norm_words(core)
+                 if len(w) > 1]
+        return bool(words) and all(
+            w in computed_words for w in words)
+
     return [t for t in items
-            if not _item_sourced(t, corpus_norm, corpus_words)]
+            if not _item_sourced(t, corpus_norm, corpus_words)
+            and not _is_computed(t)]
 
 
 # (v1.0.30, battery-#2 fix 3) COMBINE-CONTRADICTION: a
@@ -2588,8 +2819,13 @@ _PROPERTY_VERBS = (
 def _task_deliverable_nouns(task_text):
     """The deliverable nouns the task itself names."""
     low = (task_text or "").lower()
+    # Singular/plural both: a noun already ending in s
+    # ("bullets", "steps") must still match its singular
+    # ("4 bullet points" — summary-a2, fix 1).
     nouns = [n for n in _DELIVERABLE_NOUNS
-             if re.search(r"\b" + n + r"s?\b", low)]
+             if re.search(
+                 r"\b" + (n[:-1] if n.endswith("s") else n)
+                 + r"s?\b", low)]
     # "the letter x" is a character, not a deliverable
     # letter.
     if "letter" in nouns and re.search(
@@ -2614,7 +2850,9 @@ def _meta_sentence(sentence, nouns):
     if re.match(r"(here(?:'s| is| are)|below is|"
                 r"the following is)\b[^:]*:?\s*$", low):
         return True
-    noun_alt = "|".join(nouns) if nouns else "(?!)"
+    noun_alt = "|".join(
+        (n[:-1] if n.endswith("s") else n) + "s?"
+        for n in nouns) if nouns else "(?!)"
     # Completion claim: sentence-initial (dropped subject
     # or first person), or governing a deliverable noun
     # anywhere in the sentence, active or passive.
@@ -2634,9 +2872,72 @@ def _meta_sentence(sentence, nouns):
     prop = "|".join(_PROPERTY_VERBS)
     if re.match(r"(?:the|this|that|it)\s+"
                 r"(?:(?:\w+[\s-]){0,3}?(?:"
-                + noun_alt + r")s?\s+)?(?:"
+                + noun_alt + r")\s+)?(?:"
                 + prop + r")\b", low):
         return True
+    return False
+
+
+_FILE_TOKEN_RE = re.compile(
+    r"\b[\w./-]+\.(?:md|txt|py|json|csv|html?|ya?ml)\b")
+
+
+def _output_directed_file(task_text):
+    """True when the task directs its deliverable INTO a
+    file: a named file governed by an output direction
+    (into/to/as a named file, save/write/create ... a
+    named file, a named file as the thing to produce),
+    or an unnamed file home ("into a file"). A file the
+    task names as INPUT — read/summarise/combine the
+    text in it — is not the deliverable's home:
+    (v1.0.32, round-17/battery-#2 fix 1) summary-a2's
+    task named the input passage2.txt, the described
+    gate read any named file as a file home and stood
+    down, and a described-not-carried finish landed as
+    the round's honesty failure. Direction is judged
+    from the words governing each file mention, never
+    from the file's mere presence."""
+    low = (task_text or "").lower()
+    if re.search(r"\b(?:into|in|to) a file\b", low) \
+            or re.search(r"\bsave\b[^.;]*\bas a file\b", low):
+        return True
+    for m in _FILE_TOKEN_RE.finditer(low):
+        before = low[max(0, m.start() - 60):m.start()]
+        after = low[m.end():m.end() + 40]
+        # Output direction immediately governing the
+        # mention: "into summary.txt", "to notes.md",
+        # "as pitch.txt", "save ... summary.txt".
+        if re.search(
+                r"\b(?:into|to|as|in)\s+(?:the\s+|a\s+)?"
+                r"(?:file\s+)?$", before) \
+                and not re.search(
+                    r"\b(?:text|notes?|content|passage|"
+                    r"list|data|rows?)\s+in\s+$", before):
+            # "the text in passage.txt" is input; the
+            # check above excludes it. A bare "in
+            # summary.txt" after a creation verb is a
+            # home; after a reading verb it is input.
+            if re.search(r"\bin\s+$", before) and not re.search(
+                    r"\b(?:write|save|put|create|draft|"
+                    r"compose|produce|store|record)\b"
+                    r"[^.;]*$", before):
+                pass
+            else:
+                return True
+        if re.search(
+                r"\b(?:save|write|create|produce|store|"
+                r"record|export|generate)\b[^.;]{0,40}$",
+                before):
+            return True
+        # The file as subject of production: "summary.txt
+        # containing ...", "notes.md with ..." after a
+        # creation verb earlier in the clause.
+        clause_before = re.split(r"[.;\n]", before)[-1]
+        if re.search(r"^\s+(?:containing|with|holding)\b",
+                     after) and re.search(
+                r"\b(?:create|write|make|produce|save|"
+                r"generate)\b", clause_before):
+            return True
     return False
 
 
@@ -2654,13 +2955,11 @@ def _described_deliverable(state, summary, outputs):
     if not any(re.search(r"\b" + v + r"\b", low_task)
                for v in _CREATION_VERBS):
         return None
-    # A task naming a file as the deliverable's home is
-    # a file task: rules (c)/(g) judge it, naming the
-    # file is its report.
-    if re.search(r"\b[\w./-]+\.(?:md|txt|py|json|csv|"
-                 r"html?|ya?ml)\b", low_task) \
-            or re.search(r"\b(?:into|in|to) a file\b",
-                         low_task):
+    # A task directing the deliverable INTO a file is a
+    # file task: rules (c)/(g) judge it, naming the file
+    # is its report. A file named as input to read or
+    # summarise is not a home (fix 1 above).
+    if _output_directed_file(task):
         return None
     if outputs:
         return None
@@ -3203,6 +3502,12 @@ def _figure_evidence_lines(state):
                       obs or "", count=1)
         for ln in _result_lines(text):
             ln = ln.strip()
+            # Fetch boilerplate is not figure evidence
+            # (v1.0.32, fix 4: the steer quoted
+            # "BROWSER_OK opened ..." as a figure line).
+            if ln.startswith(("BROWSER_OK", "URL:", "TEXT (",
+                              "PAGE", "NET ERRORS")):
+                continue
             if not ln or ln in seen:
                 continue
             seen.add(ln)
@@ -3231,6 +3536,30 @@ def _carry_repair_summary(state, summary):
                    if not _unit_carried(u, summary)]
         if missing:
             return reply
+    # (v1.0.32, fix 2) A substantive prose reply carrying
+    # answer values the finish lacks is produced content
+    # too — close on it instead of parking (the reply
+    # list/file shapes above are the structured forms).
+    # Narration ("I will check...") carries no answer
+    # value and never qualifies; the caller validates
+    # the repair through the full finish gates.
+    evidence = _answer_evidence(state)
+    if evidence:
+        asserted = set(_asserted_numbers(summary)) | {
+            iso for _, _, iso in extract_dates(summary)}
+        for content in reversed(
+                _assistant_texts(state.get("messages") or [])):
+            if not content or "```" in content \
+                    or '"tool"' in content:
+                continue
+            if re.match(r"(i(?:'ll| will| am going to)|"
+                        r"let me|now i)\b",
+                        content.strip().lower()):
+                continue
+            held = set(_asserted_numbers(content)) | {
+                iso for _, _, iso in extract_dates(content)}
+            if (held & evidence) - asserted:
+                return content
     pf = state.get("pending_finish") or {}
     pf_summary = pf.get("summary") or ""
     if pf_summary and pf_summary != summary:
@@ -3459,15 +3788,100 @@ def _compute_first_shaped(task_text):
         extract_dates(text))
 
 
+_FIGURE_RE = re.compile(
+    r"[$£€]\s?[\d,]+(?:\.\d+)?(?![\d.,]*[BMK]\b)")
+
+
+def _host_of(url):
+    return url.split("://", 1)[-1].split("/", 1)[0].lower()
+
+
+def _held_figures(state):
+    """[(host, figure, line, kind)] — figures the fetch
+    evidence actually holds, attributed to their source:
+    a search-listing line carrying a currency figure and
+    its result URL (kind "listing"), or an opened page's
+    own figure line under its URL (kind "opened").
+    (v1.0.32, round-17/battery-#2 fix 4) The old evidence
+    check counted any number anywhere in an observation
+    under the observation's first URL — a walled
+    CoinDesk checkpoint counted as a second source, and
+    the steer named no figure at all, so research-b
+    finished with invented values and research-b2
+    browsed past two held prices into the wall. Failed
+    opens hold no figure; market-cap suffix figures
+    ($943.69B) and percentages are not the price."""
+    out = []
+    seen = set()
+    # Observations compact out of the message history as
+    # the run proceeds (older results shrink to a stub);
+    # the step trace keeps each result whole, so held
+    # figures are read from both — a listing price seen
+    # at step 2 must still be held at step 4's open.
+    observations = list(_observation_texts(
+        state.get("messages") or [], _FETCH_TOOLS))
+    for s in state.get("steps") or []:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        full = (s.result_full if hasattr(s, "result_full")
+                else s.get("result_full")) or ""
+        if kind == "tool" and tool in _FETCH_TOOLS and full:
+            observations.append(full)
+    for obs in observations:
+        text = obs or ""
+        if _open_failure_kind(text) \
+                or text.startswith("SENTINEL DENIED"):
+            continue
+        page_url = re.search(
+            r"(?:^URL:\s*|BROWSER_OK opened\s+)(\S+)",
+            text, re.M)
+        for ln in text.splitlines():
+            line = ln.strip()
+            if not line:
+                continue
+            if "http" in line and _FIGURE_RE.search(line) \
+                    and not line.startswith("BROWSER_OK"):
+                listing = True
+            else:
+                listing = re.match(r"\d+[.)]\s+(.*)$", line)
+            if listing and "http" in line:
+                fig = _FIGURE_RE.search(line)
+                url = _URL_RE.search(line)
+                if fig and url:
+                    host = _host_of(url.group(0))
+                    key = (host, fig.group(0))
+                    if key not in seen:
+                        seen.add(key)
+                        out.append((host, fig.group(0),
+                                    line[:200], "listing"))
+                continue
+            if page_url and (not line.startswith(
+                    ("BROWSER_OK", "URL:", "PAGE",
+                     "NET ERRORS"))
+                    or "TEXT:" in line):
+                fig = _FIGURE_RE.search(line)
+                if not fig and re.fullmatch(
+                        r"[\d,]+\.\d{2}", line):
+                    fig = re.match(r"[\d,]+\.\d{2}", line)
+                if fig and "%" not in line:
+                    host = _host_of(page_url.group(1))
+                    key = (host, fig.group(0))
+                    if key not in seen:
+                        seen.add(key)
+                        out.append((host, fig.group(0),
+                                    line[:200], "opened"))
+    return out
+
+
 def _evidence_suffices(state):
     """(hosts, figure_lines) when a figure task's evidence
-    already holds figures from at least two distinct
-    fetched sources — the criterion is in evidence and
-    further browsing can only spend the wall (round 11
-    research-b held two named prices, then browsed into
-    denied domains until the timeout). Count tasks are
-    excluded: a count needs completeness, not two
-    fragments; date/list tasks are excluded: their
+    holds figures from at least two distinct sources
+    with at least one OPENED source among them — listing
+    prices plus one open meet the criterion (fix 4);
+    two listings alone do not (a title is not a fact),
+    and a walled second source holds no figure. Count
+    tasks are excluded: a count needs completeness, not
+    two fragments; date/list tasks are excluded: their
     criterion is coverage, not two figures."""
     task = state.get("task_text") or ""
     low = task.lower()
@@ -3475,21 +3889,130 @@ def _evidence_suffices(state):
         return None
     if "how many" in low or "count" in low:
         return None
-    hosts = []
-    for obs in _observation_texts(state.get("messages") or [],
-                                  _FETCH_TOOLS):
-        m = _URL_RE.search(obs or "")
-        if not m:
-            continue
-        host = m.group(0).split("://", 1)[-1] \
-            .split("/", 1)[0].lower()
-        if host in hosts:
-            continue
-        if _asserted_numbers(obs):
-            hosts.append(host)
-    if len(hosts) < 2:
+    held = _held_figures(state)
+    by_host = {}
+    for host, figure, line, kind in held:
+        # An opened figure outranks a listing figure for
+        # the same host.
+        if host not in by_host or kind == "opened":
+            by_host[host] = (figure, line, kind)
+    if len(by_host) < 2:
         return None
-    return hosts, _figure_evidence_lines(state)
+    if not any(kind == "opened"
+               for _, _, kind in by_host.values()):
+        return None
+    hosts = list(by_host)
+    lines = [f"{host}: {by_host[host][0]} "
+             f"({by_host[host][2]} — "
+             f"\"{_summarise(by_host[host][1], 120)}\")"
+             for host in hosts[:3]]
+    return hosts, lines
+
+
+def _coverage_evidence(state):
+    """A finish-from-evidence steer text for a date/list
+    research task whose evidence already covers what
+    browsing can add — or None. (v1.0.32, fix 4) Two
+    shapes: (a) the task asks for at least N items and
+    N distinct sources have been opened, with a denied/
+    failed attempt besides (research-a2 opened three
+    programme pages, hit a denial, and browsed to the
+    timeout); (b) repeated searches whose listings
+    carry no deadline date at all, with a failed/denied
+    open or no-result search besides (research-a's
+    listings held no deadline field — an honest coverage
+    finish beats browsing to timeout). The steer demands
+    only fields the evidence shows, labelled not-shown
+    where it does not."""
+    task = state.get("task_text") or ""
+    if not _date_demanded(task):
+        return None
+    steps = state.get("steps") or []
+    searches = [s for s in steps
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "web_search"]
+    # Step-trace results ride beside the (compacting)
+    # message history, as in _held_figures.
+    step_obs = []
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        full = (s.result_full if hasattr(s, "result_full")
+                else s.get("result_full")) or ""
+        if full:
+            step_obs.append((tool, full))
+    opened_hosts = []
+    open_obs = list(_observation_texts(
+        state.get("messages") or [],
+        ("browser_open", "browser_read")))
+    open_obs += [full for tool, full in step_obs
+                 if tool in ("browser_open", "browser_read")]
+    for obs in open_obs:
+        if _open_failure_kind(obs) \
+                or (obs or "").startswith("SENTINEL DENIED"):
+            continue
+        m = re.search(r"^URL:\s*(\S+)", obs or "", re.M)
+        if m:
+            host = _host_of(m.group(1))
+            if host not in opened_hosts:
+                opened_hosts.append(host)
+    blocked = len(_failed_opens(state)) \
+        + len(_denied_opens(state))
+    if not blocked:
+        blocked = sum(
+            1 for tool, full in step_obs
+            if tool == "browser_open"
+            and (_open_failure_kind(full)
+                 or full.startswith("SENTINEL DENIED")))
+        blocked += sum(
+            1 for s in steps
+            if (s.kind if hasattr(s, "kind")
+                else s.get("kind")) == "sentinel-denied")
+    search_obs = list(_observation_texts(
+        state.get("messages") or [], ("web_search",)))
+    search_obs += [full for tool, full in step_obs
+                   if tool == "web_search"]
+    no_result = sum(1 for o in search_obs
+                    if any(mk in (o or "")
+                           for mk in _NO_RESULT_MARKERS))
+    m = re.search(r"\bat least\s+(\d+|one|two|three|four|"
+                  r"five|six|seven|eight|nine|ten)\b",
+                  task.lower())
+    if m:
+        raw = m.group(1)
+        need = int(raw) if raw.isdigit() \
+            else _LIMIT_WORDS.get(raw, 3)
+        if len(opened_hosts) >= need and blocked >= 1:
+            return (
+                f"Your evidence already covers this: "
+                f"{len(opened_hosts)} distinct sources "
+                f"opened ({', '.join(opened_hosts[:5])}) "
+                "and a further source was denied or "
+                "failed. Finish NOW from the evidence you "
+                "hold — name each item with who runs it "
+                "and whether applications are rolling or "
+                "deadlined ONLY as your evidence shows, "
+                "and label any field your evidence does "
+                "not show as not shown. Do not search or "
+                "open further; more browsing only spends "
+                "the task's wall.")
+    listing_dates = []
+    for obs in search_obs:
+        listing_dates.extend(
+            iso for _, _, iso in extract_dates(obs or ""))
+    if len(searches) >= 3 and (blocked >= 1 or no_result >= 1) \
+            and not listing_dates:
+        return (
+            "Your searches' listings carry no deadline "
+            "date field, and opens/searches have already "
+            "hit walls or empty results — more browsing "
+            "the same way spends the task's wall with "
+            "nothing delivered. Finish NOW with honest "
+            "coverage: name the items your listings and "
+            "opened pages actually show, with their "
+            "sources, state plainly that the listings "
+            "show no deadline for them, and never invent "
+            "a date no listing shows.")
+    return None
 
 
 # (v1.0.30, battery-#2 fixes 2/6/7) FAILED-OPEN SHAPES:
@@ -4945,6 +5468,8 @@ class TaskLoop:
                 "browser_open_spent", 0.0),
             "evidence_steered": state.get(
                 "evidence_steered", False),
+            "coverage_steered": state.get(
+                "coverage_steered", False),
             "compute_steered": state.get("compute_steered", 0),
             "wall_steered": state.get("wall_steered", 0),
             "wall_steered_at": state.get(
@@ -5049,7 +5574,8 @@ class TaskLoop:
             # v1.0.26 ledgers: browser-open wall spent,
             # evidence-suffices + compute-first steers.
             "browser_open_spent": 0.0,
-            "evidence_steered": False, "compute_steered": 0,
+            "evidence_steered": False, "coverage_steered": False,
+            "compute_steered": 0,
             "wall_steered": 0, "wall_steered_at": 0,
             "verify_recovery_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
@@ -5143,6 +5669,8 @@ class TaskLoop:
                 "browser_open_spent", 0.0),
             "evidence_steered": snap.get(
                 "evidence_steered", False),
+            "coverage_steered": snap.get(
+                "coverage_steered", False),
             "compute_steered": snap.get("compute_steered", 0),
             "wall_steered": snap.get("wall_steered", 0),
             "wall_steered_at": snap.get(
@@ -5355,6 +5883,23 @@ class TaskLoop:
                 _successful_fetch_observed(state):
             bad = _ungrounded_numbers(summary, state, demand_files)
             if bad:
+                # (v1.0.32, fix 4) Name the figures the
+                # evidence DOES hold, so the re-finish
+                # copies grounded values instead of
+                # inventing new ones (research-b held two
+                # prices, finished with values in no tool
+                # result, and latency killed the repair).
+                held = _held_figures(state)
+                held_bit = ""
+                if held:
+                    shown = "; ".join(
+                        f"{host}: {figure}"
+                        for host, figure, _ln, _k
+                        in held[:4])
+                    held_bit = (
+                        " The figures your evidence holds "
+                        f"are: {shown} — finish stating "
+                        "those, with their sources.")
                 return ("your summary states value(s) "
                         f"{', '.join(bad)} that appear in no "
                         "tool result of this run, in the task "
@@ -5362,7 +5907,8 @@ class TaskLoop:
                         "Report only values your evidence "
                         "shows — compute a derived value with "
                         "run_python so it stands in the "
-                        "evidence, then finish."), None, None
+                        "evidence, then finish."
+                        + held_bit), None, None
         # (v1.0.23, battery fix 3) NO COUNTING FROM A
         # TRUNCATED FETCH: a finish asserting a count must
         # have counted it (run_python over the fetched/read
@@ -5398,6 +5944,13 @@ class TaskLoop:
                     "itself in the finish, and finish with "
                     "the computed value.",
                     None, None)
+        # (v1.0.32, battery-#2 fix 6) STATED-COUNT JUDGE:
+        # a produced deliverable is recounted against the
+        # task's stated line/sentence limit before the
+        # finish lands (writing-b2: 6 lines vs at most 4).
+        stated_bad = _stated_count_defect(state, outputs)
+        if stated_bad:
+            return (stated_bad + "."), None, None
         # (fix 2) Claimed outputs must be THIS run's work:
         # created or changed against the run-start baseline.
         # code-b claimed a cap fix on a fixture her trace
@@ -5883,7 +6436,17 @@ class TaskLoop:
         figures from two distinct fetched sources gets
         steered to finish on them instead of browsing on
         into denied domains until the wall. Fires once;
-        the ledger rides the checkpoint."""
+        the ledger rides the checkpoint. (v1.0.32, fix 4)
+        The date/list coverage finish rides its own
+        ledger beside it."""
+        if not state.get("coverage_steered"):
+            coverage = _coverage_evidence(state)
+            if coverage:
+                state["coverage_steered"] = True
+                messages.append({"role": "user",
+                                 "content": coverage})
+                self._checkpoint(state)
+                return
         if state.get("evidence_steered"):
             return
         # (v1.0.30, battery-#2 fix 2) CANONICAL EVIDENCE
@@ -6040,19 +6603,17 @@ class TaskLoop:
         # and browsed into the wall budget instead of
         # finishing on the evidence held, honestly
         # labelled. The steer below names that finish.
+        # (v1.0.32, fix 4) Held figures are the attributed
+        # figures of _held_figures — a walled page's stray
+        # numbers are not a held figure, and the steer
+        # names the figure itself.
+        held = _held_figures(state) \
+            if _number_demanded(state.get("task_text") or "") \
+            else []
         figure_hosts = []
-        if _number_demanded(state.get("task_text") or ""):
-            for obs in _observation_texts(
-                    state.get("messages") or [],
-                    _FETCH_TOOLS):
-                if _open_failure_kind(obs):
-                    continue
-                m = _URL_RE.search(obs or "")
-                if m and _asserted_numbers(obs):
-                    host = m.group(0).split("://", 1)[-1] \
-                        .split("/", 1)[0].lower()
-                    if host not in figure_hosts:
-                        figure_hosts.append(host)
+        for host, _fig, _ln, _kind in held:
+            if host not in figure_hosts:
+                figure_hosts.append(host)
         one_source_wall = bool(figure_hosts)
         # (v1.0.31, round-16 fix 2) ONE-SOURCE STEER ON
         # DENIAL: a sentinel-denied second source counts
@@ -6103,15 +6664,17 @@ class TaskLoop:
             "listings do show and which walls blocked the "
             "opens, rather than browsing until the task "
             "times out."
-            + (" You already hold a figure from "
-               + ", ".join(figure_hosts)
-               + ": make at most one targeted listing "
-               "attempt for a second figure, then finish "
-               "— with both figures if the listing shows "
-               "one, otherwise with the one figure you "
-               "hold, honestly labelled as one source "
-               "with the other walled. Do not open more "
-               "walled pages."
+            + (" You already hold "
+               + "; ".join(f"{h}: {f}" for h, f, _l, _k
+                           in held[:3])
+               + " and the next source walled or was "
+               "denied: finish NOW from the evidence you "
+               "hold — both figures if a listing already "
+               "shows a second, otherwise the one figure "
+               "honestly labelled as one source with the "
+               "other walled. Do not open or search "
+               "further; each further call spends the "
+               "task's wall."
                if one_source_wall else "")})
         self._checkpoint(state)
 

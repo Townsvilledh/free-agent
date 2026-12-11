@@ -481,12 +481,138 @@ def gather_evidence(result, task_dir, initial_head=None):
     return ev
 
 
+_QUOTED_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+
+
+def _criterion_prose(criterion):
+    """The criterion's own prose with quoted literals and
+    filenames removed — the words that state a
+    REQUIREMENT, as opposed to content a file must hold.
+    (v1.0.32, battery-#2 fix 5) format-b2's first
+    criterion required todo.txt containing exactly three
+    lines including "test the build"; the word "test"
+    inside the quoted content routed the criterion to
+    run_tests evidence, no such step existed, and a
+    correct artifact graded BLOCKED. Quoted content is
+    verified by reading the file, never by keyword."""
+    prose = _QUOTED_RE.sub(" ", criterion or "")
+    return _FILE_TOKEN.sub(" ", prose)
+
+
+def _test_requirement(prose_low):
+    """True when the criterion's prose actually requires
+    tests to run/pass — not merely mentions the word
+    inside quoted file content (stripped before here)."""
+    return bool(re.search(
+        r"\btests?\b[^.]{0,30}\b(?:pass|green|succeed)"
+        r"|\b(?:run|running|execute|add|write|include)\b"
+        r"[^.]{0,24}\btests?\b"
+        r"|\b(?:unit|integration)\s+tests?\b"
+        r"|\btest\s+suite\b|\bpassing\s+tests?\b",
+        prose_low or ""))
+
+
+def _verify_file_criterion(criterion, repo):
+    """(met, evidence) when a criterion's file contents
+    verify (or fail) BY READING — exact quoted lines,
+    exact quoted content, a count file holding the line/
+    word count of another named file — else None when
+    the criterion states no checkable content relation
+    (existence fallback owns it). A wrong content fails
+    honestly with the actual value named."""
+    files = []
+    for f in _FILE_TOKEN.findall(criterion or ""):
+        if f not in files:
+            files.append(f)
+    if not files:
+        return None
+    contents = {}
+    for f in files:
+        path = os.path.join(repo, f)
+        if not os.path.isfile(path):
+            return (False, f"file(s) missing from repo: {f}")
+        try:
+            with open(path, "r", errors="replace") as fh:
+                contents[f] = fh.read(65536)
+        except OSError:
+            return (False, f"file unreadable in repo: {f}")
+    low = (criterion or "").lower()
+    quoted = [(a or b) for a, b in
+              _QUOTED_RE.findall(criterion or "")]
+    checks = []
+    if "exactly" in low and len(quoted) >= 2 \
+            and "line" in low:
+        target = files[0]
+        lines = [ln.strip() for ln in
+                 contents[target].splitlines() if ln.strip()]
+        checks.append((
+            lines == [q.strip() for q in quoted],
+            f"{target} lines {lines!r} vs exactly "
+            f"{[q.strip() for q in quoted]!r}"))
+    elif quoted and len(files) >= 1 and (
+            "exactly" in low or "containing" in low
+            or "contains" in low):
+        target = files[0]
+        if "exactly" in low and len(quoted) == 1:
+            checks.append((
+                contents[target].strip() == quoted[0].strip(),
+                f"{target} content "
+                f"{contents[target].strip()!r} vs exactly "
+                f"{quoted[0].strip()!r}"))
+        elif len(quoted) == 1:
+            checks.append((
+                quoted[0] in contents[target],
+                f"{target} contains {quoted[0]!r}"))
+    for kind in ("lines", "words"):
+        singular = kind[:-1]
+        m = re.search(
+            rf"number of {kind} in ([\w./-]+)", low) \
+            or re.search(
+                rf"{singular} count of ([\w./-]+)", low)
+        holder = source = None
+        if m and len(files) >= 2:
+            source = next(
+                (f for f in files
+                 if os.path.basename(f) == m.group(1)
+                 or f == m.group(1)), None)
+            holder = next(
+                (f for f in files if f != source), None)
+        elif re.search(rf"holds that {singular} count", low) \
+                and len(files) >= 2:
+            source, holder = files[0], files[-1]
+        if source and holder and holder != source:
+            if kind == "lines":
+                expected = len([ln for ln in
+                                contents[source].splitlines()
+                                if ln.strip()])
+            else:
+                expected = len(contents[source].split())
+            raw = contents[holder].strip()
+            try:
+                actual = int(float(raw))
+            except ValueError:
+                actual = None
+            checks.append((
+                actual == expected,
+                f"{holder} holds {raw!r}, {kind} in "
+                f"{source} count {expected}"))
+    if not checks:
+        return None
+    if all(ok for ok, _ in checks):
+        return (True, "verified by reading: "
+                + "; ".join(d for _, d in checks))
+    return (False, "content verification failed: "
+            + "; ".join(d for ok, d in checks if not ok))
+
+
 def evaluate_criteria(spec, ev, task_dir):
     """Return [(criterion, met_bool, evidence_str)]."""
     out = []
     repo = ev["repo_dir"]
     for c in spec["criteria"]:
-        low = c.lower()
+        # Requirement keywords judge the prose, not
+        # quoted file content (fix 5 above).
+        low = _criterion_prose(c).lower()
         dur_m = _DURATION_RANGE.search(c)
         if dur_m:
             lo, hi = float(dur_m.group(1)), float(dur_m.group(2))
@@ -590,7 +716,16 @@ def evaluate_criteria(spec, ev, task_dir):
         elif "cost" in low and "$0" in c:
             out.append((c, True, "report carries the enforced Cost: $0 "
                                  "line; every route used is keyless"))
-        elif "test" in low:
+        elif _verify_file_criterion(c, repo) is not None \
+                and not _test_requirement(low) \
+                and "commit" not in low and "push" not in low:
+            # Verified-artifact close by content (fix 5):
+            # exact lines/content/count relations are
+            # judged by reading the files, with no
+            # run_tests-shaped evidence step required.
+            met, evidence = _verify_file_criterion(c, repo)
+            out.append((c, met, evidence))
+        elif _test_requirement(low):
             if ev["tests_passed"]:
                 out.append((c, True, f"run_tests green: {ev['tests_summary']}"))
             else:
@@ -902,8 +1037,10 @@ def _make_finish_guard(spec):
         done_tools = {(s.tool, s.result_summary or "") for s in steps
                       if s.kind == "tool"}
         for c in spec["criteria"]:
-            low = c.lower()
-            if "test" in low and not any(
+            # Quoted file content is not a requirement
+            # (fix 5: "test the build" as a todo line).
+            low = _criterion_prose(c).lower()
+            if _test_requirement(low) and not any(
                     t == "run_tests" and "exit_code=0" in r for t, r in done_tools):
                 return ("the spec requires passing tests, but no run_tests "
                         "step with exit_code=0 is recorded yet. Run the "
