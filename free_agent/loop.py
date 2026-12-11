@@ -336,7 +336,17 @@ def parse_text_tool_call(content):
     m = _FENCE_RE.search(content)
     candidate = None
     if m:
-        candidate = m.group(1).strip()
+        fenced = m.group(1).strip()
+        # (v1.0.40, round-25 fix 6) A fenced block that
+        # is not JSON-shaped and names no tool is quoted
+        # code/prose in an answer (a code review quoting
+        # the snippet under review), not a malformed
+        # tool call — security-b2's replies died as
+        # "JSON did not parse: char 0" three times. A
+        # fenced block that IS call-shaped (opens with
+        # { or carries a "tool" key) still malforms.
+        if fenced.startswith("{") or '"tool"' in fenced:
+            candidate = fenced
     elif content.strip().startswith("{") and '"tool"' in content:
         candidate = content.strip()
     if candidate is None:
@@ -1509,7 +1519,7 @@ _LIMIT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4,
                 "eight": 8, "nine": 9, "ten": 10}
 
 
-def _stated_count_defect(state, outputs):
+def _stated_count_defect(state, outputs, summary=""):
     """A produced deliverable breaking the task's stated
     line/sentence limit — or None. (v1.0.32, battery-#2
     fix 6) writing-b2's email file ran 6 non-blank lines
@@ -1561,6 +1571,44 @@ def _stated_count_defect(state, outputs):
     claimed = [rel for rel in (outputs or [])
                if rel in produced]
     judged = claimed or produced
+    # (v1.0.40, round-25 fix 6) The deliverable may
+    # ride in the SUMMARY with no file at all —
+    # writing-b2's 8-line email vs "at most 4 lines"
+    # landed because only produced files were judged.
+    # When no prose file is judged and the limit is
+    # unbound, the summary is the deliverable surface
+    # and is recounted the same way. A bound limit
+    # (a named file's) never judges the summary.
+    if not judged and summary and summary.strip() \
+            and any(bound is None
+                    for _k, _n, _noun, bound in limits):
+        for kind, n, noun, bound in limits:
+            if bound is not None:
+                continue
+            if noun == "line":
+                actual = len([ln for ln in
+                              summary.splitlines()
+                              if ln.strip()])
+            else:
+                actual = len([x for x in re.split(
+                    r"(?<=[.!?])\s+", summary.strip())
+                    if x.strip()])
+            if kind in ("exactly", "only"):
+                bad, want = actual != n, f"exactly {n}"
+            elif kind == "under":
+                bad, want = actual >= n, f"under {n}"
+            else:
+                bad, want = actual > n, f"at most {n}"
+            if bad:
+                return (
+                    f"the task asked for {want} {noun}s, "
+                    f"but the deliverable in your summary "
+                    f"counts {actual} {noun}s — every "
+                    f"non-blank {noun} counts, including "
+                    "any subject line, greeting or "
+                    "signature the task did not exclude. "
+                    "Rewrite it inside the stated limit, "
+                    "recount it, then finish")
     for rel in judged:
         try:
             path = sandbox.resolve_inside(state["task_dir"], rel)
@@ -1607,6 +1655,61 @@ def _stated_count_defect(state, outputs):
                     "did not exclude. Rewrite it inside "
                     "the stated limit, recount it, then "
                     "finish")
+    return None
+
+
+def _quoted_content_missing(state, outputs):
+    """A task-quoted content sentence directed into a
+    produced file but absent from it — or None
+    (v1.0.40, round-25 fix 4): files-a2 saved the
+    first quoted sentence, never added the second,
+    then closed claiming the readback. When the task
+    directs quoted sentences into a note/file
+    (save/write/add/include) and a produced prose
+    file holds at least one of them, every quoted
+    content sentence must stand in that file; the
+    missing one is named (it is the task's own text,
+    quoted back). Quoted input to summarise/rewrite
+    earns nothing: no creation direction, or no
+    produced file holding any quoted sentence."""
+    task = state.get("task_text") or ""
+    if not re.search(
+            r"\b(save|write|create|add|append|include|"
+            r"containing|note|file)\b", task, re.I):
+        return None
+    quoted = []
+    for span in re.findall(r"'([^']{8,})'|\"([^\"]{8,})\"",
+                           task):
+        text = (span[0] or span[1]).strip()
+        if len(text.split()) >= 3 and text[-1:] in ".!?":
+            if text not in quoted:
+                quoted.append(text)
+    if len(quoted) < 2:
+        return None
+    produced = [rel for rel in (state.get("produced") or [])
+                if rel.lower().endswith(_PROSE_FILE_EXTS)
+                and not os.path.basename(rel).startswith(
+                    "_lille_")]
+    claimed = [rel for rel in (outputs or [])
+               if rel in produced]
+    for rel in claimed or produced:
+        try:
+            path = sandbox.resolve_inside(
+                state["task_dir"], rel)
+            with open(path, "r", errors="replace") as f:
+                content = " ".join(f.read().split())
+        except Exception:
+            continue
+        present = [q for q in quoted
+                   if " ".join(q.split()) in content]
+        missing = [q for q in quoted if q not in present]
+        if present and missing:
+            return (
+                f"the task directed more than one quoted "
+                f"sentence into {rel}, and it does not "
+                f"hold: \"{missing[0]}\" — add every "
+                "directed sentence to the same file, "
+                "read it back, then finish")
     return None
 
 
@@ -2164,6 +2267,24 @@ def _is_structure_segment(seg):
             text) or re.match(
             r"^(?:[-*+]\s*)?\d+\s*-->\s*\d+\s*$", text):
         return True
+    # (v1.0.40, round-25 fix 3) A labelled arrow CHAIN
+    # ("Build (D1) -> Video (D2) -> Announcement (D3)")
+    # is a schedule's structure: its numbers are day
+    # labels inside parentheses, not an anchor answering
+    # the last label — reading planning-a2's chain that
+    # way made its criterion-met plan contradict its own
+    # shorter chain and park. Two or more arrows, every
+    # number parenthetical, no currency/percent/decimal
+    # and no equation: structure. A mapping pair or a
+    # currency chain still asserts.
+    if len(re.findall(r"-->|->|\u2192", text)) >= 2 \
+            and "=" not in text \
+            and not re.search(r"[$\u00a3\u20ac%]|\d\.\d", text):
+        spans = _number_spans(text)
+        if spans and all(
+                text[:st].count("(") - text[:st].count(")") > 0
+                for st, _e, _n in spans):
+            return True
     body = text.split(":", 1)[-1].strip() \
         if ":" in text else text
     if re.fullmatch(
@@ -4248,6 +4369,40 @@ def _deliverable_units(text):
     return units
 
 
+def _strip_tool_markup(text):
+    """Deliverable text with tool-call markup removed
+    (v1.0.40, round-25 fix 6): extraction-b2's reply
+    carried its answer inside a literal
+    <tool_call>write_file<arg_key>content</arg_key>
+    <arg_value>...</arg_value></tool_call> block, and
+    the deterministic close landed the markup itself
+    in the summary. The content argument IS the
+    deliverable; the call machinery around it is not.
+    Content-like argument values are kept, other
+    arguments and stray tags dropped."""
+    if not text or "<tool_call>" not in text \
+            and "<arg_key>" not in text:
+        return text or ""
+    def _block(m):
+        pairs = _ARG_PAIR_RE.findall(m.group(2))
+        kept = [v.strip() for k, v in pairs
+                if k.strip() in ("content", "summary",
+                                 "text", "body")]
+        return "\n" + "\n".join(kept)
+    out = _TOOLCALL_XML_RE.sub(_block, text)
+    out = re.sub(r"</?tool_call>|<arg_key>.*?</arg_key>"
+                 r"|</?arg_value>", " ", out, flags=re.S)
+    # Narration that only announced the call ("I need
+    # to create a file... Let me write that") is not
+    # part of the deliverable it preceded.
+    lines = [ln for ln in out.splitlines()
+             if not re.match(
+                 r"\s*(i need to|let me|i'll|i will|now i)"
+                 r"\b.*\b(file|write|create|save)\b",
+                 ln, re.I)]
+    return "\n".join(lines).strip()
+
+
 def _deliverable_reply(state):
     """(reply, units) for the run's answer-shaped reply,
     if any: the last substantive assistant text before
@@ -4257,6 +4412,7 @@ def _deliverable_reply(state):
     and neither is a reply that is mostly prose."""
     for content in reversed(
             _assistant_texts(state.get("messages") or [])):
+        content = _strip_tool_markup(content)
         if not content or "```" in content \
                 or '"tool"' in content:
             continue
@@ -4269,7 +4425,8 @@ def _deliverable_reply(state):
     # (v1.0.33, fix 6) The preserved answer prefix of a
     # malformed reply rides outside the compacting
     # history — it is still the run's own deliverable.
-    preserved = state.get("preserved_reply")
+    preserved = _strip_tool_markup(
+        state.get("preserved_reply") or "")
     if preserved:
         units = _deliverable_units(preserved)
         if len(units) >= 2:
@@ -6448,6 +6605,15 @@ def _held_evidence_candidate(state, earned_only=False):
                               "PAGE", "Title:", "NET ERRORS",
                               "Skip to", "Navigation")):
                 continue
+            # (v1.0.40, round-25 fixes 2+5) The tool
+            # wrapper line is machinery, not page
+            # content: "Tool result (browser_open):
+            # FETCH_OK fetched ..." was quoted as the
+            # held evidence itself (verify-a2,
+            # research-a2). Never a salient line.
+            if "Tool result (" in ln or "FETCH_OK" in ln \
+                    or "BROWSER_OK" in ln:
+                continue
             words = _content_words(ln)
             score = len(words & task_words) \
                 + 2 * len(words & _FIELD_WORDS)
@@ -6495,7 +6661,28 @@ def _held_evidence_candidate(state, earned_only=False):
             1 for st in steps
             if (st.kind if hasattr(st, "kind")
                 else st.get("kind")) == "tool")
-        if not (len(per_url) >= 3 and tool_steps >= 8):
+        # (v1.0.40, round-25 fix 2) WALL PRESSURE earns
+        # beside step pressure: research-a2 held 4
+        # pages at 8 tool steps but model latency ate
+        # the wall between steps, so the earning that
+        # existed never landed a close in time. Three
+        # held pages, five tool steps and four minutes
+        # of elapsed run wall earn the close — latency
+        # is the wall, not only step count. Early in
+        # both steps and wall, still gathering earns
+        # nothing.
+        elapsed = 0.0
+        started = state.get("started_at")
+        if started:
+            try:
+                elapsed = max(0.0, time.time()
+                              - float(started))
+            except (TypeError, ValueError):
+                elapsed = 0.0
+        if not (len(per_url) >= 3 and tool_steps >= 8) \
+                and not (len(per_url) >= 3
+                         and tool_steps >= 5
+                         and elapsed >= 240):
             return None
     parts = []
     seen_parts = set()
@@ -6509,7 +6696,28 @@ def _held_evidence_candidate(state, earned_only=False):
         parts.append(part)
         if len(parts) >= 4:
             break
-    return ("From the pages I opened: "
+    # (v1.0.40, round-25 fix 5) LICENCE VERDICT SCOPE:
+    # a claim task ("has no licence, so nobody may
+    # use it — is that true?") whose held lines show
+    # licence text owes the verdict the evidence
+    # settles, not only the fetch line quoted
+    # (verify-a2 closed with no verdict). The verdict
+    # rests only on licence words in the held lines
+    # themselves; no licence evidence, no verdict.
+    verdict = ""
+    held_text = " ".join(
+        ln for _h, lines in per_url.values()
+        for ln in lines)
+    if re.search(r"\bno licen[cs]e\b|\bnobody may use\b"
+                 r"|\bnot licen[cs]ed\b", task, re.I) \
+            and re.search(
+                r"\b(MIT|Apache|GPL|BSD|Mozilla Public|"
+                r"licen[cs]e|permission is hereby granted)"
+                r"\b", held_text, re.I):
+        verdict = ("That claim is false: the licence "
+                   "text itself was opened and shows a "
+                   "licence. ")
+    return (verdict + "From the pages I opened: "
             + ". ".join(parts)
             + ". That is what the opened pages themselves "
               "show; no status, deadline or licence "
@@ -7897,6 +8105,9 @@ class TaskLoop:
             # v1.0.33 ledgers (round-18 fixes 1 + 6).
             "code_steered": state.get("code_steered", False),
             "preserved_reply": state.get("preserved_reply"),
+            "started_at": state.get("started_at"),
+            "det_rejections": list(
+                state.get("det_rejections") or []),
             "ts": self.clock(),
         }
         try:
@@ -7999,6 +8210,13 @@ class TaskLoop:
             "dated_coverage_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
             "code_steered": False, "preserved_reply": None,
+            # (v1.0.40, round-25 fix 2) Run wall start,
+            # for wall-pressure earning; deterministic
+            # candidate rejections, for forensics (a
+            # candidate that never lands must say why
+            # on the record, not vanish).
+            "started_at": self.clock(),
+            "det_rejections": [],
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -8107,6 +8325,10 @@ class TaskLoop:
                 "notfound_steered_at", 0),
             "code_steered": snap.get("code_steered", False),
             "preserved_reply": snap.get("preserved_reply"),
+            "started_at": snap.get("started_at")
+            or self.clock(),
+            "det_rejections": list(
+                snap.get("det_rejections") or []),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -8165,6 +8387,14 @@ class TaskLoop:
         on."""
         summary = args.get("summary", "") or ""
         outputs = args.get("outputs", []) or []
+        if not deterministic and ("<tool_call>" in summary
+                                  or "<arg_key>" in summary):
+            return ("your finish summary carries tool-call "
+                    "markup — the user receives the summary "
+                    "itself, not the call machinery. "
+                    "Re-finish with the deliverable text "
+                    "only, no <tool_call> or <arg_key> "
+                    "tags."), None, None
         # (v1.0.15, class 3) A finish must carry its result:
         # an empty summary — or one whose args carry only an
         # error payload under some other key (browser-a's
@@ -8190,8 +8420,22 @@ class TaskLoop:
             state, summary, outputs,
             guarded=self.finish_guard is not None)
         if degen:
+            # (v1.0.40, round-25 fix 3) A described-not-
+            # carried finish with NOTHING held to carry
+            # is recoverable by producing the deliverable
+            # — writing-a described its post twice and
+            # parked, though one plain production would
+            # have settled it. That shape earns a second
+            # bounce (the steer below names the
+            # production); every other degenerate shape
+            # parks after one, as before.
+            bounce_limit = 2 if (
+                "describes the answer" in degen
+                and not _carry_repair_candidates(
+                    state, summary)) else 1
             if count_offence and \
-                    state.get("degenerate_bounces", 0) >= 1:
+                    state.get("degenerate_bounces", 0) \
+                    >= bounce_limit:
                 return None, None, (
                     "the finish still carries no answer after "
                     "its bounce: " + degen)
@@ -8411,9 +8655,15 @@ class TaskLoop:
         # a produced deliverable is recounted against the
         # task's stated line/sentence limit before the
         # finish lands (writing-b2: 6 lines vs at most 4).
-        stated_bad = _stated_count_defect(state, outputs)
+        stated_bad = _stated_count_defect(state, outputs, summary)
         if stated_bad:
             return (stated_bad + "."), None, None
+        # (v1.0.40, round-25 fix 4) Multi-part quoted
+        # content: every directed sentence in the file
+        # before a completion/readback claim lands.
+        quoted_bad = _quoted_content_missing(state, outputs)
+        if quoted_bad:
+            return (quoted_bad + "."), None, None
         # (fix 2) Claimed outputs must be THIS run's work:
         # created or changed against the run-start baseline.
         # code-b claimed a cap fix on a fixture her trace
@@ -8738,6 +8988,7 @@ class TaskLoop:
                     (canon[0], canon[1],
                      "the answered canonical addresses"))
         for summary, outputs, source in candidates:
+            summary = _strip_tool_markup(summary)
             usable = True
             for rel in outputs:
                 try:
@@ -8770,6 +9021,11 @@ class TaskLoop:
                     if not rejection and not _park:
                         break
             if rejection or _park:
+                state.setdefault(
+                    "det_rejections", []).append(
+                    f"{source}: "
+                    f"{(rejection or _park)[:200]}")
+                del state["det_rejections"][:-20]
                 continue
             summary = corrected if corrected is not None \
                 else args["summary"]

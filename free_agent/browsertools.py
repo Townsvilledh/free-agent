@@ -725,6 +725,33 @@ def _direct_fetch(url, timeout=20):
     if len(raw) > 200_000:
         return None, "body too large for a direct fetch"
     text = raw.decode("utf-8", "replace")
+    # (v1.0.40, round-25 fix 5) A complete body is not
+    # necessarily the canonical content: verify-a2's
+    # licence fetch returned a bot-check interstitial
+    # ("Cookie monster! ... automated check") whole,
+    # and FETCH_OK posed it as licence evidence. A
+    # machine-readable canonical address (.json /
+    # LICENSE) answering HTML with challenge markers —
+    # or HTML at all where JSON/licence text is owed —
+    # is not the source: refuse it and fall through
+    # to the browser/mirror path.
+    low = text[:2000].lower()
+    is_html = ("<!doctype html" in low or "<html" in low
+               or "<meta" in low)
+    challenge = any(m in low for m in (
+        "automated check", "cookie monster",
+        "just a moment", "checking your browser",
+        "verify you are human", "captcha",
+        "bot detection", "enable javascript"))
+    path = urllib.parse.urlparse(url).path.lower()
+    if challenge:
+        return None, "bot-check interstitial, not the source"
+    if is_html and path.endswith(".json"):
+        return None, "HTML where JSON was owed"
+    if is_html and path.endswith("/license") and not any(
+            w in low for w in ("licence", "license",
+                               "permission is hereby")):
+        return None, "HTML where licence text was owed"
     out = [f"FETCH_OK fetched {url} (direct fetch of the "
            f"canonical address — the browser was not "
            f"needed)", f"URL: {final}"]

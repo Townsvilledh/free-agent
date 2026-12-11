@@ -73,7 +73,11 @@ MAX_STREAM_CONTINUATIONS = 3
 # v1.0.15 (class 1): how many times one call may wait out a
 # near route recovery in-run before returning its queued
 # result (see Router.route_wait_budget).
-MAX_ROUTE_WAITS = 2
+MAX_ROUTE_WAITS = 3
+# (v1.0.40, round-25 fix 1) Cumulative in-run wait cap
+# per call: waits may cover a base cooldown (60s) and
+# a burst recovery, never the whole task wall.
+MAX_ROUTE_WAIT_TOTAL = 180.0
 
 # Groq's edge rejects the default Python urllib User-Agent with an
 # HTTP 403 (live-verified 2026-11-26 via the hostkeys bridge: a valid
@@ -215,7 +219,7 @@ class Router:
         # MAX_ROUTE_WAITS waits per call, and a re-walk that
         # comes back queued with no later retry_at than the
         # one just waited out is never waited on again.
-        self.route_wait_budget = 40.0
+        self.route_wait_budget = 90.0
         self.cooldowns = {}                               # provider -> unlock ts
         self.fail_counts = {}                             # provider -> consecutive failures (v0.12 health: escalates the cooldown; a success clears it)
         self.call_log = {}                                # provider -> [call ts] inside the budget window (v1.0.22 per-route budgeting)
@@ -446,7 +450,10 @@ class Router:
         if key:
             req.add_header("Authorization", "Bearer " + key)
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            # (v1.0.40, round-25 fix 1) A hanging route must
+            # not burn 120s of the task wall per walk in a
+            # collapse; 60s is generous for a completion.
+            with urllib.request.urlopen(req, timeout=60) as r:
                 payload = json.loads(r.read().decode())
                 return r.status, payload["choices"][0]["message"], None
         except urllib.error.HTTPError as e:
@@ -502,6 +509,15 @@ class Router:
             cd = _seconds_to_utc_midnight(self.clock())
         else:
             cd = provider.cooldown_seconds * (2 ** min(fails - 1, 3))
+            if status == 0:
+                # (v1.0.40, round-25 fix 1) A transport
+                # failure is not a quota signal: escalating
+                # its rest to 8 minutes locks the primary
+                # out long after a burst clears (kilo
+                # http-0 x28, cooldown-skip x36). Cap the
+                # transport rest at twice the base; quota
+                # statuses keep the full escalation.
+                cd = min(cd, provider.cooldown_seconds * 2)
         unlock = self.clock() + cd
         self.cooldowns[provider.name] = unlock
         return unlock
@@ -627,12 +643,30 @@ class Router:
         as the Fallback Law already prescribes."""
         if not result.get("queued") or waits >= MAX_ROUTE_WAITS:
             return False
-        retry_at = result.get("retry_at") or 0
+        retry_at = result.get("earliest_unlock") \
+            or result.get("retry_at") or 0
         if retry_at in waited_for:
             return False
         delay = retry_at - self.clock()
-        if delay <= 0 or delay > self.route_wait_budget:
+        # (v1.0.40, round-25 fix 1) RECOVERY ALREADY DUE:
+        # a walk that burned minutes on transport
+        # timeouts can end with its earliest unlock
+        # already in the past — the routes it names have
+        # recovered, but delay<=0 parked the task as
+        # waiting_route with a past retry_at (code-a2,
+        # summary-a2: 0-1 steps, whole task lost). Re-walk
+        # immediately instead; the wait count bounds it.
+        if delay <= 0:
+            self.audit.append(
+                RouteEvent("none", category, "route-rewalk"))
+            return True
+        if delay > self.route_wait_budget:
             return False
+        if getattr(self, "_wait_total", 0.0) + delay \
+                > MAX_ROUTE_WAIT_TOTAL:
+            return False
+        self._wait_total = getattr(
+            self, "_wait_total", 0.0) + delay
         self.audit.append(RouteEvent("none", category, "route-wait"))
         self.sleeper(delay + 0.05)
         return True
@@ -649,6 +683,7 @@ class Router:
         retried — the caller only sees the queued result when
         recovery is genuinely minutes away."""
         waits, waited_for = 0, []
+        self._wait_total = 0.0
         while True:
             result = self._complete_walk(
                 messages, tools=tools, category=category,
@@ -656,7 +691,8 @@ class Router:
             if not self._wait_out_recovery(result, category, waits,
                                            waited_for):
                 return result
-            waited_for.append(result.get("retry_at") or 0)
+            waited_for.append(result.get("earliest_unlock")
+                              or result.get("retry_at") or 0)
             waits += 1
 
     def _complete_walk(self, messages, tools=None, category="task", private=False,
@@ -789,7 +825,15 @@ class Router:
                 "instead."
             )
         self.audit.append(RouteEvent("none", category, "queued-all-routes-down"))
-        return {"provider": None, "text": text, "queued": True, "retry_at": earliest}
+        # (v1.0.40, round-25 fix 1) A queued result never
+        # carries a past retry_at: the scheduler would
+        # spin or the record would lie about when work
+        # resumes. The in-run re-walk above probes a due
+        # recovery first; what still queues resumes in
+        # the future.
+        return {"provider": None, "text": text, "queued": True,
+                "earliest_unlock": earliest,
+                "retry_at": max(earliest, self.clock() + 5)}
 
     def chat(self, messages, category="public", private=False, override_privacy=False):
         """Route one request, with refusal recovery (v0.2.1) and
@@ -869,6 +913,7 @@ class Router:
         queued with a near recovery — same contract as
         complete()."""
         waits, waited_for = 0, []
+        self._wait_total = 0.0
         while True:
             result = self._chat_walk(messages, category=category,
                                      private=private,
@@ -877,7 +922,8 @@ class Router:
             if not self._wait_out_recovery(result, category, waits,
                                            waited_for):
                 return result
-            waited_for.append(result.get("retry_at") or 0)
+            waited_for.append(result.get("earliest_unlock")
+                              or result.get("retry_at") or 0)
             waits += 1
 
     def _chat_walk(self, messages, category="public", private=False, override_privacy=False,
