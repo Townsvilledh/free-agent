@@ -131,10 +131,11 @@ class DescribedDeliverableTests(unittest.TestCase):
             "once the ovens are in.", []))
 
     def test_produced_draft_stands_down(self):
-        # Scope guard: a deliverable the run DID produce
-        # (reply draft, tool-call draft) is judged by
-        # the carry/length gates, not this one — the
-        # round-10/14 stated-length shape.
+        # (v1.0.36, round-21 fix 1) Superseded scope: a
+        # draft held only in a reply/tool call no longer
+        # stands this gate down — the described-only
+        # summary bounces and the bounce offers the held
+        # draft. Carrying it in the summary passes.
         state = _state(
             "Draft one post announcing the garden "
             "opening.",
@@ -142,10 +143,16 @@ class DescribedDeliverableTests(unittest.TestCase):
                        "content": "Our garden opens "
                                   "Saturday — bring "
                                   "gloves and tea."}])
-        self.assertIsNone(_described_deliverable(
+        got = _described_deliverable(
             state,
             "Drafted a post (199 characters) about "
-            "the garden.", []))
+            "the garden.", [])
+        self.assertIsNotNone(got)
+        self.assertIn("Our garden opens Saturday", got)
+        self.assertIsNone(_described_deliverable(
+            state,
+            "Our garden opens Saturday — bring gloves "
+            "and tea.", []))
         state2 = _state(
             "Write the letter x into a file")
         self.assertIsNone(_described_deliverable(

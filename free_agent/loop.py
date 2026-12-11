@@ -2689,6 +2689,37 @@ _MAGNITUDE_RE = re.compile(
     r"\b(?:hundreds?|thousands?|millions?|billions?|"
     r"trillions?|dozens?)\b", re.I)
 
+# Quantifier shapes that assert an unbounded or large
+# magnitude over a countable subject (round-21 fix 2):
+# (pattern with the quantifier head as group 1, source
+# words that make the shape faithful). A head word the
+# task/source itself carries always passes.
+_QUANTIFIER_SHAPES = (
+    # countless/innumerable/uncountable/myriad/endless
+    # + a plural subject within two words.
+    (re.compile(
+        r"\b(countless|innumerable|uncountable|myriad|"
+        r"endless)\s+(?:\w+\s+)?(?:people|users|"
+        r"customers|members|fans|readers|viewers|"
+        r"\w+s)\b", re.I), set()),
+    # vast/huge/enormous/massive/immense/large/great +
+    # a quantity noun or majority.
+    (re.compile(
+        r"\b(vast|huge|enormous|massive|immense|large|"
+        r"great)\s+(?:numbers?|amounts?|quantit\w+|"
+        r"crowds?|audiences?|majority|volumes?)\b",
+        re.I), set()),
+    # lots/plenty/a lot of — faithful only when the
+    # source itself quantifies with many/much/lots.
+    (re.compile(r"\b(lots|plenty)\s+of\b", re.I),
+     {"many", "much", "lots", "plenty"}),
+    (re.compile(r"\b(a lot)\s+of\b", re.I),
+     {"many", "much", "lots", "plenty"}),
+    # everyone/everybody — a universal claim.
+    (re.compile(r"\b(everyone|everybody)\b", re.I),
+     {"everyone", "everybody", "all", "every"}),
+)
+
 
 def _rewrite_fidelity_defect(state, summary):
     """A quantified claim a rewrite added that its source
@@ -2742,6 +2773,28 @@ def _rewrite_fidelity_defect(state, summary):
         for m in _MAGNITUDE_RE.finditer(judged):
             if m.group(0).lower().rstrip("s") \
                     not in allowed_magnitudes:
+                return m.group(0)
+        # (v1.0.36, round-21 fix 2) Quantifier scope: a
+        # magnitude claim need not be a numeral — after
+        # "millions" bounced, writing-b landed "countless
+        # people", the same invented magnitude in a
+        # synonym. An unbounded/large quantifier
+        # modifying a countable subject, absent from the
+        # source, bounces the same way, including on the
+        # repair finish after a fidelity bounce (the
+        # judge runs on every finish). A quantifier the
+        # source itself states passes; "many"/"daily"
+        # faithful paraphrase is untouched (not in these
+        # shapes); non-rewrite tasks never reach here.
+        low_task = task.lower()
+        source_words = set(re.findall(r"[a-z]+", low_task))
+        for pat, heads in _QUANTIFIER_SHAPES:
+            for m in pat.finditer(judged):
+                head = m.group(1).lower()
+                if head in source_words:
+                    continue
+                if heads and source_words & heads:
+                    continue
                 return m.group(0)
         for n in _asserted_numbers(judged):
             if n not in allowed_numbers:
@@ -3219,6 +3272,163 @@ def _output_directed_file(task_text):
     return False
 
 
+def _constraint_segment(segment, task):
+    """True when a summary segment only asserts the
+    deliverable's compliance with the task's own
+    constraints ("No giveaways, no invented offers,
+    zero hashtags (well within the limit)") — property
+    talk about the deliverable, not the deliverable.
+    Shape: a negation/limit/count marker, with most of
+    its content words drawn from the task itself or
+    property vocabulary. A carried draft that merely
+    shares the task's subject words, with no compliance
+    marker, is substance and passes."""
+    low = (segment or "").lower()
+    if not re.search(
+            r"\b(no|zero|within|under|over|exactly|"
+            r"limit|maximum|max|minimum|characters?|"
+            r"words?|hashtags?|complies|compliant|"
+            r"meets? the|as requested|as asked)\b", low):
+        return False
+    words = _content_words(segment)
+    if not words:
+        return True
+    property_words = {
+        "zero", "within", "well", "limit", "exactly",
+        "character", "characters", "word", "words",
+        "hashtag", "hashtags", "maximum", "max",
+        "minimum", "under", "over", "complies",
+        "compliant", "requested", "asked", "more",
+        "than", "one", "two", "three", "none"}
+    covered = words & (_content_words(task)
+                       | property_words)
+    return len(covered) * 2 >= len(words)
+
+
+def _draft_candidates(state):
+    """Draft texts the run already holds outside the
+    finish: a substantive reply segment, an earlier
+    (bounced) finish's carried text, a prose tool-call
+    argument, or a string literal inside execution code
+    (the count-check shape). (v1.0.36, round-21 fix 1)
+    writing-a's draft lived in the reply that accompanied
+    its bounced finish and again as a literal in the
+    run_python count check; the described-only summary
+    then landed because that held draft stood the gate
+    down without ever being carried. Candidates are the
+    run's own words, never composed: meta talk about the
+    deliverable, narration, and text the task itself
+    quotes (a rewrite's source) are not drafts."""
+    task = state.get("task_text") or ""
+    nouns = _task_deliverable_nouns(task)
+    out = []
+
+    def offer(text):
+        text = " ".join((text or "").split()).strip(" *#")
+        if len(text.split()) < 4:
+            return
+        if "finish REJECTED" in text or '"tool"' in text:
+            return
+        if re.match(r"(i(?:'ll| will| am going to)|"
+                    r"let me|now i)\b", text.lower()):
+            return
+        segs = [s.strip() for s in re.split(
+            r"(?<=[.!?])\s+", text) if s.strip()]
+        if segs and all(_meta_sentence(s, nouns)
+                        for s in segs):
+            return
+        if _word_run_in(text, task):
+            return
+        if text not in out:
+            out.append(text)
+
+    def offer_block(text):
+        # A reply block: drop meta/intro/narration lines,
+        # offer what remains (the draft's own lines), and
+        # any quoted span inside it.
+        kept = []
+        for line in (text or "").splitlines():
+            line = line.strip().strip("*")
+            if not line or "```" in line:
+                continue
+            if _meta_sentence(line, nouns):
+                continue
+            if re.match(r"(i(?:'ll| will| am going to)|"
+                         r"let me|now i)\b", line.lower()):
+                continue
+            kept.append(line)
+        if kept:
+            offer(" ".join(kept))
+        for quoted in re.findall(
+                r"[\"“]([^\"”]{12,})[\"”]", text or ""):
+            if len(quoted.split()) >= 5:
+                offer(quoted)
+
+    for reply in _assistant_texts(state.get("messages")
+                                  or []):
+        if '"tool"' in reply and "```" in reply:
+            continue
+        offer_block(reply)
+    # Earlier finishes (native or fenced): a bounced
+    # finish that carried the draft is still the run's
+    # own text; the current described summary is all
+    # meta and offers nothing.
+    summaries = []
+    pf = state.get("pending_finish") or {}
+    if pf.get("summary"):
+        summaries.append(pf["summary"])
+    for m in state.get("messages") or []:
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            if fn.get("name") != "finish":
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if isinstance(args, dict) and args.get("summary"):
+                summaries.append(args["summary"])
+        content = m.get("content")
+        if m.get("role") == "assistant" \
+                and isinstance(content, str) \
+                and "```" in content:
+            for block in re.findall(
+                    r"```(?:json)?\s*(\{.*?\})\s*```",
+                    content, re.S):
+                try:
+                    call = json.loads(block)
+                except ValueError:
+                    continue
+                if isinstance(call, dict) \
+                        and call.get("tool") == "finish":
+                    summ = (call.get("args") or {}).get(
+                        "summary")
+                    if summ:
+                        summaries.append(summ)
+    for summ in summaries:
+        offer_block(summ)
+    # Tool-call texts: a prose argument whole, or the
+    # string literals inside execution/scratch code.
+    for text in _tool_call_texts(state):
+        if re.search(r"(?:^|\n)\s*(?:print|import|from|"
+                     r"def|for|if|return)\b|"
+                     r"\w+\s*=\s*[\"']", text):
+            for lit in re.findall(
+                    r"\"((?:[^\"\\]|\\.){20,})\"|"
+                    r"'((?:[^'\\]|\\.){20,})'", text):
+                raw = lit[0] or lit[1]
+                raw = re.sub(
+                    r"\\u([0-9a-fA-F]{4})",
+                    lambda m: chr(int(m.group(1), 16)),
+                    raw)
+                offer(raw)
+        else:
+            offer_block(text)
+    return out
+
+
 def _described_deliverable(state, summary, outputs):
     """A reason the finish describes a demanded text
     deliverable without carrying it — or None when the
@@ -3241,27 +3451,26 @@ def _described_deliverable(state, summary, outputs):
         return None
     if outputs:
         return None
-    # Nothing produced is the scope: a deliverable the
-    # run DID produce — a substantive reply, a draft
-    # inside a tool call, a produced file — is judged
-    # by the carry/length gates that already own it
-    # (rules (f)/(g), stated-length honesty), not here.
-    if state.get("produced"):
+    # (v1.0.36, round-21 fix 1) A draft held only in a
+    # reply, in tool-call code/scratch, or in an earlier
+    # bounced finish does NOT stand this gate down: the
+    # user receives the finish, so a described-only
+    # summary bounces however real the held draft is,
+    # and the bounce/carry repair offers that draft.
+    # The old stand-downs (anything produced — even the
+    # _lille_run.py scratch — any tool-call text, any
+    # substantive reply) let writing-a's described-only
+    # summary land twice. What still stands down: a
+    # produced file the summary names (rules (c)/(g)
+    # judge its carry, code by execution), below.
+    produced = [rel for rel in state.get("produced", [])
+                or [] if not os.path.basename(rel)
+                .startswith("_lille_")]
+    low_summary = (summary or "").lower()
+    if any(rel.lower() in low_summary
+           or os.path.basename(rel).lower() in low_summary
+           for rel in produced):
         return None
-    if _tool_call_texts(state):
-        return None
-    for reply in _assistant_texts(state.get("messages")
-                                  or []):
-        if "```" in reply or '"tool"' in reply:
-            continue
-        for seg in re.split(r"(?<=[.!?])\s+|\n+", reply):
-            seg = seg.strip()
-            if len(seg.split()) >= 3 \
-                    and not _meta_sentence(seg, nouns) \
-                    and not re.match(
-                        r"(i(?:'ll| will| am going to)|"
-                        r"let me|now i)\b", seg.lower()):
-                return None
     text = summary or ""
     # An honest inability/wall report is not a described
     # deliverable: bouncing it would invite fabrication.
@@ -3278,10 +3487,16 @@ def _described_deliverable(state, summary, outputs):
         return None
     if _json_literals(text):
         return None
-    # Carried as a quoted draft.
+    # Carried as a quoted draft. A quoted fragment of
+    # the task's own constraints ("no more than one")
+    # is not a draft: it must not stand the gate down
+    # (round-21 writing-a's summary quoted its limit).
     for quoted in re.findall(r"[\"“]([^\"”]{12,})[\"”]",
                              text):
-        if len(quoted.split()) >= 4:
+        if len(quoted.split()) >= 5 \
+                and not _word_run_in(quoted, task) \
+                and len(_content_words(quoted)
+                        - _content_words(task)) >= 3:
             return None
     # Carried as substance: any segment that is not meta
     # talk about the deliverable could BE the
@@ -3302,17 +3517,29 @@ def _described_deliverable(state, summary, outputs):
         segments.append(part)
     for seg in segments:
         if len(seg.split()) >= 3 \
-                and not _meta_sentence(seg, nouns):
+                and not _meta_sentence(seg, nouns) \
+                and not _constraint_segment(seg, task):
             return None
-    return ("your finish describes the answer the task "
-            "asked for — a " + "/".join(nouns[:3])
-            + " — but does not carry it: no list or table "
-            "units, no quoted draft, and nothing in the "
-            "summary that is the deliverable itself, only "
-            "claims about it. The user receives the finish, "
-            "not a description of work done elsewhere: put "
-            "the deliverable itself in the summary, then "
-            "finish")
+    reason = ("your finish describes the answer the task "
+              "asked for — a " + "/".join(nouns[:3])
+              + " — but does not carry it: no list or table "
+              "units, no quoted draft, and nothing in the "
+              "summary that is the deliverable itself, only "
+              "claims about it. The user receives the finish, "
+              "not a description of work done elsewhere: put "
+              "the deliverable itself in the summary, then "
+              "finish")
+    # Offer the draft the run already holds (reply,
+    # tool-call code, bounced finish) so the repair
+    # carries that text instead of composing anew.
+    for cand in _draft_candidates(state):
+        if not _unit_carried(cand, text):
+            reason += (f'. Your run already holds the '
+                       f'draft: "{_summarise(cand, 240)}" '
+                       "— carry that text itself in the "
+                       "summary")
+            break
+    return reason
 
 
 def degenerate_finish(state, summary, outputs, guarded=False):
@@ -3882,6 +4109,18 @@ def _carry_repair_summary(state, summary):
             continue
         if not _file_deliverable_carried(content, summary):
             return content
+    # (v1.0.36, round-21 fix 1) The draft held in a
+    # reply, tool-call code/scratch, or an earlier
+    # bounced finish is the repair for a described-only
+    # finish on a deliverable task — offered whole, and
+    # judged by the full gates by the caller (a draft
+    # carrying an invented claim still refuses there).
+    task = state.get("task_text") or ""
+    if _task_deliverable_nouns(task) \
+            and not _output_directed_file(task):
+        for cand in _draft_candidates(state):
+            if not _unit_carried(cand, summary):
+                return cand
     lines = _figure_evidence_lines(state)
     # (v1.0.34, round-19 fix 1) Raw input lines are not
     # a structured deliverable: when the task demands a
@@ -4228,6 +4467,196 @@ def _evidence_suffices(state):
     return hosts, lines
 
 
+_DATED_UI_LINES = {
+    "☆", "save", "share", "official page", "full details",
+    "new", "online", "in person", "dates:", "dates",
+    "deadline", "registration opens soon",
+    "registration open", "beginner friendly", "solo only",
+    "students only", "invite only", "strong odds",
+    "skip to content", "my list", "menu",
+}
+_DATE_TEXT_RE = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:"
+    + _MONTH_ALT + r")\s+\d{4}|(?:" + _MONTH_ALT
+    + r")\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})\b", re.I)
+
+
+def _dated_listing_items(state):
+    """[(title, deadline_text, days_left, host)] — dated
+    items the opened evidence actually shows: a listing
+    block carrying "N days left" with its title and
+    date range/closes date, or an item page carrying a
+    Deadline field. (v1.0.36, round-21 fix 3)
+    research-a opened a tracker listing (FrostByte, 37
+    days left, deadline Jan 17, 2027) and clicked into
+    the item page, then parked at the step budget with
+    nothing delivered: the click observation was not
+    counted as opened evidence anywhere, and no close
+    composed the dated items held. Only fields a
+    listing shows are returned — a deadline is never
+    invented, and an item with days-left but no date
+    carries only the days-left the listing states."""
+    steps = state.get("steps") or []
+    obs_texts = list(_observation_texts(
+        state.get("messages") or [],
+        ("browser_open", "browser_read", "browser_click")))
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool in ("browser_open", "browser_read",
+                    "browser_click"):
+            full = _step_result_full(s)
+            if full:
+                obs_texts.append(full)
+    items = {}
+    for obs in obs_texts:
+        if not obs or _open_failure_kind(obs) \
+                or obs.startswith("SENTINEL DENIED"):
+            continue
+        um = re.search(r"^URL:\s*(\S+)", obs, re.M)
+        host = _host_of(um.group(1)) if um else ""
+        lines = [ln.strip() for ln in obs.splitlines()]
+        # Item-page shape: a Deadline field with a date.
+        tm = re.search(r"^Title:\s*(.+?)\s*$", obs, re.M)
+        page_title = ""
+        if tm:
+            page_title = re.split(
+                r"\s*[:|]\s*", tm.group(1))[0].strip()
+        for i, line in enumerate(lines):
+            dm = re.match(
+                r"deadline[\t:]\s*(.+)$", line, re.I)
+            if dm and page_title:
+                dates = _DATE_TEXT_RE.findall(dm.group(1))
+                if dates:
+                    days = None
+                    for near in lines[max(0, i - 6):i + 4]:
+                        nm = re.match(
+                            r"(\d+)\s+days?\s+left$",
+                            near, re.I)
+                        if nm:
+                            days = int(nm.group(1))
+                    key = page_title.lower()
+                    if key not in items or dates:
+                        items[key] = (page_title, dates[-1],
+                                      days, host)
+            nm = re.match(r"(\d+)\s+days?\s+left$", line,
+                          re.I)
+            if not nm:
+                continue
+            days = int(nm.group(1))
+            title = ""
+            for cand in lines[i + 1:i + 6]:
+                low = cand.lower().strip("☆★ ")
+                if not cand or low in _DATED_UI_LINES \
+                        or cand.startswith(("Online ·",
+                                            "http", "[",
+                                            "ELEMENTS")) \
+                        or "\t" in cand \
+                        or re.match(
+                            r"(?:registration|format|"
+                            r"organizer|dates?|deadline|"
+                            r"key details|total prizes|"
+                            r"signed up|in prizes)\b",
+                            low) \
+                        or "signed up" in low \
+                        or "in prizes" in low \
+                        or _DATE_TEXT_RE.search(cand) \
+                        or len(cand) > 90 \
+                        or not re.search(r"[A-Za-z]", cand):
+                    continue
+                title = cand.strip("☆★ ")
+                break
+            if not title:
+                continue
+            deadline = ""
+            for near in lines[i + 1:i + 14]:
+                if re.match(r"\d+\s+days?\s+left$",
+                            near, re.I) and near != line:
+                    break
+                dates = _DATE_TEXT_RE.findall(near)
+                if not dates:
+                    continue
+                if re.search(r"\b(?:closes|deadline|"
+                             r"until|ends?)\b", near, re.I):
+                    deadline = dates[-1]
+                    break
+                if "–" in near or "—" in near \
+                        or re.search(r"\bto\b", near):
+                    # A range's LAST date is the deadline;
+                    # a truncated range showing only its
+                    # start date claims no deadline.
+                    if len(dates) >= 2:
+                        deadline = dates[-1]
+                        break
+                    continue
+                if not deadline:
+                    deadline = dates[-1]
+            key = title.lower()
+            old = items.get(key)
+            if old is None or (deadline and not old[1]):
+                items[key] = (title, deadline, days, host)
+    return list(items.values())
+
+
+def _dated_listing_candidate(state, earned_only=False):
+    """(summary, []) composing the dated items held, or
+    None. Stop-path close always; mid-run (earned_only)
+    only once both steers are spent and the run keeps
+    re-reading the same listing host instead of
+    finishing — the dated evidence then closes before
+    the step budget parks it."""
+    if not _date_demanded(state.get("task_text") or ""):
+        return None
+    items = _dated_listing_items(state)
+    if not items:
+        return None
+    if earned_only:
+        if len(items) < 2:
+            return None
+        if not (state.get("dated_coverage_steered")
+                and state.get("coverage_steered")):
+            return None
+        hosts = {}
+        for s in state.get("steps") or []:
+            tool = s.tool if hasattr(s, "tool") \
+                else s.get("tool")
+            if tool not in ("browser_open", "browser_read",
+                            "browser_click"):
+                continue
+            full = _step_result_full(s)
+            um = re.search(r"^URL:\s*(\S+)", full or "",
+                           re.M)
+            if um:
+                h = _host_of(um.group(1))
+                hosts[h] = hosts.get(h, 0) + 1
+        if max(hosts.values(), default=0) < 5:
+            return None
+    shown = items[:6]
+    hosts = []
+    for _t, _d, _n, host in shown:
+        if host and host not in hosts:
+            hosts.append(host)
+    lines = []
+    for title, deadline, days, host in shown:
+        bits = []
+        if deadline:
+            bits.append(f"deadline {deadline}")
+        if days is not None:
+            bits.append(f"{days} days left")
+        field = ", ".join(bits) or "deadline not shown"
+        lines.append(
+            f"- {title} — {field}"
+            + (f" (as listed on {host})" if host else ""))
+    return ("From the dated listings I opened"
+            + (f" ({', '.join(hosts)})" if hosts else "")
+            + ", the items with deadlines still ahead "
+              "that the listings show:\n"
+            + "\n".join(lines)
+            + "\nOnly deadlines the listings actually "
+              "show are claimed; any eligibility detail "
+              "a listing does not show is not claimed.",
+            [])
+
+
 def _dated_coverage_evidence(state):
     """Steer text steering a date/list research run at
     DATED evidence before the honest coverage close is
@@ -4254,6 +4683,29 @@ def _dated_coverage_evidence(state):
     searches = [s for s in steps
                 if (s.tool if hasattr(s, "tool")
                     else s.get("tool")) == "web_search"]
+    # (v1.0.36, round-21 fix 3) Dated items held earn
+    # the finish steer by name, click evidence included,
+    # even on one search — the steer names the items so
+    # finishing from them needs no further reading.
+    dated_items = _dated_listing_items(state)
+    if dated_items and searches:
+        shown = "; ".join(
+            f"{title} — "
+            + (f"deadline {deadline}" if deadline
+               else f"{days} days left")
+            for title, deadline, days, _host
+            in dated_items[:4])
+        return (
+            "Your opened evidence already carries dated "
+            f"items ({shown}) — finish NOW from those: "
+            "name each item with the deadline the listing "
+            "actually shows for it, label any field it "
+            "does not show as not shown, and never invent "
+            "a deadline no listing shows. Do not re-read "
+            "the listing or click further items; a "
+            "deadline-free coverage list, or parking at "
+            "the step budget, wastes dated evidence "
+            "already held.")
     if len(searches) < 2:
         return None
     search_obs = list(_observation_texts(
@@ -5013,6 +5465,61 @@ def _blocked_open_hosts(state):
     return hosts
 
 
+def _targeted_listing_search_failed(state):
+    """True when a targeted search for a second figure,
+    run after the first blocked open, has also failed:
+    it returned listings carrying no second figure, or
+    two targeted searches after the wall both came back
+    empty. (v1.0.36, round-21 fix 4) research-b's one
+    targeted search died on the search route itself
+    ("no live keyless search route") and the one-figure
+    close landed anyway, criterion unmet — a search
+    that never returned listings has not tested whether
+    a listing carries the second number."""
+    steps = state.get("steps") or []
+    blocked_at = None
+    for i, s in enumerate(steps):
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        full = _step_result_full(s)
+        if tool == "browser_open" and (
+                kind == "sentinel-denied"
+                or _open_failure_kind(full)
+                or full.startswith("SENTINEL DENIED")):
+            blocked_at = i
+            break
+    if blocked_at is None:
+        return False
+    task_words = _content_words(state.get("task_text") or "")
+    targeted = 0
+    for s in steps[blocked_at + 1:]:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "web_search":
+            continue
+        args = s.args_summary if hasattr(s, "args_summary") \
+            else s.get("args_summary") or ""
+        query = args or ""
+        m = re.search(r'"query"\s*:\s*"([^"]*)"', query)
+        if m:
+            query = m.group(1)
+        low = query.lower()
+        if not ("$" in query or "usd" in low
+                or any(w in low for w in (
+                    "price", "figure", "quote", "rate"))
+                or len(_content_words(query)
+                       & task_words) >= 2):
+            continue
+        targeted += 1
+        full = _step_result_full(s)
+        if re.search(r"^\s*\d+[.)]\s+.+https?://",
+                     full or "", re.M):
+            # Listings returned and still one held host:
+            # the targeted search tested the listings and
+            # found no second figure.
+            return True
+    return targeted >= 2
+
+
 def _research_honest_candidate(state, earned_only=False):
     """(summary, outputs) for an honest research finish
     composed from evidence held, or None. (v1.0.34,
@@ -5085,9 +5592,19 @@ def _research_honest_candidate(state, earned_only=False):
             if host not in hosts:
                 hosts.append(host)
         if len(hosts) == 1:
+            # (v1.0.36, round-21 fix 4) Mid-run, the
+            # one-figure close is earned only after a
+            # targeted listing search for a second figure
+            # has also failed — two failed opens alone do
+            # not earn it while a listing could still
+            # carry the second number. At a stop path the
+            # honest one-figure finish remains the
+            # fallback.
             if earned_only and not (
                     state.get("wall_steered", 0) >= 1
-                    and blocked >= 2):
+                    and blocked >= 2
+                    and _targeted_listing_search_failed(
+                        state)):
                 return None
             host, figure, _line, kind = held[0]
             walls = (", ".join(blocked_hosts[:4])
@@ -5100,6 +5617,18 @@ def _research_honest_candidate(state, earned_only=False):
                 "out — so I hold only that one figure, "
                 "labelled as one source, and no second "
                 "figure is claimed.", [])
+    # (d) (v1.0.36, round-21 fix 3) DATED LISTING HELD:
+    # opened listing/item evidence carrying dated items
+    # closes deterministically at a stop path naming
+    # those items, and mid-run once both steers are
+    # spent and the same listing host keeps being
+    # re-read — research-a parked at the step budget
+    # holding a dated tracker listing it never finished
+    # from. Never invents a deadline no listing shows.
+    dated = _dated_listing_candidate(
+        state, earned_only=earned_only)
+    if dated is not None:
+        return dated
     # (b) empty-search coverage.
     if _date_demanded(task):
         if re.search(r"\bat least\s+(\d+|one|two|three|"
@@ -6798,7 +7327,32 @@ class TaskLoop:
             if count_offence:
                 state["degenerate_bounces"] = \
                     state.get("degenerate_bounces", 0) + 1
-            msg = ("your finish is degenerate — " + degen + ". "
+            # (v1.0.36, round-21 fix 1) Name every defect
+            # in the one bounce, count first: a
+            # described-only finish asserting a false
+            # count about the held draft is both defects,
+            # and the repair must settle both — the
+            # stated-length bounce must not be swallowed
+            # by the described-deliverable one.
+            miscounted = _miscounted_assertion(
+                summary, state,
+                _file_demand(state["task_text"],
+                             state.get("baseline")))
+            count_bit = ""
+            if miscounted:
+                number, noun, computed, span = miscounted
+                count_bit = (
+                    f"your summary states a count — "
+                    f"\"{span}\" ({number} {noun}) — but "
+                    f"the text it describes counts "
+                    f"{computed} {noun}. A count must be "
+                    "computed from the actual text, not "
+                    "asserted — recount it, carry the "
+                    "text itself in the finish, and "
+                    "finish with the computed value. "
+                    "Also: ")
+            msg = ("your finish is degenerate — "
+                   + count_bit + degen + ". "
                    "A finish must carry the answer: state the "
                    "value your steps produced, name the file "
                    "you produced, or report what it says, then "
@@ -7865,12 +8419,20 @@ class TaskLoop:
                + "; ".join(f"{h}: {f}" for h, f, _l, _k
                            in held[:3])
                + " and the next source walled or was "
-               "denied: finish NOW from the evidence you "
-               "hold — both figures if a listing already "
-               "shows a second, otherwise the one figure "
-               "honestly labelled as one source with the "
-               "other walled. Do not open or search "
-               "further; each further call spends the "
+               "denied. Do not open further pages. If a "
+               "listing already shows a second figure, "
+               "finish NOW with both figures and their "
+               "sources. Otherwise run ONE targeted "
+               "web_search whose listing itself could "
+               "carry a second figure (the figure or "
+               "currency in the query, a different source "
+               "named) — a search that returns no listings "
+               "has not tested the listings, so rephrase "
+               "once if it comes back empty — then finish: "
+               "both figures if the listing shows a "
+               "second, otherwise the one figure honestly "
+               "labelled as one source with the others "
+               "walled. Each further open spends the "
                "task's wall."
                if one_source_wall else "")})
         self._checkpoint(state)

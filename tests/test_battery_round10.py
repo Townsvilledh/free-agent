@@ -828,7 +828,11 @@ class MiscountTests(unittest.TestCase):
         loop = TaskLoop(model_call=model, workspace_root=self.root)
         res = loop.run(WRITING_A_TASK, task_id="writing-a")
         self.assertEqual(res.status, "done")
-        self.assertIn("204 characters", res.summary)
+        # (v1.0.36, round-21 fix 1) The described-only
+        # summary no longer lands even with a true count:
+        # the draft itself is carried into the finish.
+        self.assertIn("Lightning", res.summary)
+        self.assertNotIn("Drafted an X post", res.summary)
         rejected = [s for s in res.steps
                     if s.kind == "finish-rejected"]
         self.assertTrue(any("counts 204 characters" in

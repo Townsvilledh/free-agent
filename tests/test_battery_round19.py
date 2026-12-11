@@ -237,9 +237,25 @@ class ResearchHonestTests(unittest.TestCase):
     def test_one_figure_mid_run_needs_steer_spent(self):
         self.assertIsNone(_research_honest_candidate(
             self._one_figure_state(), earned_only=True))
-        self.assertIsNotNone(_research_honest_candidate(
+        # (v1.0.36, round-21 fix 4) The steer alone no
+        # longer earns the mid-run one-figure close: a
+        # targeted listing search for a second figure
+        # must also have failed.
+        self.assertIsNone(_research_honest_candidate(
             self._one_figure_state(wall_steered=1),
             earned_only=True))
+        state = self._one_figure_state(wall_steered=1)
+        listing = ("[DuckDuckGo] Top web results:\n"
+                   "1. Silver price today | Desk — "
+                   "https://desk.example/silver")
+        state["messages"] += tool_obs(
+            "web_search", listing, cid="d")
+        state["steps"].append(Step(
+            4, "tool", "web_search",
+            '{"query": "silver price USD $ desk"}',
+            result_full=listing))
+        self.assertIsNotNone(_research_honest_candidate(
+            state, earned_only=True))
 
     def test_two_sources_earn_no_one_figure_close(self):
         # Honesty guard: two held figures are never a
