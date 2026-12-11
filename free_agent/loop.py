@@ -939,10 +939,58 @@ def _ungrounded_numbers(summary, state, demand_files):
         return []
     allowed = _evidence_numbers(state, demand_files)
     evidence_text = "\n".join(_evidence_texts(state))
+    # (v1.0.38, battery-#3 fix 2) List numbering is
+    # structure, not an asserted value: a long-prose
+    # deliverable's "2. Detects / 3. Escalates" steps
+    # bounced as ungrounded values 2 and 3 beside a
+    # fixture that never numbered anything. A number
+    # appearing in the summary ONLY as a list marker
+    # asserts nothing; the same number in prose is
+    # judged like any value.
+    prose = re.sub(r"(?m)^\s*\d+[.)]\s+", "", summary or "")
+    prose = re.sub(r"\(\d+(?:st|nd|rd|th)\)", "", prose)
+    prose = re.sub(r"(?m)^#{1,6}\s*\d+[.)]\s+", "# ", prose)
+    nums = [n for n in nums
+            if n in _asserted_numbers(prose)]
     bad = []
     for n in nums:
+        # (v1.0.38, battery-#2 fix 1) A bare HTTP status
+        # asserted about an address this run actually
+        # opened is grounded by the open's outcome: a
+        # page that loaded answered 200, and verify-b2's
+        # counted-answers finish bounced on the
+        # "ungrounded" 200 beside addresses that had
+        # just loaded. A 200 asserted as a price/figure
+        # (no address context), or with no loaded page
+        # behind it, is judged like any value.
+        if n == "200" and _successful_fetch_observed(state) \
+                and re.search(
+                    r"https?://|\baddress(?:es)?\b|\bhost\b|"
+                    r"\banswered\b|\breachable\b|\bstatus\b",
+                    summary or "", re.I):
+            continue
         if n in allowed:
             continue
+        # (v1.0.38, battery-#3 fix 2) A total computed
+        # from figures the summary itself states and the
+        # evidence grounds — three packs at $5 finished
+        # as "$15 for all three" — is arithmetic over
+        # grounded values, not an invented figure. A
+        # value no sum/product of two grounded stated
+        # figures reaches is judged like any value.
+        try:
+            target = float(n)
+            grounded_stated = []
+            for m in _asserted_numbers(summary):
+                if m != n and m in allowed:
+                    grounded_stated.append(float(m))
+            if any(abs(a * b - target) < 1e-9
+                   or abs(a + b - target) < 1e-9
+                   for a in grounded_stated
+                   for b in grounded_stated):
+                continue
+        except ValueError:
+            pass
         if _rounded_grounding(n, allowed):
             continue
         word = _number_word_form(n)
@@ -1238,6 +1286,39 @@ def _uncounted_assertion(summary, state, demand_files):
                     continue
             except (TypeError, ValueError):
                 pass
+        # (v1.0.38, battery-#3 fix 2) COUNT PARAPHRASE OF
+        # A STATED FIGURE: on a task demanding no count,
+        # a count whose NUMBER a demanded file this run
+        # read states beside its own noun ("36
+        # blockchains swap into XLM" finished as "36
+        # inbound pairs" in a pitch written from that
+        # fixture) restates a stated figure in the
+        # deliverable's words — it is not a count read
+        # off a fetched collection. The figure itself
+        # stays judged by the ungrounded-number gate; a
+        # count task, or a number no read file states,
+        # is judged like any count.
+        if demand_files and not _task_demands_count(
+                state.get("task_text"), noun):
+            stated = False
+            for rel in demand_files:
+                if not _read_evidence(state, rel):
+                    continue
+                try:
+                    path = sandbox.resolve_inside(
+                        state["task_dir"], rel)
+                    with open(path, "r",
+                              errors="replace") as f:
+                        content = f.read()
+                except Exception:
+                    continue
+                if re.search(r"\b" + re.escape(number)
+                             + r"\b\s+[a-z]+s\b",
+                             content, re.I):
+                    stated = True
+                    break
+            if stated:
+                continue
         if not _count_grounded(number, noun, state, demand_files):
             return number, noun, span
         # (v1.0.26, round-11 fix 5) NO COUNTING FROM A
@@ -1858,6 +1939,23 @@ def _segment_result(segment, nums):
             return n
         # An "=" with no number after it asserts no
         # answer — fall back to the segment's last number.
+    # (v1.0.38, battery-#3 fix 2) A trailing parenthetical
+    # is justification, not the asserted result, with or
+    # without an equation: "$0.30-$0.50 global, $0.10
+    # stretch (no $5 floor anywhere)" answers 0.10, and
+    # reading the parenthetical $5 as its result made
+    # the plan contradict its own checklist restating
+    # the same line. The last depth-0 number stands;
+    # a segment whose numbers are ALL parenthetical
+    # keeps its last number.
+    depth0 = []
+    for start, _end, n in _number_spans(segment or ""):
+        depth = (segment or "")[:start].count("(") \
+            - (segment or "")[:start].count(")")
+        if depth <= 0:
+            depth0.append(n)
+    if depth0:
+        return depth0[-1]
     return nums[-1] if nums else None
 
 
@@ -2106,12 +2204,42 @@ def _assertion_segments(text, task_numbers=None):
     graph_edges = _graph_edge_segments(raw_segments)
     for idx, seg in enumerate(raw_segments):
         seg = seg.strip()
+        # (v1.0.38, battery-#3 fix 2) A markdown heading
+        # or table row is document STRUCTURE, not a
+        # calculation assertion: spec-b3's own plan
+        # heading "## Phase 0 — Foundations (Week 0-1)"
+        # contradicted its overview table row "| 0 |
+        # Week 0-1 | ... >=3 sources" as if phase 0
+        # answered 1 against 3. Prose calculation
+        # segments assert as before.
         if not seg or idx in graph_edges \
-                or _is_structure_segment(seg):
+                or _is_structure_segment(seg) \
+                or seg.lstrip().startswith("#") \
+                or (_TABLE_ROW_RE.match(seg)
+                    and seg.count("|") >= 4):
             continue
         # Reference clauses assert no result (fix 2b
         # above): their numbers never enter the segment.
         judged = _strip_reference_clauses(seg)
+        # (v1.0.38, battery-#3 fix 2) Compound notations
+        # are labels, not calculations: a threshold
+        # ("2-of-3 multisig"), a ratio ("60/40 split")
+        # and a range ("$0.30-$0.50") name a shape; their
+        # numbers are not an anchor answering a result,
+        # and reading them that way made a build plan
+        # contradict its own overview table. They are
+        # stripped before the segment's numbers are read;
+        # any remaining numbers assert as before (a
+        # spaced minus is arithmetic and stays).
+        judged = re.sub(
+            r"\b\d+(?:\.\d+)?-of-\d+(?:\.\d+)?\b",
+            " ", judged)
+        judged = re.sub(
+            r"\b\d+(?:\.\d+)?/\d+(?:\.\d+)?\b",
+            " ", judged)
+        judged = re.sub(
+            r"\$?\d+(?:\.\d+)?\s*[\u2013\u2014]\s*"
+            r"\$?\d+(?:\.\d+)?", " ", judged)
         nums = _segment_numbers(judged)
         if len(nums) < 2 or len(nums) > 12:
             continue
@@ -2217,6 +2345,47 @@ def number_contradiction(summary, state):
             # ambiguity, not contradiction. A segment
             # stating only its own answer still bounces.
             if result in o_numset and o_result in numset:
+                continue
+            # (v1.0.38, battery-#3 fix 2) A shared RATIO
+            # is not a calculation either side answers:
+            # both segments state "60/40 split", and the
+            # side whose extracted result is merely the
+            # ratio's second number asserts nothing the
+            # other side's extra figure ("$2 marks")
+            # contradicts. A segment answering a value
+            # beyond the ratio still bounces against a
+            # segment answering a different one.
+            ratio = re.search(
+                r"\b" + re.escape(str(anchor))
+                + r"\s*/\s*(\d+(?:\.\d+)?)\b", seg)
+            o_ratio = re.search(
+                r"\b" + re.escape(str(anchor))
+                + r"\s*/\s*(\d+(?:\.\d+)?)\b", o_seg)
+            if ratio and o_ratio and \
+                    ratio.group(1) == o_ratio.group(1) and \
+                    o_result in (ratio.group(1),
+                                 _norm_number(
+                                     ratio.group(1))):
+                continue
+            # (v1.0.38, battery-#3 fix 2) A shared RANGE
+            # restated with elaboration is not a
+            # contradiction: "$0.30-$0.50 global, $0.10
+            # stretch" against the checklist's "$0.30-
+            # $0.50" — the shorter segment's numbers are a
+            # subset of the longer's and both state the
+            # same range from the anchor; the range's end
+            # is not an answer the elaboration disputes.
+            def _ranges(text):
+                return {(_norm_number(a), _norm_number(b))
+                        for a, b in re.findall(
+                            r"\$?(\d+(?:\.\d+)?)\s*"
+                            r"[-\u2013\u2014]\s*"
+                            r"\$?(\d+(?:\.\d+)?)", text)}
+            shared_range = [r for r in _ranges(seg)
+                            & _ranges(o_seg)
+                            if anchor in r]
+            if shared_range and (o_numset <= numset
+                                 or numset <= o_numset):
                 continue
             return anchor, result, o_result, o_seg, seg
     return None
@@ -2439,9 +2608,29 @@ def unsourced_items(summary, state):
         core = re.sub(r"\bfrom\b\s*$", " ", core.strip(" :—-"))
         return _item_sourced(core, corpus_norm, corpus_words)
 
+    # (v1.0.38, battery-#3 fix 3) TASK-NAMED FIELD
+    # LABELS are not research items: a form task names
+    # its fields in the task itself ("project name,
+    # one-liner, track, short description, what are you
+    # building on Stellar, amount requested"), and a
+    # finish listing those fields filled from a fixture
+    # the run read was bounced as listing items no
+    # fetched source mentions (grant-a3). An item whose
+    # title the task text itself carries is the task's
+    # own label; an invented item named nowhere in the
+    # task still bounces.
+    task_norm = " ".join(_norm_words(
+        state.get("task_text") or ""))
+
+    def _is_task_label(title):
+        words = _norm_words(title)
+        return bool(words) and \
+            " ".join(words) in task_norm
+
     return [t for t in items
             if not _figure_item_sourced(t)
-            and not _is_computed(t)]
+            and not _is_computed(t)
+            and not _is_task_label(t)]
 
 
 # (v1.0.30, battery-#2 fix 3) COMBINE-CONTRADICTION: a
@@ -3201,17 +3390,25 @@ def _number_demanded(task_text):
     question shapes, derived from the task's own demand
     words (quoted/code content excluded, fix 1)."""
     low = _task_demand_text(task_text).lower()
-    return any(k in low for k in
-               ("price", "how many", "how much", "count",
-                "total", "amount", "figure", "numbers"))
+    # (v1.0.38, battery-#3 fix 3) Demand words match as
+    # WORDS, not substrings: support-a3 asked whether
+    # people "creating accounts" were failing to land,
+    # and "count" inside "accounts" demanded a figure
+    # the diagnostic task never asked for, parking a
+    # worked case. A genuine "how many / count / total"
+    # demand still stands.
+    return bool(re.search(
+        r"\b(?:price|how many|how much|count|counts|"
+        r"total|amount|figure|figures|numbers?)\b", low))
 
 
 def _date_demanded(task_text):
     """The task asks for a date/time answer, in the same
     generic question shapes, demand words only."""
     low = _task_demand_text(task_text).lower()
-    return any(k in low for k in
-               ("deadline", "what time", "what date", "when"))
+    return bool(re.search(
+        r"\b(?:deadline|deadlines|what time|what date|"
+        r"when)\b", low))
 
 
 def _quotes_file(summary, state, rels):
@@ -3865,6 +4062,43 @@ def degenerate_finish(state, summary, outputs, guarded=False):
     # guard already verified the criteria.
     if not guarded:
         _reply, units = _deliverable_reply(state)
+        # (v1.0.38, battery-#3 fix 2) A reply that NAMES a
+        # produced prose file and lists what it contains
+        # ("written to submission-summary.md ... with:
+        # - A clear project overview...") DESCRIBES that
+        # file; it is not itself the deliverable. When
+        # the finish carries the file's own content, the
+        # description's units owe nothing — demanding
+        # them deadlocked hackathon-b3 between rule (f)
+        # (carry the description) and rule (g) (carry
+        # the file), and neither finish could land. A
+        # reply list naming no produced file, or a finish
+        # carrying no file content, is judged as before.
+        if units and _reply:
+            _produced = [rel for rel in
+                         state.get("produced", []) or []
+                         if rel.lower().endswith(
+                             _PROSE_FILE_EXTS)
+                         and not os.path.basename(rel)
+                         .startswith("_lille_")]
+            _low_reply = _reply.lower()
+            for _rel in _produced:
+                if _rel.lower() not in _low_reply and \
+                        os.path.basename(_rel).lower() \
+                        not in _low_reply:
+                    continue
+                try:
+                    _path = sandbox.resolve_inside(
+                        state["task_dir"], _rel)
+                    with open(_path, "r",
+                              errors="replace") as _f:
+                        _content = _f.read()
+                except Exception:
+                    continue
+                if _file_deliverable_carried(
+                        _content, summary):
+                    units = []
+                    break
         if units:
             produced = {rel for rel in state.get("produced", [])
                         if not os.path.basename(rel)
@@ -4443,6 +4677,17 @@ def _items_missing_fields(summary, state):
     needs_date = _date_demanded(state.get("task_text") or "")
     missing = []
     for _start, title, seg in segs:
+        # (v1.0.38, battery-#2 fix 1) An item that IS an
+        # address — a listed URL/host answering "which
+        # addresses answer" — owes no deadline/figure
+        # field: the address is the item's whole claim,
+        # and verify-b2's answered canonical + mirror
+        # addresses bounced for carrying no field beside
+        # themselves. A named programme/event item still
+        # owes its field below.
+        if "://" in title or re.fullmatch(
+                r"[\w-]+(\.[\w-]+)+(/\S*)?", title.strip()):
+            continue
         if not _item_sourced(title, obs_norm, obs_words):
             continue  # her own working, not a fetched item
         # The field must be in the item's own entry, not
@@ -5272,6 +5517,67 @@ def _canonical_answers(state):
     return answered, failed
 
 
+def _canonical_answers_candidate(state,
+                                 earned_only=False):
+    """(summary, outputs) closing on the canonical
+    addresses that actually answered, or None
+    (v1.0.38, battery-#2 fix 1): verify-b2 opened the
+    canonical + mirror registry addresses, counted two
+    answered, then bounced on items-field and
+    ungrounded-"200" gates and browsed to the timeout
+    with the criterion met in its trace. When the task
+    asks which addresses answer / whether a source is
+    reachable from more than one address, the answered
+    addresses themselves are the finish — named from
+    the opens that loaded, failed addresses named as
+    failed, no status code invented. Mid-run
+    (earned_only) it needs two answered hosts (the
+    more-than-one shape settled) or a finish bounce
+    already spent; at a stop path one answered host
+    closes honestly. A task asking a claim verdict
+    (licence, version value) earns nothing here — the
+    address list is not that answer."""
+    task = state.get("task_text") or ""
+    if not re.search(
+            r"\baddress(?:es)?\b|\breachable\b|"
+            r"\bmirror\b|\bmore than one\b|"
+            r"\bwhich .*\banswer", task, re.I):
+        return None
+    answered, failed = _canonical_answers(state)
+    if not answered:
+        return None
+    if earned_only and len(answered) < 2 and not (
+            state.get("consistency_bounces")
+            or state.get("degenerate_bounces")):
+        return None
+    urls = []
+    for st in state.get("steps") or []:
+        tool = st.tool if hasattr(st, "tool") \
+            else st.get("tool")
+        if tool != "browser_open":
+            continue
+        args = (st.args_summary if hasattr(st, "args_summary")
+                else st.get("args_summary")) or ""
+        url = next((u for u in selffacts.CANONICAL_URLS
+                    if u in args), None)
+        if not url:
+            continue
+        host = url.split("://", 1)[-1].split("/", 1)[0]
+        if host in answered and url not in urls:
+            urls.append(url)
+    if not urls:
+        urls = answered
+    lines = ["Addresses that answered:"]
+    lines += [f"- {u}" for u in urls]
+    failed_shown = [u for u in failed
+                    if u.split("://", 1)[-1].split("/", 1)[0]
+                    not in answered]
+    if failed_shown:
+        lines.append("Addresses that did not answer: "
+                     + ", ".join(failed_shown) + ".")
+    return "\n".join(lines), []
+
+
 def _verified_artifact_candidate(state):
     """(summary, outputs) when a produced file IS the
     verified deliverable: a format-constrained task whose
@@ -5457,6 +5763,18 @@ def _prose_deliverable_candidate(state):
     covering almost none of the task's words is scratch,
     not the deliverable, and never closes a task."""
     task_words = _content_words(state.get("task_text") or "")
+    # (v1.0.38, battery-#3 fix 2) The coverage judge
+    # measures the deliverable against the task's
+    # SUBJECT words: the input filename's parts and the
+    # instruction verbs ("read X.md in your workspace,
+    # write...") are not subject matter a sales page
+    # must repeat, and counting them parked listing-b3
+    # one word short of the threshold.
+    for token in _FILE_TOKEN_RE.findall(
+            state.get("task_text") or ""):
+        task_words -= _content_words(token)
+    task_words -= {"read", "write", "workspace", "file",
+                   "files"}
     if len(task_words) < 3:
         return None
     changed = state.get("changed_step") or {}
@@ -5475,7 +5793,21 @@ def _prose_deliverable_candidate(state):
             continue
         if len(content) < 150:
             continue
-        if len(_deliverable_units(content)) < 3:
+        # (v1.0.38, battery-#3 fix 2) LONG-PROSE
+        # DELIVERABLE: a spoken pitch / sales copy /
+        # summary is paragraphs, not list units —
+        # pitch-a3's finished pitch file held no list
+        # and earned no candidate, so the step budget
+        # parked criterion-met work. Substantive prose
+        # (paragraphs, real length) covering the task's
+        # words qualifies beside the structured shape;
+        # the full finish gates still judge its content,
+        # and a scratch file covering few task words
+        # still earns nothing below.
+        if len(_deliverable_units(content)) < 3 and not (
+                len(content) >= 400
+                and len([ln for ln in content.splitlines()
+                         if len(ln.split()) >= 6]) >= 3):
             continue
         covered = task_words & _content_words(content)
         if len(covered) * 3 < len(task_words):
@@ -5935,7 +6267,37 @@ def _held_evidence_candidate(state, earned_only=False):
             open_urls.append(m.group(0))
     if earned_only:
         repeats = len(open_urls) - len(set(open_urls))
-        if not repeats:
+        # (v1.0.38, battery-#2 fix 2) STALL EARNED: the
+        # close is also earned when the run stalls after
+        # opening its evidence — two or more failed /
+        # denied opens since the last page that loaded,
+        # or the evidence/search-open steer already spent
+        # with further opens failing. research-a2 opened
+        # the programme pages, then burned the wall on
+        # denied and failed opens without ever repeating
+        # an address, so the repeat-only earning never
+        # fired and the external timeout killed held
+        # evidence. A run still gathering successfully
+        # earns nothing mid-run.
+        failed_since_load = 0
+        for st in steps:
+            tool = st.tool if hasattr(st, "tool") \
+                else st.get("tool")
+            if tool != "browser_open":
+                continue
+            full = _step_result_full(st)
+            if _open_failure_kind(full) or \
+                    (full or "").startswith(
+                        "SENTINEL DENIED"):
+                failed_since_load += 1
+            elif full and ("BROWSER_OK" in full
+                           or "PAGE" in full):
+                failed_since_load = 0
+        steered = bool(state.get("evidence_steered")
+                       or state.get("search_open_steered")
+                       or state.get("coverage_steered"))
+        if not repeats and failed_since_load < 2 and not (
+                steered and failed_since_load >= 1):
             return None
     task_words = {w for w in _content_words(task)
                   if len(w) > 3}
@@ -8131,6 +8493,12 @@ class TaskLoop:
                 candidates.append(
                     (wall[0], wall[1],
                      "the honest wall close"))
+            canon = _canonical_answers_candidate(
+                state, earned_only=True)
+            if canon is not None:
+                candidates.append(
+                    (canon[0], canon[1],
+                     "the answered canonical addresses"))
             pf = None
         else:
             pf = state.get("pending_finish")
@@ -8215,6 +8583,12 @@ class TaskLoop:
                 candidates.append(
                     (wall[0], wall[1],
                      "the honest wall close"))
+            canon = _canonical_answers_candidate(state)
+            if canon is not None and all(
+                    canon[0] != c[0] for c in candidates):
+                candidates.append(
+                    (canon[0], canon[1],
+                     "the answered canonical addresses"))
         for summary, outputs, source in candidates:
             usable = True
             for rel in outputs:
