@@ -278,6 +278,15 @@ class CombineFlagTests(unittest.TestCase):
         self.assertIsNone(_combine_flag_candidate(state))
 
 
+class _FakeRequests:
+    """requests is a host-provided optional transport,
+    absent in CI — inject a fake module, never import
+    the real one in tests."""
+
+    def __init__(self, get):
+        self.get = get
+
+
 class _FakeResp:
     def __init__(self, url, body=b"{}", status=200,
                  headers=None):
@@ -315,7 +324,7 @@ class CanonicalFetchTests(unittest.TestCase):
             raise AssertionError(
                 "browser must not be needed")
 
-        with mock.patch("requests.get", fake_get), \
+        with mock.patch.dict(sys.modules, {"requests": _FakeRequests(fake_get)}), \
                 mock.patch.object(browsertools, "_rpc",
                                   boom_rpc):
             out = browsertools.h_browser_open(
@@ -335,7 +344,7 @@ class CanonicalFetchTests(unittest.TestCase):
                     "text": '{"ada": {}}',
                     "elements": [], "challenge": None}
 
-        with mock.patch("requests.get", fake_get), \
+        with mock.patch.dict(sys.modules, {"requests": _FakeRequests(fake_get)}), \
                 mock.patch.object(browsertools, "_rpc",
                                   fake_rpc):
             out = browsertools.h_browser_open(
@@ -353,7 +362,7 @@ class CanonicalFetchTests(unittest.TestCase):
                 url, b'{"ada": {}}',
                 headers={"Content-Length": "18690"})
 
-        with mock.patch("requests.get", short_get):
+        with mock.patch.dict(sys.modules, {"requests": _FakeRequests(short_get)}):
             out, err = browsertools._direct_fetch(
                 "https://fluid-wallet.pages.dev/names.json")
         self.assertIsNone(out)
@@ -362,7 +371,7 @@ class CanonicalFetchTests(unittest.TestCase):
         def empty_get(url, timeout=None, headers=None):
             return _FakeResp(url, b"")
 
-        with mock.patch("requests.get", empty_get):
+        with mock.patch.dict(sys.modules, {"requests": _FakeRequests(empty_get)}):
             out, err = browsertools._direct_fetch(
                 "https://fluid-wallet.pages.dev/names.json")
         self.assertIsNone(out)
@@ -425,7 +434,7 @@ class CanonicalFetchTests(unittest.TestCase):
             return _FakeResp(
                 "https://evil.example/names.json")
 
-        with mock.patch("requests.get", fake_get):
+        with mock.patch.dict(sys.modules, {"requests": _FakeRequests(fake_get)}):
             out, err = browsertools._direct_fetch(
                 "https://fluidwallet.dpdns.org/names.json")
         self.assertIsNone(out)
