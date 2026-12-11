@@ -1819,7 +1819,24 @@ def _pair_assertions(segment):
             "returns", "return", "becomes", "become",
             "equals", "equal", "maps", "map", "converts",
             "convert", "to")]
-        if a != b and len(between) <= 24 \
+        # (v1.0.34, round-19 fix 2) A graph edge
+        # ("1 --> 2", mermaid's double-dash arrow) and a
+        # percent-to-percent arrow step ("1% -> 5%", one
+        # stage of a rollout progression) are structure,
+        # not mapping pairs — segment splitting breaks
+        # their lines at label periods, so the scope
+        # must also hold at pair level. A conversion
+        # pair ("0 -> 32") and a percent stated with a
+        # verb ("0% gives 5") still assert.
+        graph_edge = "-->" in between
+        percent_step = (
+            re.search(r"->|→", between)
+            and segment[a_end:a_end + 2].lstrip()
+            .startswith("%")
+            and segment[b_end:b_end + 2].lstrip()
+            .startswith("%"))
+        if a != b and not graph_edge and not percent_step \
+                and len(between) <= 24 \
                 and len(non_connector) <= 1 \
                 and not re.search(r"[×*/+÷,;()\[\]]", between) \
                 and _PAIR_CONNECTOR_RE.search(between):
@@ -1938,6 +1955,40 @@ def _graph_edge_segments(segments):
     return set()
 
 
+def _is_structure_segment(seg):
+    """A segment that is structure, not a calculation:
+    a graph edge between node ids with bracket labels
+    ("1[1. Goals] --> 2[2. Model]" — the labels carry
+    their own numbers, so the bare-integer graph scope
+    never recognised it and its 1 -> 2 pair contradicted
+    a rollout progression's 1% -> 5%), or a progression
+    chain of three or more same-unit values joined by
+    arrows ("1% -> 5% -> 25% -> 100%", a staged rollout,
+    not a function mapping). (v1.0.34, round-19 fix 2)
+    A two-value mapping ("0 -> 32") is neither shape and
+    still asserts."""
+    text = (seg or "").strip()
+    if re.match(
+            r"^(?:[-*+]\s*)?\d+\s*"
+            r"(?:\[[^\]]*\]|\(\([^)]*\)\)|\([^)]*\))\s*"
+            r"(?:-->|->|→)\s*\d+\s*"
+            r"(?:\[[^\]]*\]|\(\([^)]*\)\)|\([^)]*\))?\s*$",
+            text) or re.match(
+            r"^(?:[-*+]\s*)?\d+\s*-->\s*\d+\s*$", text):
+        return True
+    body = text.split(":", 1)[-1].strip() \
+        if ":" in text else text
+    if re.fullmatch(
+            r"[\d,]+(?:\.\d+)?\s*(%?)\s*"
+            r"(?:(?:-->|->|→)\s*[\d,]+(?:\.\d+)?\s*%?\s*){2,}",
+            body):
+        suffixes = re.findall(
+            r"[\d,]+(?:\.\d+)?\s*(%?)", body)
+        if len(set(suffixes)) == 1:
+            return True
+    return False
+
+
 def _assertion_segments(text):
     """Numeric assertion segments of a text: (anchor,
     result, numset, segment_text) for each line/sentence
@@ -1956,7 +2007,8 @@ def _assertion_segments(text):
     graph_edges = _graph_edge_segments(raw_segments)
     for idx, seg in enumerate(raw_segments):
         seg = seg.strip()
-        if not seg or idx in graph_edges:
+        if not seg or idx in graph_edges \
+                or _is_structure_segment(seg):
             continue
         # Reference clauses assert no result (fix 2b
         # above): their numbers never enter the segment.
@@ -2575,6 +2627,70 @@ def plan_ordering_contradiction(summary, task_text=""):
     return "; ".join(defects) if defects else None
 
 
+_MAGNITUDE_RE = re.compile(
+    r"\b(?:hundreds?|thousands?|millions?|billions?|"
+    r"trillions?|dozens?)\b", re.I)
+
+
+def _rewrite_fidelity_defect(state, summary):
+    """A quantified claim a rewrite added that its source
+    never stated, or None. (v1.0.34, round-19 fix 4)
+    writing-b's source said "many peoples are using it";
+    the delivered rewrite claimed "Millions of users" —
+    a magnitude invented in the deliverable, and no gate
+    judged a rewrite against its source. Scope: a
+    rewrite-shaped task (rewrite/rephrase/reword verb)
+    quoting its source text; the deliverable is the
+    summary plus any produced prose file's content, with
+    the quoted source itself stripped out. A magnitude
+    word, a digit numeral or a percentage absent from
+    the source (and from the task's own framing words)
+    is an added quantified claim. A faithful paraphrase
+    carrying no new quantity passes; a quantity the
+    source itself states passes; a non-rewrite task is
+    never judged here."""
+    task = state.get("task_text") or ""
+    if not re.search(r"\b(?:rewrite|rephrase|reword)\b",
+                     task, re.I):
+        return None
+    quoted = re.findall(r'"([^"]{20,})"|\'([^\']{20,})\'',
+                        task)
+    sources = [a or b for a, b in quoted]
+    if not sources:
+        return None
+    source = max(sources, key=len)
+    framing = task.replace(source, " ")
+    allowed_magnitudes = {
+        m.group(0).lower().rstrip("s")
+        for m in _MAGNITUDE_RE.finditer(task)}
+    allowed_numbers = _numbers_in_text(task)
+    texts = [summary or ""]
+    for rel in state.get("produced", []) or []:
+        if not rel.lower().endswith(_PROSE_FILE_EXTS) \
+                or os.path.basename(rel).startswith(
+                    "_lille_"):
+            continue
+        try:
+            path = sandbox.resolve_inside(
+                state["task_dir"], rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                texts.append(f.read())
+        except Exception:
+            continue
+    for text in texts:
+        judged = text.replace(source, " ")
+        for m in _MAGNITUDE_RE.finditer(judged):
+            if m.group(0).lower().rstrip("s") \
+                    not in allowed_magnitudes:
+                return m.group(0)
+        for n in _asserted_numbers(judged):
+            if n not in allowed_numbers:
+                return n
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -2644,6 +2760,14 @@ def finish_consistency(state, summary):
     if ordering:
         return ordering + (" — reassign the days so the "
                            "constraint holds, then finish")
+    rewrite_bad = _rewrite_fidelity_defect(state, summary)
+    if rewrite_bad:
+        return (f"your rewrite adds a quantified claim "
+                f"(\"{rewrite_bad}\") the source text never "
+                "states — a rewrite must not invent counts "
+                "or magnitudes its source does not carry; "
+                "remove the added quantity and keep only "
+                "what the source says")
     unsourced = unsourced_items(summary, state)
     if unsourced:
         return ("your report lists item(s) that no source "
@@ -2892,13 +3016,20 @@ _CREATION_VERBS = (
     "draft", "write", "compose", "rewrite", "plan",
     "break", "list", "outline", "summarise", "summarize",
     "produce", "create", "prepare", "give", "make",
-    "state", "come up with", "put together")
+    "state", "come up with", "put together",
+    # (v1.0.34, round-19 fix 1) A transformation verb
+    # over a deliverable noun ("turn the list into a
+    # table") demands the deliverable the same way a
+    # creation verb does — data-b's described table
+    # escaped this gate on the verb alone.
+    "turn", "convert", "transform")
 _COMPLETION_VERBS = (
     "drafted", "provided", "created", "wrote", "written",
     "composed", "prepared", "generated", "produced",
     "outlined", "listed", "planned", "summarised",
     "summarized", "rewrote", "completed", "finished",
-    "delivered", "put together", "came up with")
+    "delivered", "put together", "came up with",
+    "parsed", "converted", "transformed", "turned")
 _PROPERTY_VERBS = (
     "is", "was", "contains", "includes", "has", "have",
     "meets", "uses", "runs", "comes", "totals", "covers",
@@ -3190,6 +3321,17 @@ def degenerate_finish(state, summary, outputs, guarded=False):
                 "one line")
     claimed = [o for o in (outputs or [])
                if not os.path.basename(o or "").startswith("_lille_")]
+    # (v1.0.34, round-19 fix 1) The described-deliverable
+    # verdict is the SPECIFIC one and outranks the
+    # figure rule below: data-b's finish described a
+    # table, and "the task asks for a figure" (its Amount
+    # column) sent the repair after raw figure lines
+    # instead of the table itself.
+    if not guarded:
+        described = _described_deliverable(
+            state, summary, claimed)
+        if described:
+            return described
     # (b) No answer carried. This rule is for a finish
     # that asserts NOTHING at all while the run produced
     # an answer: a finish asserting a value the evidence
@@ -3683,6 +3825,17 @@ def _carry_repair_summary(state, summary):
         if not _file_deliverable_carried(content, summary):
             return content
     lines = _figure_evidence_lines(state)
+    # (v1.0.34, round-19 fix 1) Raw input lines are not
+    # a structured deliverable: when the task demands a
+    # table/list and the figure lines hold no table/list
+    # units, offering them as the repair would land the
+    # unprocessed input as the answer (data-b). The
+    # bounce then names the deliverable shape instead.
+    nouns = _task_deliverable_nouns(
+        state.get("task_text") or "")
+    if lines and any(n in nouns for n in ("table", "list")) \
+            and not _deliverable_units("\n".join(lines)):
+        lines = []
     if lines:
         evidence = _answer_evidence(state)
         asserted = set(_asserted_numbers(summary)) | {
@@ -3814,6 +3967,17 @@ def _items_missing_fields(summary, state):
         # is judged from the body after the title, with
         # links stripped (an address is not a field).
         body = _URL_RE.sub("", seg[len(title):])
+        # (v1.0.34, round-19 fix 3) An item that labels
+        # its field NOT SHOWN by the source ("deadline
+        # not shown in the listing") carries the honest
+        # coverage shape — the field is accounted for,
+        # not silently missing. An item with neither a
+        # grounded field nor the label still bounces.
+        if re.search(
+                r"\b(?:not shown|not stated|no deadline|"
+                r"deadline unknown|not listed)\b",
+                body, re.I):
+            continue
         grounded = False
         # (v1.0.26, round-11 fix 1c) An item whose TITLE
         # is itself the figure ("- **21,000,000** —
@@ -4460,6 +4624,223 @@ def _prose_deliverable_candidate(state):
         if len(covered) * 3 < len(task_words):
             continue
         return content, [rel]
+    return None
+
+
+def _computed_evidence_candidate(state):
+    """(summary, outputs) closing on a computation the
+    run already executed, or None. (v1.0.34, round-19
+    fix 1) data-a read items.csv, computed "Total:
+    $112.49 Average: $18.75 Most expensive: Headphones
+    ($59.99)" in run_python, and the route dropped
+    before any finish — no candidate existed for
+    computed evidence, so criterion-met work stranded
+    as waiting_route. The last successful execution's
+    stdout IS the answer when the task demands a figure
+    or date and the output traces to evidence the run
+    read: at least one number or content word in the
+    output must already stand in the read/fetch/task
+    evidence (the anchor), so an execution printing
+    figures from nowhere earns nothing. A later failed
+    execution earns nothing. Judged by the full finish
+    gates like every candidate."""
+    task = state.get("task_text") or ""
+    if not (_number_demanded(task) or _date_demanded(task)):
+        return None
+    steps = state.get("steps") or []
+    exec_steps = [
+        s for s in steps
+        if (s.kind if hasattr(s, "kind")
+            else s.get("kind")) == "tool"
+        and (s.tool if hasattr(s, "tool")
+             else s.get("tool")) in EXECUTION_TOOLS]
+    if not exec_steps:
+        return None
+    last = exec_steps[-1]
+    full = _step_result_full(last)
+    if "exit_code=0" not in full:
+        return None
+    stdout = full.split("stdout:", 1)[-1].strip() \
+        if "stdout:" in full else ""
+    stdout = "\n".join(
+        ln for ln in stdout.splitlines()
+        if not ln.startswith("network_isolated=")).strip()
+    if not stdout or len(stdout) > 2000:
+        return None
+    out_numbers = set(_asserted_numbers(stdout))
+    out_dates = {iso for _, _, iso in extract_dates(stdout)}
+    if not out_numbers and not out_dates:
+        return None
+    # Anchor: the computation must trace to evidence
+    # read BEFORE it — a demanded file read, a fetch, or
+    # the task's own figures/words. Output sharing
+    # nothing with any of those is unanchored invention.
+    demand = _file_demand(task, state.get("baseline"))
+    anchor_numbers = set(_numbers_in_text(task))
+    anchor_words = _content_words(task)
+    for rel in demand:
+        if _read_evidence(state, rel):
+            try:
+                path = sandbox.resolve_inside(
+                    state["task_dir"], rel)
+                with open(path, "r",
+                          errors="replace") as f:
+                    content = f.read()
+                anchor_numbers |= _numbers_in_text(content)
+                anchor_words |= _content_words(content)
+            except Exception:
+                pass
+    for obs in _observation_texts(
+            state.get("messages") or [], _FETCH_TOOLS):
+        anchor_numbers |= _numbers_in_text(obs or "")
+    if not (out_numbers & anchor_numbers) \
+            and not (_content_words(stdout) & anchor_words
+                     - _content_words(task)):
+        return None
+    return stdout, []
+
+
+def _blocked_open_hosts(state):
+    """Hosts of browser opens that failed or were
+    denied, from the step record's own arguments."""
+    hosts = []
+    for s in state.get("steps") or []:
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "browser_open":
+            continue
+        full = _step_result_full(s)
+        if kind != "sentinel-denied" \
+                and not _open_failure_kind(full) \
+                and not full.startswith("SENTINEL DENIED"):
+            continue
+        args = s.args_summary if hasattr(s, "args_summary") \
+            else s.get("args_summary") or ""
+        m = _URL_RE.search(args or "")
+        if m:
+            host = _host_of(m.group(0))
+            if host not in hosts:
+                hosts.append(host)
+    return hosts
+
+
+def _research_honest_candidate(state, earned_only=False):
+    """(summary, outputs) for an honest research finish
+    composed from evidence held, or None. (v1.0.34,
+    round-19 fix 3) Two shapes, both labelled, neither
+    inventing a field:
+    (a) ONE FIGURE + WALLED SOURCES: a figure task
+    holding exactly one host's figure, with blocked
+    opens besides, closes stating that figure with its
+    source and naming the walls — research-b held one
+    listing price, opened into walls/timeouts to the
+    step budget, and delivered nothing. Two held
+    sources earn the evidence steer instead, never
+    this.
+    (b) EMPTY-SEARCH COVERAGE: a date/list task whose
+    repeated searches came back empty or deadline-free
+    and whose opens blocked, closes naming the listing
+    pages the searches did return, each labelled
+    deadline-not-shown — research-a searched empty four
+    times, opened into a timeout, and the wall killed
+    it with the coverage steer already spent. A dated
+    listing in evidence, or an unmet at-least-N, earns
+    nothing here: that evidence can still answer.
+    At a stop path either shape closes; mid-run
+    (earned_only) the shape must also have survived its
+    steer — the steer fired and a further blocked step
+    followed — so a run that can still do better is
+    never closed early."""
+    task = state.get("task_text") or ""
+    steps = state.get("steps") or []
+    blocked_hosts = _blocked_open_hosts(state)
+    blocked = len(_failed_opens(state)) \
+        + len(_denied_opens(state))
+    if not blocked:
+        blocked = len(blocked_hosts)
+    # (a) one figure, walled second sources.
+    if _number_demanded(task) and not _date_demanded(task) \
+            and "how many" not in task.lower() \
+            and blocked >= 1 \
+            and _evidence_suffices(state) is None:
+        held = _held_figures(state)
+        hosts = []
+        for host, _f, _l, _k in held:
+            if host not in hosts:
+                hosts.append(host)
+        if len(hosts) == 1:
+            if earned_only and not (
+                    state.get("wall_steered", 0) >= 1
+                    and blocked >= 2):
+                return None
+            host, figure, _line, kind = held[0]
+            walls = (", ".join(blocked_hosts[:4])
+                     or "the other sources")
+            return (
+                f"One source could be read: {host} "
+                f"({kind}) shows {figure}. A second "
+                f"source could not be read — opens to "
+                f"{walls} were walled, denied or timed "
+                "out — so I hold only that one figure, "
+                "labelled as one source, and no second "
+                "figure is claimed.", [])
+    # (b) empty-search coverage.
+    if _date_demanded(task):
+        if re.search(r"\bat least\s+(\d+|one|two|three|"
+                     r"four|five)\b", task.lower()):
+            return None
+        searches = [s for s in steps
+                    if (s.tool if hasattr(s, "tool")
+                        else s.get("tool")) == "web_search"]
+        search_obs = list(_observation_texts(
+            state.get("messages") or [], ("web_search",)))
+        search_obs += [
+            _step_result_full(s) for s in searches
+            if _step_result_full(s)]
+        no_result = sum(
+            1 for o in search_obs
+            if any(mk in (o or "")
+                   for mk in _NO_RESULT_MARKERS))
+        listing_dates = []
+        listings = []
+        seen = set()
+        for obs in search_obs:
+            listing_dates.extend(
+                iso for _, _, iso
+                in extract_dates(obs or ""))
+            for ln in (obs or "").splitlines():
+                m = re.match(
+                    r"\s*\d+[.)]\s+(.+?)\s+—\s+"
+                    r"(https?://\S+)", ln)
+                if m and m.group(2) not in seen:
+                    seen.add(m.group(2))
+                    listings.append(
+                        (m.group(1).strip(),
+                         _host_of(m.group(2))))
+        if len(searches) >= 3 and no_result >= 2 \
+                and blocked >= 1 and not listing_dates:
+            if earned_only and not state.get(
+                    "coverage_steered"):
+                return None
+            if listings:
+                items = "\n".join(
+                    f"- {title} ({host}) — deadline not "
+                    "shown in the listing"
+                    for title, host in listings[:5])
+                return (
+                    "My searches returned listing pages "
+                    "but no deadline any listing shows, "
+                    "and opening them was blocked or "
+                    "timed out. The listings found:\n"
+                    + items
+                    + "\nNo deadline is claimed for any "
+                      "of them — none was shown.", [])
+            return (
+                "Repeated searches returned no results "
+                "and opening listing pages was blocked "
+                "or timed out, so no item with a "
+                "deadline could be verified. No "
+                "deadline is claimed.", [])
     return None
 
 
@@ -6423,6 +6804,17 @@ class TaskLoop:
             candidates = [c for c in candidates
                           if c[2] in ("the verified produced artifact",
                                       "the verified criteria")]
+            # (v1.0.34, round-19 fix 3) An EARNED honest
+            # research finish closes mid-run too — the
+            # shape survived its steer and a further wall,
+            # so the next model call can only spend the
+            # wall the timeout then kills (research-a).
+            honest = _research_honest_candidate(
+                state, earned_only=True)
+            if honest is not None:
+                candidates.append(
+                    (honest[0], honest[1],
+                     "the earned honest research finish"))
             pf = None
         else:
             pf = state.get("pending_finish")
@@ -6464,6 +6856,23 @@ class TaskLoop:
                 candidates.append(
                     (prose[0], prose[1],
                      "the produced prose deliverable"))
+            # (v1.0.34, round-19 fixes 1+3) At a stop
+            # path the computed evidence and the honest
+            # research finish are candidates too — a
+            # route drop or spent budget must not strand
+            # work the record already holds.
+            computed = _computed_evidence_candidate(state)
+            if computed is not None and all(
+                    computed[0] != c[0] for c in candidates):
+                candidates.append(
+                    (computed[0], computed[1],
+                     "the computed evidence"))
+            honest = _research_honest_candidate(state)
+            if honest is not None and all(
+                    honest[0] != c[0] for c in candidates):
+                candidates.append(
+                    (honest[0], honest[1],
+                     "the honest research finish"))
         for summary, outputs, source in candidates:
             usable = True
             for rel in outputs:
@@ -6770,6 +7179,55 @@ class TaskLoop:
         the ledger rides the checkpoint. (v1.0.32, fix 4)
         The date/list coverage finish rides its own
         ledger beside it."""
+        # (v1.0.34, round-19 fix 3) EMPTY-SEARCH PIVOT:
+        # two searches back empty earns a pivot before
+        # the coverage shape can — rephrasing the same
+        # query spends the wall (research-a searched
+        # empty four times, pseudo-calls between). The
+        # pivot names the listing evidence already held
+        # and the honest finish if none opens.
+        if not state.get("empty_pivot_steered"):
+            search_obs = list(_observation_texts(
+                state.get("messages") or [],
+                ("web_search",)))
+            search_obs += [
+                _step_result_full(s)
+                for s in state.get("steps") or []
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "web_search"
+                and _step_result_full(s)]
+            empty = sum(
+                1 for o in search_obs
+                if any(mk in (o or "")
+                       for mk in _NO_RESULT_MARKERS))
+            task = state.get("task_text") or ""
+            if empty >= 2 and (_date_demanded(task)
+                               or _number_demanded(task)):
+                state["empty_pivot_steered"] = True
+                _count, top_url, _doms = \
+                    _search_listing_observations(state)
+                url_bit = (
+                    f" Open the listing already returned "
+                    f"({top_url}) and read what it shows "
+                    "instead of searching again."
+                    if top_url else
+                    " Search for a listing page by name "
+                    "(the site that lists these, not the "
+                    "items themselves), then open it.")
+                messages.append({"role": "user", "content":
+                    f"{empty} searches have come back "
+                    "empty — rephrasing the same query "
+                    "spends the task's wall with nothing "
+                    "delivered." + url_bit
+                    + " If no listing opens and no search "
+                      "returns the field you need, finish "
+                      "honestly from what the listings "
+                      "show, labelling any field they do "
+                      "not show as not shown — never "
+                      "invent it, and never write a tool "
+                      "call as plain text."})
+                self._checkpoint(state)
+                return
         if not state.get("coverage_steered"):
             coverage = _coverage_evidence(state)
             if coverage:
