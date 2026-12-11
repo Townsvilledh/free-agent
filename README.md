@@ -26,6 +26,9 @@ One tap, on your phone:
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no account, **no API key — ever**.
 
+Prefer a page over a bare file link? The invite page carries the
+same Download button: https://bitcoin-or-nothing.pages.dev/invite
+
 **One requirement, up front: a Fluid name.** From v0.10 Lille
 opens with a login — your **Fluid username** (LOGIN.md). You
 type the name, Lille prints a WalletConnect code, you paste it
