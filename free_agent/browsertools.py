@@ -621,19 +621,107 @@ def _direct_fetch(url, timeout=20):
     browser."""
     import urllib.error
     import urllib.request
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "lille/1.0.39"})
+    # A truncated body is not a fetch: the egress path
+    # can cut a response short (round 25 verify-b: a
+    # 13k partial of a 15k registry read as FETCH_OK with
+    # no structure line, so no count could ground).
+    # Accept only a complete body — Content-Length
+    # matched when the server states one — retrying a
+    # short read; a body that never completes falls
+    # through to the browser, never poses as fetched.
+    raw = final = None
+    last_err = "incomplete body"
+    # Prefer requests/urllib3 when the host provides it:
+    # round 25 proved the egress path truncates bare
+    # urllib reads of this registry (6k-15k of 18,690
+    # bytes, IncompleteRead) while urllib3 reads it
+    # whole. urllib remains the fallback where requests
+    # is absent, under the same completeness rules.
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            final = r.geturl()
+        import requests as _requests
+    except Exception:
+        _requests = None
+    for _attempt in range(5):
+        if _requests is not None:
+            try:
+                resp = _requests.get(
+                    url, timeout=timeout,
+                    headers={"User-Agent": "lille/1.0.39"})
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"[:160]
+                continue
+            final = resp.url
             if not domain_allowed(final):
                 return None, "redirect left the allowlist"
-            status = getattr(r, "status", 200) or 200
-            if status != 200:
-                return None, f"HTTP {status}"
-            raw = r.read(200_001)
-    except Exception as e:
-        return None, f"{type(e).__name__}: {e}"[:160]
+            if resp.status_code != 200:
+                return None, f"HTTP {resp.status_code}"
+            body = resp.content or b""
+            if not body:
+                last_err = "empty body"
+                continue
+            declared = resp.headers.get("Content-Length")
+            encoding = (resp.headers.get(
+                "Content-Encoding") or "").lower()
+            if declared is not None and encoding != "gzip":
+                try:
+                    want = int(declared)
+                except ValueError:
+                    want = None
+                if want is not None and len(body) < want:
+                    last_err = (f"incomplete body: "
+                                f"{len(body)} of {want} bytes")
+                    continue
+            raw = body
+            break
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "lille/1.0.39",
+                          "Accept-Encoding": "gzip"})
+        try:
+            with urllib.request.urlopen(
+                    req, timeout=timeout) as r:
+                final = r.geturl()
+                if not domain_allowed(final):
+                    return None, "redirect left the allowlist"
+                status = getattr(r, "status", 200) or 200
+                if status != 200:
+                    return None, f"HTTP {status}"
+                declared = r.headers.get("Content-Length")
+                encoding = (r.headers.get(
+                    "Content-Encoding") or "").lower()
+                body = r.read(200_001)
+                if encoding == "gzip":
+                    # gzip's own CRC proves completeness;
+                    # the compressed length is not the
+                    # body's, so no Content-Length check.
+                    import gzip as _gzip
+                    body = _gzip.decompress(body)
+                    declared = None
+        except Exception as e:
+            partial = getattr(e, "partial", None)
+            if partial is None:
+                # Transient cut (RemoteDisconnected and
+                # kin): retry, never pose as an answer.
+                last_err = f"{type(e).__name__}: {e}"[:160]
+                continue
+            body = partial
+            declared = None
+            last_err = f"{type(e).__name__}: {e}"[:160]
+        if not body:
+            last_err = "empty body"
+            continue
+        if declared is not None:
+            try:
+                want = int(declared)
+            except ValueError:
+                want = None
+            if want is not None and len(body) < want:
+                last_err = (f"incomplete body: "
+                            f"{len(body)} of {want} bytes")
+                continue
+        raw = body
+        break
+    if raw is None:
+        return None, last_err
     if len(raw) > 200_000:
         return None, "body too large for a direct fetch"
     text = raw.decode("utf-8", "replace")

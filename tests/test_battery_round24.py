@@ -40,6 +40,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from free_agent import browsertools, tasktools
 from free_agent.loop import (
+    Step, TaskLoop,
     Step, _combine_flag_candidate,
     _held_evidence_candidate, _verified_code,
     combine_contradiction)
@@ -277,6 +278,15 @@ class CombineFlagTests(unittest.TestCase):
         self.assertIsNone(_combine_flag_candidate(state))
 
 
+class _FakeResp:
+    def __init__(self, url, body=b"{}", status=200,
+                 headers=None):
+        self.url = url
+        self.content = body
+        self.status_code = status
+        self.headers = headers or {}
+
+
 class CanonicalFetchTests(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(
@@ -296,50 +306,27 @@ class CanonicalFetchTests(unittest.TestCase):
     def test_canonical_json_fetched_before_browser(self):
         calls = []
 
-        class FakeResp:
-            status = 200
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def geturl(self):
-                return ("https://fluidwallet.dpdns.org/"
-                        "names.json")
-
-            def read(self, n=-1):
-                return b'{"ada": {}, "bola": {}}'
-
-        def fake_urlopen(req, timeout=None):
-            calls.append(req.full_url)
-            return FakeResp()
+        def fake_get(url, timeout=None, headers=None):
+            calls.append(url)
+            return _FakeResp(
+                url, b'{"ada": {}, "bola": {}}')
 
         def boom_rpc(action, **kw):
             raise AssertionError(
                 "browser must not be needed")
 
-        orig_rpc = browsertools._rpc
-        browsertools._rpc = boom_rpc
-        try:
-            import urllib.request
-            orig_open = urllib.request.urlopen
-            urllib.request.urlopen = fake_urlopen
-            try:
-                out = browsertools.h_browser_open(
-                    "/tmp", {"url": "https://fluidwallet."
-                                    "dpdns.org/names.json"})
-            finally:
-                urllib.request.urlopen = orig_open
-        finally:
-            browsertools._rpc = orig_rpc
+        with mock.patch("requests.get", fake_get), \
+                mock.patch.object(browsertools, "_rpc",
+                                  boom_rpc):
+            out = browsertools.h_browser_open(
+                "/tmp", {"url": "https://fluidwallet."
+                                "dpdns.org/names.json"})
         self.assertTrue(out.startswith("FETCH_OK"))
         self.assertIn("2 top-level keys", out)
         self.assertEqual(len(calls), 1)
 
     def test_fetch_failure_falls_through_to_browser(self):
-        def fake_urlopen(req, timeout=None):
+        def fake_get(url, timeout=None, headers=None):
             raise OSError("network unreachable")
 
         def fake_rpc(action, **kw):
@@ -348,21 +335,82 @@ class CanonicalFetchTests(unittest.TestCase):
                     "text": '{"ada": {}}',
                     "elements": [], "challenge": None}
 
-        orig_rpc = browsertools._rpc
-        browsertools._rpc = fake_rpc
-        try:
-            import urllib.request
-            orig_open = urllib.request.urlopen
-            urllib.request.urlopen = fake_urlopen
-            try:
-                out = browsertools.h_browser_open(
-                    "/tmp", {"url": "https://fluid-wallet."
-                                    "pages.dev/names.json"})
-            finally:
-                urllib.request.urlopen = orig_open
-        finally:
-            browsertools._rpc = orig_rpc
+        with mock.patch("requests.get", fake_get), \
+                mock.patch.object(browsertools, "_rpc",
+                                  fake_rpc):
+            out = browsertools.h_browser_open(
+                "/tmp", {"url": "https://fluid-wallet."
+                                "pages.dev/names.json"})
         self.assertTrue(out.startswith("BROWSER_OK"))
+
+    def test_truncated_body_never_poses_as_fetched(self):
+        # Round 25 verify-b: a short body read as FETCH_OK
+        # with no structure line. A body shorter than its
+        # declared length (or empty) is retried and then
+        # refused — never a fetch success.
+        def short_get(url, timeout=None, headers=None):
+            return _FakeResp(
+                url, b'{"ada": {}}',
+                headers={"Content-Length": "18690"})
+
+        with mock.patch("requests.get", short_get):
+            out, err = browsertools._direct_fetch(
+                "https://fluid-wallet.pages.dev/names.json")
+        self.assertIsNone(out)
+        self.assertIn("incomplete body", err)
+
+        def empty_get(url, timeout=None, headers=None):
+            return _FakeResp(url, b"")
+
+        with mock.patch("requests.get", empty_get):
+            out, err = browsertools._direct_fetch(
+                "https://fluid-wallet.pages.dev/names.json")
+        self.assertIsNone(out)
+        self.assertIn("empty body", err)
+
+    def test_fetch_ok_counts_as_opened_evidence(self):
+        # Round 25 verify-a: FETCH_OK read the canonical
+        # version.json twice and the finish gate still
+        # bounced "no page opened successfully", burning
+        # the wall to timeout. A fetched canonical
+        # address is opened evidence; a failed open with
+        # no fetch still bounces (guard).
+        msgs = [
+            {"role": "assistant", "content": None,
+             "tool_calls": [{"id": "c1", "function": {
+                 "name": "browser_open"}}]},
+            {"role": "tool", "tool_call_id": "c1",
+             "content": "FETCH_OK fetched https://"
+                        "bitcoin-or-nothing.pages.dev/"
+                        "lille/version.json (direct fetch "
+                        "of the canonical address)\nURL: "
+                        "https://bitcoin-or-nothing."
+                        "pages.dev/lille/version.json\n"
+                        "TEXT (fetch complete: all 60 "
+                        "chars):\n{\"versionCode\": 60, "
+                        "\"versionName\": \"1.0.37\"}"}]
+        state = {
+            "task_text": "Is the latest version 1.0.12 or "
+                         "newer? Check the actual source.",
+            "messages": msgs,
+            "steps": [Step(
+                n=1, kind="tool", tool="browser_open",
+                args_summary="url='https://bitcoin-or-"
+                             "nothing.pages.dev/lille/"
+                             "version.json'")],
+            "produced": [],
+            "task_dir": tempfile.mkdtemp(prefix="lille-t-")}
+        tl = TaskLoop.__new__(TaskLoop)
+        tl.finish_guard = None
+        rej, _corr, park = tl._check_finish(
+            state,
+            {"summary": "The live version.json shows "
+                        "versionCode 60, versionName "
+                        "1.0.37 — newer than 1.0.12.",
+             "outputs": []},
+            deterministic=True, count_offence=False)
+        self.assertIsNone(rej)
+        self.assertIsNone(park)
 
     def test_non_canonical_never_direct_fetched(self):
         self.assertFalse(browsertools._canonical_fetch_url(
@@ -373,30 +421,13 @@ class CanonicalFetchTests(unittest.TestCase):
             "https://fluidwallet.dpdns.org/names.json"))
 
     def test_redirect_off_allowlist_refused(self):
-        class FakeResp:
-            status = 200
+        def fake_get(url, timeout=None, headers=None):
+            return _FakeResp(
+                "https://evil.example/names.json")
 
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def geturl(self):
-                return "https://evil.example/names.json"
-
-            def read(self, n=-1):
-                return b"{}"
-
-        import urllib.request
-        orig_open = urllib.request.urlopen
-        urllib.request.urlopen = \
-            lambda req, timeout=None: FakeResp()
-        try:
+        with mock.patch("requests.get", fake_get):
             out, err = browsertools._direct_fetch(
                 "https://fluidwallet.dpdns.org/names.json")
-        finally:
-            urllib.request.urlopen = orig_open
         self.assertIsNone(out)
         self.assertIn("allowlist", err)
 

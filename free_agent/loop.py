@@ -4402,7 +4402,7 @@ def _figure_evidence_lines(state):
             # Fetch boilerplate is not figure evidence
             # (v1.0.32, fix 4: the steer quoted
             # "BROWSER_OK opened ..." as a figure line).
-            if ln.startswith(("BROWSER_OK", "URL:", "TEXT (",
+            if ln.startswith(("BROWSER_OK", "FETCH_OK", "URL:", "TEXT (",
                               "PAGE", "NET ERRORS")):
                 continue
             # Tool mechanics are not figure evidence
@@ -4831,14 +4831,14 @@ def _held_figures(state):
                 or text.startswith("SENTINEL DENIED"):
             continue
         page_url = re.search(
-            r"(?:^URL:\s*|BROWSER_OK opened\s+)(\S+)",
+            r"(?:^URL:\s*|(?:BROWSER_OK opened|FETCH_OK fetched)\s+)(\S+)",
             text, re.M)
         for ln in text.splitlines():
             line = ln.strip()
             if not line:
                 continue
             if "http" in line and _FIGURE_RE.search(line) \
-                    and not line.startswith("BROWSER_OK"):
+                    and not line.startswith(("BROWSER_OK", "FETCH_OK")):
                 listing = True
             else:
                 listing = re.match(r"\d+[.)]\s+(.*)$", line)
@@ -6402,6 +6402,7 @@ def _held_evidence_candidate(state, earned_only=False):
                         "SENTINEL DENIED"):
                 failed_since_load += 1
             elif full and ("BROWSER_OK" in full
+                           or "FETCH_OK" in full
                            or "PAGE" in full):
                 failed_since_load = 0
         steered = bool(state.get("evidence_steered")
@@ -6442,7 +6443,8 @@ def _held_evidence_candidate(state, earned_only=False):
             ln = ln.strip()
             if len(ln) < 8 or len(ln) > 220:
                 continue
-            if ln.startswith(("BROWSER_OK", "URL:", "TEXT",
+            if ln.startswith(("BROWSER_OK", "FETCH_OK",
+                              "URL:", "TEXT",
                               "PAGE", "Title:", "NET ERRORS",
                               "Skip to", "Navigation")):
                 continue
@@ -6553,6 +6555,7 @@ def _wall_budget_candidate(state, earned_only=False):
                 if addr not in tried:
                     tried.append(addr)
         elif full and ("BROWSER_OK" in full
+                       or "FETCH_OK" in full
                        or "PAGE" in full):
             return None  # an address answered
     if not wall_spent or failed < 2 or not tried:
@@ -8303,6 +8306,7 @@ class TaskLoop:
                 read = _observation_texts(
                     state["messages"], ("browser_read",))
                 if not any("BROWSER_OK" in o
+                           or "FETCH_OK" in o
                            for o in opened) \
                         and not any("PAGE\nURL:" in o
                                     for o in read):
