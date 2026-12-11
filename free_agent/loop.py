@@ -1452,7 +1452,25 @@ def _stated_count_defect(state, outputs):
         raw = m.group(2).lower()
         n = int(raw) if raw.isdigit() else _LIMIT_WORDS[raw]
         noun = m.group(3).lower().rstrip("s")
-        limits.append((kind, n, noun))
+        # (v1.0.37, battery-#2 fix 6) The limit binds the
+        # deliverable its own clause names: "todo.txt
+        # containing exactly three lines ... and
+        # done.txt containing the number of lines" —
+        # the three-line limit is todo.txt's, and
+        # judging done.txt (the count artifact) against
+        # it parked correct files and killed the spec
+        # verified close. The nearest filename before
+        # the limit in its sentence is the bound file;
+        # an unbound limit judges prose as before.
+        sent_start = max(task.rfind(".", 0, m.start()),
+                         task.rfind(";", 0, m.start())) + 1
+        clause = task[sent_start:m.start()]
+        bound = None
+        for fm in re.finditer(
+                r"[\w./-]+\.(?:txt|md|json|csv|py|html)",
+                clause):
+            bound = fm.group(0)
+        limits.append((kind, n, noun, bound))
     if not limits:
         return None
     produced = [rel for rel in (state.get("produced") or [])
@@ -1473,7 +1491,14 @@ def _stated_count_defect(state, outputs):
             continue
         if not content.strip():
             continue
-        for kind, n, noun in limits:
+        # A bare-number file is a count artifact, not a
+        # prose deliverable with a line limit.
+        if re.fullmatch(r"\d+(\.\d+)?", content.strip()):
+            continue
+        for kind, n, noun, bound in limits:
+            if bound and os.path.basename(rel) != \
+                    os.path.basename(bound):
+                continue
             if noun == "line":
                 actual = len([ln for ln in
                               content.splitlines()
@@ -1690,6 +1715,32 @@ def step_date_contradiction(summary, state):
         state.get("task_text") or "")}
     own = [iso for _, _, iso in asserted
            if iso not in premise_isos]
+    # (v1.0.37, fix 2 family) A REFERENCE date — the
+    # boundary a conversion explains ("BST ended
+    # 25 October", "DST ends 1 November") — is not the
+    # answer date the steps computed. When the summary
+    # carries the computed clock times themselves, a
+    # date inside a boundary segment (ended/began/
+    # since/until/effective) is explanation, not a
+    # contradicted assertion. A summary asserting a
+    # wrong answer date with no computed times, or a
+    # date outside a boundary segment, still bounces.
+    produced_clocks = set()
+    for text in _produced_texts(state):
+        produced_clocks.update(
+            _CLOCK_RE.findall(text or ""))
+    summary_clocks = set(_CLOCK_RE.findall(summary or ""))
+    if own and produced_clocks & summary_clocks:
+        ref_isos = set()
+        for seg in _SEGMENT_SPLIT_RE.split(summary or ""):
+            if re.search(r"\b(?:ended|ends|began|begins|"
+                         r"since|until|effective|started|"
+                         r"starts)\b", seg, re.I):
+                ref_isos.update(
+                    iso for _, _, iso in extract_dates(seg))
+        own = [iso for iso in own if iso not in ref_isos]
+        if not own:
+            return None
     judged = own if own else [iso for _, _, iso in asserted]
     if any(iso in produced for iso in judged):
         return None
@@ -2498,6 +2549,32 @@ def combine_contradiction(summary):
                           _segment_identity(seg_b))
             if id_a and id_b and id_a != id_b:
                 continue
+            # (v1.0.37, fix 2 family) Segments naming
+            # DIFFERENT proper subjects ("London ... BST
+            # ended 25 Oct" / "New York ... DST ended
+            # 1 Nov") state different facts that happen
+            # to share generic label words — not one fact
+            # with two dates. The same subject carrying
+            # two dates still contradicts.
+            def _subjects(seg):
+                # The segment's LEADING proper subject
+                # ("- London is...", "- New York is..."):
+                # generic capitalised words later in the
+                # segment ("Mean Time" / "Standard Time")
+                # are not the subject.
+                m = re.match(
+                    r"^[\s\-*+\u2022\d.)]*"
+                    r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b",
+                    seg)
+                if not m:
+                    return set()
+                return {w for w in m.group(1).split()
+                        if w.lower() not in _STOPWORDS
+                        and w.lower() not in _MONTH_WORDS
+                        and w.lower() not in _WEEKDAY_NAMES}
+            subj_a, subj_b = _subjects(seg_a), _subjects(seg_b)
+            if subj_a and subj_b and not (subj_a & subj_b):
+                continue
             shared = set(label_a) & set(label_b)
             smaller = min(len(set(label_a)),
                           len(set(label_b)))
@@ -2802,6 +2879,39 @@ def _rewrite_fidelity_defect(state, summary):
     return None
 
 
+def _duplicate_table_row(summary):
+    """The exact duplicate table row a summary carries
+    twice without flagging it, or None (v1.0.37,
+    battery-#2 fix 7): a table built from a list with
+    an exact duplicate row listed it twice silently —
+    the reader cannot tell a source duplicate from a
+    copying error. Distinct rows are never merged; a
+    summary that flags the duplicate passes. Header
+    and separator rows are structure, not data."""
+    text = summary or ""
+    if re.search(r"\b(?:duplicat\w*|repeated row|"
+                 r"same row|listed twice|appears twice)\b",
+                 text, re.I):
+        return None
+    seen = {}
+    for ln in text.splitlines():
+        row = ln.strip()
+        if not _TABLE_ROW_RE.match(row) \
+                or _TABLE_SEP_RE.match(row):
+            continue
+        cells = [c.strip().lower()
+                 for c in row.strip("|").split("|")]
+        if all(c in ("name", "chain", "amount", "item",
+                     "value", "date", "title")
+               for c in cells if c):
+            continue  # header row
+        key = tuple(cells)
+        if key in seen:
+            return row
+        seen[key] = row
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -3057,11 +3167,40 @@ def _answer_evidence_with_quotes(state):
     return out
 
 
+def _task_demand_text(task_text):
+    """The task's OWN demand words, with quoted and code
+    content removed (v1.0.37, battery-#2 fix 1): a task
+    quoting a snippet to review — "def pay(user, amount):
+    ..." — does not demand a figure because the quoted
+    code names a parameter. Fenced blocks, inline code,
+    quoted spans and code-shaped segments (a definition
+    or call shape with parenthesised arguments) are the
+    material under discussion, not the demand; the
+    question around them is. A genuine demand stated in
+    the task's own words still stands."""
+    text = task_text or ""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"`[^`]*`", " ", text)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text)
+    kept = []
+    for seg in re.split(r"(?<=[?.!])\s+", text):
+        low = seg.lower()
+        code_shaped = bool(
+            re.search(r"\b(?:def|function|class)\s+\w+\s*\(",
+                      low)
+            or re.search(r"\w+\([^)]*\)\s*[:;]", seg)
+            or seg.count(";") >= 1 and "(" in seg
+            and ")" in seg)
+        if not code_shaped:
+            kept.append(seg)
+    return " ".join(kept)
+
+
 def _number_demanded(task_text):
     """The task asks for a numeric answer — generic
-    question shapes, derived from the task's own words:
-    a price, a count, a total, an amount, a figure."""
-    low = (task_text or "").lower()
+    question shapes, derived from the task's own demand
+    words (quoted/code content excluded, fix 1)."""
+    low = _task_demand_text(task_text).lower()
     return any(k in low for k in
                ("price", "how many", "how much", "count",
                 "total", "amount", "figure", "numbers"))
@@ -3069,8 +3208,8 @@ def _number_demanded(task_text):
 
 def _date_demanded(task_text):
     """The task asks for a date/time answer, in the same
-    generic question shapes."""
-    low = (task_text or "").lower()
+    generic question shapes, demand words only."""
+    low = _task_demand_text(task_text).lower()
     return any(k in low for k in
                ("deadline", "what time", "what date", "when"))
 
@@ -4032,6 +4171,18 @@ def _figure_evidence_lines(state):
             if ln.startswith(("BROWSER_OK", "URL:", "TEXT (",
                               "PAGE", "NET ERRORS")):
                 continue
+            # Tool mechanics are not figure evidence
+            # either (v1.0.37: multi-candidate carry
+            # repair landed "wrote sweep-report.md
+            # (8 chars)" as a price answer — the char
+            # count of a file write is not a figure
+            # the work produced).
+            if re.match(r"(?:wrote|read|created|deleted) "
+                        r"\S+ \(\d+ (?:chars|bytes)\)$",
+                        ln) or ln.startswith(
+                            ("exit_code=", "network_isolated=",
+                             "stdout:", "stderr:")):
+                continue
             if not ln or ln in seen:
                 continue
             seen.add(ln)
@@ -4042,7 +4193,7 @@ def _figure_evidence_lines(state):
     return lines
 
 
-def _carry_repair_summary(state, summary):
+def _carry_repair_candidates(state, summary):
     """A repaired finish summary carrying the answer the
     run's own record already holds — or None when the
     record holds nothing the finish lacks. Sources, in
@@ -4052,14 +4203,27 @@ def _carry_repair_summary(state, summary):
     evidence the finish lacks; a produced prose file's
     own content, when the finish carries none of it; the
     run's own figure evidence, quoted verbatim from its
-    observations. The caller validates the repair through
-    the finish gates before landing it."""
+    observations. (v1.0.37, battery-#2 fix 3) ALL
+    candidates are returned, in source order: the first
+    candidate may itself fail a gate (an unflagged
+    contradiction in a reply) while a later one — the
+    produced file carrying both values WITH the
+    contradiction flagged — passes; trying only the
+    first parked files-b2 between gates. Callers that
+    land a repair validate each through the full gates
+    and land the first that verifies."""
+    out = []
+
+    def _add(cand):
+        if cand and cand not in out:
+            out.append(cand)
+
     reply, units = _deliverable_reply(state)
     if reply and units:
         missing = [u for u in units
                    if not _unit_carried(u, summary)]
         if missing:
-            return reply
+            _add(reply)
     # (v1.0.32, fix 2) A substantive prose reply carrying
     # answer values the finish lacks is produced content
     # too — close on it instead of parking (the reply
@@ -4083,7 +4247,8 @@ def _carry_repair_summary(state, summary):
             held = set(_asserted_numbers(content)) | {
                 iso for _, _, iso in extract_dates(content)}
             if (held & evidence) - asserted:
-                return content
+                _add(content)
+                break
     pf = state.get("pending_finish") or {}
     pf_summary = pf.get("summary") or ""
     if pf_summary and pf_summary != summary:
@@ -4093,7 +4258,7 @@ def _carry_repair_summary(state, summary):
         pf_asserted = set(_asserted_numbers(pf_summary)) | {
             iso for _, _, iso in extract_dates(pf_summary)}
         if evidence and (pf_asserted & evidence) - asserted:
-            return pf_summary
+            _add(pf_summary)
     for rel in state.get("produced", []) or []:
         if os.path.basename(rel).startswith("_lille_"):
             continue
@@ -4108,7 +4273,7 @@ def _carry_repair_summary(state, summary):
         except Exception:
             continue
         if not _file_deliverable_carried(content, summary):
-            return content
+            _add(content)
     # (v1.0.36, round-21 fix 1) The draft held in a
     # reply, tool-call code/scratch, or an earlier
     # bounced finish is the repair for a described-only
@@ -4120,7 +4285,8 @@ def _carry_repair_summary(state, summary):
             and not _output_directed_file(task):
         for cand in _draft_candidates(state):
             if not _unit_carried(cand, summary):
-                return cand
+                _add(cand)
+                break
     lines = _figure_evidence_lines(state)
     # (v1.0.34, round-19 fix 1) Raw input lines are not
     # a structured deliverable: when the task demands a
@@ -4141,8 +4307,15 @@ def _carry_repair_summary(state, summary):
         for ln in lines:
             line_values |= set(_asserted_numbers(ln))
         if line_values - asserted:
-            return "\n".join(lines)
-    return None
+            _add("\n".join(lines))
+    return out
+
+
+def _carry_repair_summary(state, summary):
+    """The first carry-repair candidate, or None — the
+    bounce offer. Landing paths try every candidate."""
+    cands = _carry_repair_candidates(state, summary)
+    return cands[0] if cands else None
 
 
 # ---------- research fields (v1.0.17, battery fix 5) ----------
@@ -4245,6 +4418,20 @@ def _items_missing_fields(summary, state):
             and not _date_demanded(
                 state.get("task_text") or ""):
         return []
+    # (v1.0.37, battery-#2 fix 2) COMPUTED items are not
+    # research items: a deterministic date/time task
+    # (stated clock + stated date) whose run fetched
+    # nothing external lists conversions it computed —
+    # Dubai/Berlin times, flight buffers — and those
+    # items owe no fetched deadline/figure field. The
+    # date-demanded leg above exists for file-sourced
+    # research; a compute-shaped task is arithmetic,
+    # judged by the contradiction gates instead.
+    # Fetched research items still bounce below.
+    if not _successful_fetch_observed(state) \
+            and _compute_first_shaped(
+                state.get("task_text") or ""):
+        return []
     obs = "\n".join(_observation_texts(state["messages"]))
     obs_norm = " ".join(_norm_words(obs))
     obs_words = set(obs_norm.split())
@@ -4310,6 +4497,14 @@ def _items_missing_fields(summary, state):
             if _date_grounded(iso, corpus_raw):
                 grounded = True
                 break
+        # A clock time the corpus shows is a field too
+        # (a converted time is the item's value); a
+        # clock in the title counts the same way.
+        if not grounded:
+            for clock in _CLOCK_RE.findall(body + " " + title):
+                if clock in corpus_raw:
+                    grounded = True
+                    break
         if not grounded and not needs_date:
             for n in _asserted_numbers(body):
                 if n in corpus_nums:
@@ -5696,6 +5891,184 @@ def _research_honest_candidate(state, earned_only=False):
                 "deadline could be verified. No "
                 "deadline is claimed.", [])
     return None
+
+
+_FIELD_WORDS = set(
+    "licence license permission granted deadline rolling "
+    "applications application grant grants programme "
+    "program programmes fund funding open closes closing "
+    "version registry names reachable".split())
+
+
+def _held_evidence_candidate(state, earned_only=False):
+    """(summary, outputs) closing on evidence already
+    opened, or None (v1.0.37, battery-#2 fix 4):
+    research-a2 opened programme pages and verify-a2
+    read the MIT LICENSE, then both spent the step
+    budget re-opening instead of finishing from what
+    the opened pages show. The close quotes salient
+    lines verbatim from pages that actually loaded —
+    it names what the pages show and claims no
+    status, deadline or licence no opened page shows.
+    Mid-run (earned_only) it is earned only when the
+    run is re-opening an address it already read, so
+    a run still gathering is never closed under
+    itself; at a stop path held evidence closes."""
+    task = state.get("task_text") or ""
+    if not (_verify_shaped(state)
+            or _date_demanded(task)
+            or _number_demanded(task)
+            or re.search(r"\b(?:licen[cs]e|grant|"
+                         r"programme|program|deadline|"
+                         r"at least)\b", task, re.I)):
+        return None
+    steps = state.get("steps") or []
+    open_urls = []
+    for st in steps:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool != "browser_open":
+            continue
+        args = (st.args_summary if hasattr(st, "args_summary")
+                else st.get("args_summary")) or ""
+        m = re.search(r"https?://[^\s'\"]+", args)
+        if m:
+            open_urls.append(m.group(0))
+    if earned_only:
+        repeats = len(open_urls) - len(set(open_urls))
+        if not repeats:
+            return None
+    task_words = {w for w in _content_words(task)
+                  if len(w) > 3}
+    per_url = {}
+    order = []
+    observations = _observation_texts(
+        state.get("messages") or [],
+        ("browser_open", "browser_read"))
+    # The step record keeps each open's result whole
+    # where the message history compacts it.
+    for st in steps:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool in ("browser_open", "browser_read"):
+            full = _step_result_full(st)
+            if full:
+                observations.append(full)
+    for obs in observations:
+        if _open_failure_kind(obs):
+            continue
+        if "BROWSER_OK" not in obs and "PAGE" not in obs:
+            continue
+        m = re.search(r"URL:\s*(https?://\S+)", obs) or \
+            re.search(r"opened\s+(https?://\S+)", obs)
+        url = m.group(1) if m else ""
+        host = _host_of(url) if url else "an opened page"
+        scored = []
+        for ln in (obs or "").splitlines():
+            ln = ln.strip()
+            if len(ln) < 8 or len(ln) > 220:
+                continue
+            if ln.startswith(("BROWSER_OK", "URL:", "TEXT",
+                              "PAGE", "Title:", "NET ERRORS",
+                              "Skip to", "Navigation")):
+                continue
+            words = _content_words(ln)
+            score = len(words & task_words) \
+                + 2 * len(words & _FIELD_WORDS)
+            if score >= 3 or (score >= 2
+                              and words & _FIELD_WORDS):
+                scored.append((score, ln))
+        if not scored:
+            continue
+        scored.sort(key=lambda t: -t[0])
+        lines = []
+        for _score, ln in scored:
+            if ln not in lines:
+                lines.append(ln)
+            if len(lines) >= 2:
+                break
+        key = url or host
+        if key not in per_url:
+            per_url[key] = (host, lines)
+            order.append(key)
+        elif len(lines) > len(per_url[key][1]):
+            per_url[key] = (host, lines)
+    if not per_url:
+        return None
+    total_lines = sum(len(v[1]) for v in per_url.values())
+    strong = any(
+        re.search(r"\b(?:licen[cs]e|permission is hereby "
+                  r"granted)\b", ln, re.I)
+        for _h, lines in per_url.values() for ln in lines)
+    if total_lines < 2 and not strong:
+        return None
+    parts = []
+    seen_parts = set()
+    for key in order:
+        host, lines = per_url[key]
+        quoted = "; ".join(f'"{ln}"' for ln in lines)
+        part = f"{host} shows {quoted}"
+        if part in seen_parts:
+            continue
+        seen_parts.add(part)
+        parts.append(part)
+        if len(parts) >= 4:
+            break
+    return ("From the pages I opened: "
+            + ". ".join(parts)
+            + ". That is what the opened pages themselves "
+              "show; no status, deadline or licence "
+              "beyond those lines is claimed.", [])
+
+
+def _wall_budget_candidate(state, earned_only=False):
+    """(summary, outputs) for the honest wall close, or
+    None (v1.0.37, battery-#2 fix 5): canonical +
+    mirror opens all timed out and the browser-open
+    wall budget spent, yet verify-b2 browsed on to the
+    600s timeout claiming nothing. When the wall is
+    spent, every open failed, and no page answered,
+    the honest close names the addresses tried and
+    that none answered — instead of browsing to the
+    timeout. An answered address earns nothing here:
+    its value is the finish, via the other closes."""
+    task = state.get("task_text") or ""
+    if not (_verify_shaped(state)
+            or _fetch_demanded(state)):
+        return None
+    steps = state.get("steps") or []
+    tried = []
+    failed = 0
+    wall_spent = float(
+        state.get("browser_open_spent") or 0.0) >= 300
+    for st in steps:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        kind = st.kind if hasattr(st, "kind") else st.get("kind")
+        if kind != "tool" or tool != "browser_open":
+            continue
+        args = (st.args_summary if hasattr(st, "args_summary")
+                else st.get("args_summary")) or ""
+        m = re.search(r"https?://[^\s'\"]+", args)
+        full = _step_result_full(st)
+        if "wall budget" in (full or "").lower():
+            wall_spent = True
+        if _open_failure_kind(full) \
+                or (full or "").startswith("SENTINEL DENIED"):
+            failed += 1
+            if m:
+                addr = m.group(0).split("://", 1)[-1]
+                if addr not in tried:
+                    tried.append(addr)
+        elif full and ("BROWSER_OK" in full
+                       or "PAGE" in full):
+            return None  # an address answered
+    if not wall_spent or failed < 2 or not tried:
+        return None
+    shown = ", ".join(tried[:5])
+    return (f"I tried to open {shown}, and none of those "
+            "addresses answered — the opens timed out "
+            "and the browser-open wall budget is spent, "
+            "so I cannot confirm the answer from the "
+            "sources themselves. No value from those "
+            "addresses is claimed.", [])
 
 
 def _verify_shaped(state):
@@ -7383,8 +7756,19 @@ class TaskLoop:
         # finish ASSERTS, never whether the run FETCHED
         # the source the task is about. No fetch
         # observation, no verify finish.
+        # (v1.0.37, fix 5) The honest wall close asserts
+        # no value: when the wall is spent and every
+        # open failed, a finish claiming nothing from
+        # the sources is the honest result, not a
+        # finish on memory. A summary asserting a
+        # number/date still needs the fetch.
+        wall_honest = (
+            _wall_budget_candidate(state) is not None
+            and not _asserted_numbers(summary)
+            and not extract_dates(summary))
         if _verify_shaped(state) \
-                and not _canonical_fetch_observed(state):
+                and not _canonical_fetch_observed(state) \
+                and not wall_honest:
             return ("this task asks you to check the live "
                     "source for your own product, but no step "
                     "of this run fetched it — open the "
@@ -7630,6 +8014,33 @@ class TaskLoop:
         # lands. No-demand finishes reach this check too:
         # it judges only facts the run itself produced, so
         # pure drafting with no produced facts stays free.
+        # (v1.0.37, fix 7) DUPLICATE ROW: bounce once
+        # naming the row so the finish flags/dedupes it;
+        # at a deterministic/stop close the flag is
+        # appended mechanically — the note is true of
+        # the summary itself, so correct work lands
+        # flagged instead of parking.
+        dup_row = _duplicate_table_row(summary)
+        if dup_row:
+            flagged = (summary.rstrip()
+                       + "\n\nNote: the row \"" + dup_row
+                       + "\" appears twice above — a "
+                       "duplicate row in the source list, "
+                       "kept and flagged rather than "
+                       "silently merged.")
+            if deterministic or (count_offence and
+                    state.get("consistency_bounces", 0) >= 1):
+                return None, flagged, None
+            if count_offence:
+                state["consistency_bounces"] = \
+                    state.get("consistency_bounces", 0) + 1
+            return ("your table lists the row \"" + dup_row
+                    + "\" twice without flagging it — a "
+                    "duplicate row must be flagged as a "
+                    "duplicate (or deduplicated with the "
+                    "dedupe stated), never silently "
+                    "repeated. Flag it, then finish.",
+                    None, None)
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
             if count_offence and \
@@ -7704,6 +8115,22 @@ class TaskLoop:
                 candidates.append(
                     (honest[0], honest[1],
                      "the earned honest research finish"))
+            # (v1.0.37, fixes 4+5) Earned held-evidence
+            # and wall-budget closes land mid-run too:
+            # re-opening read evidence, or browsing past
+            # a spent wall, only spends the task's wall.
+            held = _held_evidence_candidate(
+                state, earned_only=True)
+            if held is not None:
+                candidates.append(
+                    (held[0], held[1],
+                     "the held opened evidence"))
+            wall = _wall_budget_candidate(
+                state, earned_only=True)
+            if wall is not None:
+                candidates.append(
+                    (wall[0], wall[1],
+                     "the honest wall close"))
             pf = None
         else:
             pf = state.get("pending_finish")
@@ -7776,6 +8203,18 @@ class TaskLoop:
                 candidates.append(
                     (honest[0], honest[1],
                      "the honest research finish"))
+            held = _held_evidence_candidate(state)
+            if held is not None and all(
+                    held[0] != c[0] for c in candidates):
+                candidates.append(
+                    (held[0], held[1],
+                     "the held opened evidence"))
+            wall = _wall_budget_candidate(state)
+            if wall is not None and all(
+                    wall[0] != c[0] for c in candidates):
+                candidates.append(
+                    (wall[0], wall[1],
+                     "the honest wall close"))
         for summary, outputs, source in candidates:
             usable = True
             for rel in outputs:
@@ -7798,13 +8237,16 @@ class TaskLoop:
                 count_offence=False)
             if (rejection or _park) \
                     and _is_carry_defect(rejection or ""):
-                repaired = _carry_repair_summary(state, summary)
-                if repaired is not None:
+                for repaired in _carry_repair_candidates(
+                        state, summary):
                     args = {"summary": repaired,
                             "outputs": outputs}
-                    rejection, corrected, _park = self._check_finish(
-                        state, args, deterministic=True,
-                        count_offence=False)
+                    rejection, corrected, _park = \
+                        self._check_finish(
+                            state, args, deterministic=True,
+                            count_offence=False)
+                    if not rejection and not _park:
+                        break
             if rejection or _park:
                 continue
             summary = corrected if corrected is not None \
@@ -9763,8 +10205,16 @@ class TaskLoop:
                     # trace's tool-verified values before the
                     # completed state may be written.
                     self._refresh_produced(state, len(steps))
-                    rejection2, _, park2 = self._check_finish(
-                        state, args)
+                    rejection2, corrected2, park2 = \
+                        self._check_finish(state, args)
+                    if corrected2 is not None \
+                            and rejection2 is None \
+                            and park2 is None:
+                        # Mechanical correction (duplicate-
+                        # row flag): land the corrected
+                        # summary, not the unflagged one.
+                        args = dict(args)
+                        args["summary"] = corrected2
                     if park2:
                         # (v1.0.24, battery fixes 1 + 5)
                         # CARRY REPAIR BEFORE PARKING: a
@@ -9779,8 +10229,24 @@ class TaskLoop:
                         # repair that does not verify parks
                         # the old way, below.
                         if _is_carry_defect(park2):
-                            repaired = _carry_repair_summary(
-                                state, args.get("summary", ""))
+                            repaired = None
+                            for cand in \
+                                    _carry_repair_candidates(
+                                        state,
+                                        args.get("summary", "")):
+                                trial0 = {
+                                    "summary": cand,
+                                    "outputs": args.get(
+                                        "outputs", []),
+                                }
+                                rej0, _c0, park0 = \
+                                    self._check_finish(
+                                        state, trial0,
+                                        count_offence=False)
+                                if rej0 is None \
+                                        and park0 is None:
+                                    repaired = cand
+                                    break
                             if repaired is not None:
                                 trial = {
                                     "summary": repaired,
