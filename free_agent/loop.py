@@ -2220,8 +2220,66 @@ def unsourced_items(summary, state):
         return bool(words) and all(
             w in computed_words for w in words)
 
+    # (v1.0.33, round-18 fix 3) FIGURE-LABEL SCOPE: a
+    # listed item that is a source label carrying a held
+    # figure ("CoinMarketCap (opened page): $46,729.31")
+    # traces by its figure + host evidence, not by
+    # title-token sourcing — the title's words ("opened
+    # page", the figure's digit groups) appear in no
+    # source, so research-b's correct two-price finish
+    # bounced and it browsed into the timeout. Narrow:
+    # the item's figure must be a figure the fetch
+    # evidence actually holds, and a title word must name
+    # the host that held it (its registrable label). An
+    # invented figure, or a figure attributed to a host
+    # that never held it, still bounces.
+    held = _held_figures(state)
+
+    def _is_figure_label(title):
+        fig = _FIGURE_RE.search(title or "")
+        if not fig or not held:
+            return False
+        digits = re.sub(r"[^0-9.]", "", fig.group(0))
+        words = set(_norm_words(title))
+        for host, figure, _line, _kind in held:
+            if re.sub(r"[^0-9.]", "", figure) != digits:
+                continue
+            stem = host.split(".")[0]
+            if stem and stem in words:
+                return True
+        return False
+
+    corpus_digits = re.sub(r"[^0-9]", "", corpus)
+
+    def _figure_item_sourced(title):
+        """A figure-bearing item traces only when its
+        figure is grounded in the evidence AND its core
+        label (figure and parenthetical stripped) traces
+        or names the holding host. The plain title check
+        counted the figure's own digit pair ("815 10")
+        as a sourced word pair, so a figure attributed
+        to a host that never held it passed on its
+        digits alone."""
+        fig = _FIGURE_RE.search(title or "")
+        if not fig:
+            return _item_sourced(title, corpus_norm,
+                                 corpus_words)
+        digits = re.sub(r"[^0-9.]", "", fig.group(0))
+        grounded = any(
+            re.sub(r"[^0-9.]", "", figure) == digits
+            for _h, figure, _l, _k in held) or \
+            re.sub(r"[^0-9]", "", digits) in corpus_digits
+        if not grounded:
+            return False
+        if _is_figure_label(title):
+            return True
+        core = _FIGURE_RE.sub(" ", title)
+        core = re.sub(r"\([^)]*\)", " ", core)
+        core = re.sub(r"\bfrom\b\s*$", " ", core.strip(" :—-"))
+        return _item_sourced(core, corpus_norm, corpus_words)
+
     return [t for t in items
-            if not _item_sourced(t, corpus_norm, corpus_words)
+            if not _figure_item_sourced(t)
             and not _is_computed(t)]
 
 
@@ -2245,6 +2303,28 @@ _MONTH_WORDS = set(
     "january february march april may june july august "
     "september october november december jan feb mar apr "
     "jun jul aug sep sept oct nov dec".split())
+
+
+_SEGMENT_IDENTITY_RE = re.compile(
+    r"^\W{0,4}([A-Za-z]+)\s+(\d+)\s*"
+    r"(?:[-\u2013\u2014]\s*(\d+))?\s*[:.)]")
+
+
+def _segment_identity(seg):
+    """(word, start, end) when a segment opens with a
+    numbered/range label ("Days 1-5:", "Week 3:",
+    "Phase 2)") — the segment's own identity, distinct
+    from the fact it states. (v1.0.33, round-18 fix 2)
+    schedule-b's "Days 1-5: Mon 30 Nov - Fri 4 Dec" and
+    "Days 6-10: Mon 7 Dec - Fri 11 Dec" are two labelled
+    segments of one count, not two dates for one fact;
+    the combine judge keyed only on shared label words
+    ("days fri mon") and bounced the correct reply."""
+    m = _SEGMENT_IDENTITY_RE.match((seg or "").strip())
+    if not m:
+        return None
+    return (m.group(1).lower(), int(m.group(2)),
+            int(m.group(3)) if m.group(3) else int(m.group(2)))
 
 
 def _labelled_dates(summary):
@@ -2298,6 +2378,15 @@ def combine_contradiction(summary):
             # after 28 November is 11 December"), not the
             # same fact stated twice.
             if seg_a == seg_b:
+                continue
+            # Distinct numbered/range segment identities
+            # are distinct segments of a sequence, not
+            # the same fact restated (fix 2 above). The
+            # SAME identity carrying two dates still
+            # contradicts.
+            id_a, id_b = (_segment_identity(seg_a),
+                          _segment_identity(seg_b))
+            if id_a and id_b and id_a != id_b:
                 continue
             shared = set(label_a) & set(label_b)
             smaller = min(len(set(label_a)),
@@ -3377,6 +3466,14 @@ def _deliverable_reply(state):
         units = _deliverable_units(content)
         if len(units) >= 2 and len(units) * 2 >= len(lines):
             return content, units
+    # (v1.0.33, fix 6) The preserved answer prefix of a
+    # malformed reply rides outside the compacting
+    # history — it is still the run's own deliverable.
+    preserved = state.get("preserved_reply")
+    if preserved:
+        units = _deliverable_units(preserved)
+        if len(units) >= 2:
+            return preserved, units
     return None, []
 
 
@@ -3995,6 +4092,48 @@ def _coverage_evidence(state):
                 "not show as not shown. Do not search or "
                 "open further; more browsing only spends "
                 "the task's wall.")
+    # (v1.0.33, round-18 fix 5) READ-LISTING COVERAGE:
+    # listings plus an opened listing page whose read
+    # evidence already carries item/date fields, with a
+    # blocked attempt or repeated reads of the same page
+    # besides, earn the coverage finish before the budget
+    # parks the run — research-a held a tracker page with
+    # dated listings from step 4, re-read it to step 12,
+    # and parked_at_wall with nothing delivered. The old
+    # shapes needed three searches (it made two) or an
+    # at-least-N count (the task stated none). An
+    # at-least-N task whose opened count is short earns
+    # nothing here — shape (a) owns it when covered.
+    if not m and searches and opened_hosts:
+        read_dates = set()
+        reads_by_host = {}
+        for obs in open_obs:
+            if _open_failure_kind(obs) or (obs or "").startswith(
+                    "SENTINEL DENIED"):
+                continue
+            read_dates.update(
+                iso for _, _, iso in extract_dates(obs or ""))
+            um = re.search(r"^URL:\s*(\S+)", obs or "", re.M)
+            if um:
+                h = _host_of(um.group(1))
+                reads_by_host[h] = reads_by_host.get(h, 0) + 1
+        reread = max(reads_by_host.values(), default=0) >= 3
+        if len(read_dates) >= 2 and (blocked >= 1 or reread):
+            return (
+                "Your evidence already covers what browsing "
+                "can add: search listings plus an opened "
+                f"listing page ({', '.join(opened_hosts[:3])}) "
+                "whose read evidence carries dated items, "
+                "and further attempts have hit walls or "
+                "re-read the same page. Finish NOW from the "
+                "evidence you hold — name the items your "
+                "listings and the opened page actually show "
+                "with the dates the evidence gives, label "
+                "any field the evidence does not show as "
+                "not shown, and never invent a date no "
+                "listing shows. Do not search, open or "
+                "re-read further; more browsing only spends "
+                "the task's wall.")
     listing_dates = []
     for obs in search_obs:
         listing_dates.extend(
@@ -4142,6 +4281,144 @@ def _verified_artifact_candidate(state):
     return None
 
 
+_CODE_FILE_EXTS = (".py", ".js", ".ts", ".sh", ".rb", ".go",
+                   ".rs", ".java", ".kt", ".php", ".c", ".cpp")
+
+
+def _verified_code(state):
+    """(rel, green_exec_steps) when a produced code file
+    the task names has been executed green after its
+    last change — the run's own proof the artifact
+    works. (v1.0.33, round-18 fix 1) code-a wrote
+    median.py, ran its self-test green at step 2, then
+    re-verified for ten more steps and exhausted the
+    budget with no finish: nothing told it the proof it
+    already held was the finish line, and no close
+    landed on the verified artifact. Narrow: the file
+    is named in the task, exists non-empty, every
+    demanded file is produced, and at least one
+    execution after the file's last change exited 0
+    with no failed execution after that green one. A
+    code file changed after its green run, or a run
+    whose last execution failed, earns nothing."""
+    task = state.get("task_text") or ""
+    produced = [r for r in (state.get("produced", []) or [])
+                if not os.path.basename(r).startswith("_lille_")]
+    demand = _file_demand(task, state.get("baseline"))
+    if any(d not in produced for d in demand):
+        return None
+    changed = state.get("changed_step") or {}
+    steps = state.get("steps") or []
+    for rel in sorted(produced):
+        if not rel.lower().endswith(_CODE_FILE_EXTS):
+            continue
+        if os.path.basename(rel) not in task:
+            continue
+        try:
+            path = sandbox.resolve_inside(state["task_dir"], rel)
+            if not os.path.isfile(path) \
+                    or os.path.getsize(path) == 0:
+                continue
+        except Exception:
+            continue
+        last_change = changed.get(rel, 0)
+        green, failed_after = [], False
+        for s in steps:
+            n = s.n if hasattr(s, "n") else s.get("n", 0)
+            tool = s.tool if hasattr(s, "tool") else s.get("tool")
+            kind = s.kind if hasattr(s, "kind") else s.get("kind")
+            if kind != "tool" or tool not in EXECUTION_TOOLS \
+                    or n <= last_change:
+                continue
+            full = (s.result_full if hasattr(s, "result_full")
+                    else s.get("result_full")) or ""
+            summ = (s.result_summary
+                    if hasattr(s, "result_summary")
+                    else s.get("result_summary")) or ""
+            if "exit_code=0" in full or "exit_code=0" in summ:
+                green.append(s)
+                failed_after = False
+            elif "exit_code=" in full or "exit_code=" in summ:
+                failed_after = True
+        if green and not failed_after:
+            return rel, green
+    return None
+
+
+def _verified_code_candidate(state):
+    """(summary, outputs) closing on the verified code
+    artifact at a stop path (fix 1): the summary states
+    the file and the green execution evidence the run
+    itself recorded — composed from the trace, judged
+    by the full finish gates like every candidate."""
+    got = _verified_code(state)
+    if not got:
+        return None
+    rel, green = got
+    last = green[-1]
+    evidence = _summarise(
+        (last.result_summary if hasattr(last, "result_summary")
+         else last.get("result_summary")) or "", 200)
+    return (f"Created {rel} and verified it by execution "
+            f"after its last change: {evidence}", [rel])
+
+
+def _answer_prefix(content):
+    """The answer-shaped text before a malformed call in
+    the same reply, or None. (v1.0.33, round-18 fix 6)
+    planning-b's first reply carried the full ordered
+    plan, then a malformed JSON call; compaction ate
+    the plan, the repair invented a tool, and the run
+    route-waited with nothing produced. A structured
+    list/table prefix is the deliverable the run already
+    produced — preserve it outside the compacting
+    history so a stop path can close on it."""
+    text = content or ""
+    cut = len(text)
+    for marker in ("```", '{"tool"', "{'tool'"):
+        i = text.find(marker)
+        if 0 <= i < cut:
+            cut = i
+    prefix = text[:cut].strip()
+    if len(prefix) < 80:
+        return None
+    lines = [ln for ln in prefix.splitlines() if ln.strip()]
+    units = _deliverable_units(prefix)
+    if len(units) >= 2 and len(units) * 2 >= len(lines):
+        return prefix[:6000]
+    return None
+
+
+def _malformed_invented_recovery(state, tool_name):
+    """Recovery steer text when a malformed call was
+    followed by an invented tool name and nothing has
+    been produced yet (fix 6), else None. The bare
+    denial lists tools; it never names what THIS task
+    must deliver or that an answer already written in
+    plain text should be finished, not re-emitted as a
+    call to a tool that does not exist."""
+    steps = state.get("steps") or []
+    if not any((s.kind if hasattr(s, "kind")
+                else s.get("kind")) == "malformed"
+               for s in steps):
+        return None
+    if any((s.kind if hasattr(s, "kind")
+            else s.get("kind")) == "tool" for s in steps):
+        return None
+    task = " ".join((state.get("task_text") or "").split())
+    return (
+        f" Recovery: a malformed call followed by the "
+        f"invented tool '{tool_name}' has produced "
+        "nothing. Do not explain tool formats and do not "
+        "invent another tool. The deliverable this task "
+        f"asks for is: {task} If your earlier reply "
+        "already contains that deliverable, call finish "
+        "NOW carrying the deliverable itself in the "
+        "summary. Otherwise make ONE real first step — "
+        "finish directly with the deliverable in the "
+        "summary, or write_file it and then finish.")
+
+
 def _prose_deliverable_candidate(state):
     """(summary, outputs) when a produced prose file IS
     the deliverable: a structured text (at least three
@@ -4188,8 +4465,25 @@ def _prose_deliverable_candidate(state):
 
 def _verify_shaped(state):
     text = state.get("task_text") or ""
-    if not selffacts.mentions_own_product(text):
-        return False
+    # (v1.0.33, round-18 fix 4) QUOTED-CONTENT SCOPE: an
+    # own-product mention inside quoted file content
+    # ("hello.txt containing exactly 'hello lille'") is
+    # content a file must hold, not a check of her own
+    # product — the spec boilerplate's "repo" completed
+    # the false shape and format-b's correct finish was
+    # rejected twice for not fetching a canonical source
+    # its task never asked about. A quoted mention still
+    # counts when the unquoted text names a strong check
+    # subject (version/registry/download/licence).
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text)
+    if not selffacts.mentions_own_product(unquoted):
+        if not selffacts.mentions_own_product(text):
+            return False
+        low_u = unquoted.lower()
+        if not any(w in low_u for w in (
+                "version", "registry", "download",
+                "licence", "license")):
+            return False
     if _NUMBER_RE.search(text):
         return True
     # (v1.0.30, battery-#2 fix 6) A licence/repository
@@ -4889,7 +5183,8 @@ class TaskLoop:
                  max_total_chars=DEFAULT_MAX_TOTAL_CHARS, clock=None,
                  pace_seconds=None, on_checkpoint=None, control_check=None,
                  sentinel_context=None, finish_guard=None,
-                 tool_names=None, task_brief=None, lessons_path=None):
+                 tool_names=None, task_brief=None, lessons_path=None,
+                 verified_close=None):
         """model_call(messages, tools) -> {"content": str|None,
         "tool_calls": [{"id","name","args"}] | None, "provider": str}
         When omitted, one is built on the Router (Fallback Law).
@@ -4956,6 +5251,15 @@ class TaskLoop:
         # v0.5 spec mode: optional deterministic finish guard —
         # callable(steps_so_far, finish_args) -> rejection str | None.
         self.finish_guard = finish_guard
+        # v1.0.33 (round-18 fix 4): optional deterministic
+        # verified close — callable(state) ->
+        # (summary, outputs) | None, consulted after every
+        # tool step and at stop paths. Spec mode supplies
+        # it: when every criterion verifies by reading the
+        # repo, the spec closes without waiting for a
+        # model finish (format-b's files were correct at
+        # step 2; the run timed out at 600s).
+        self.verified_close = verified_close
         # v1.0.15 (class 1): the router is kept when the loop
         # builds it, so checkpoints can carry the route audit
         # tail — round 2's traces recorded only the final
@@ -5480,6 +5784,9 @@ class TaskLoop:
                 "notfound_steered", 0),
             "notfound_steered_at": state.get(
                 "notfound_steered_at", 0),
+            # v1.0.33 ledgers (round-18 fixes 1 + 6).
+            "code_steered": state.get("code_steered", False),
+            "preserved_reply": state.get("preserved_reply"),
             "ts": self.clock(),
         }
         try:
@@ -5579,6 +5886,7 @@ class TaskLoop:
             "wall_steered": 0, "wall_steered_at": 0,
             "verify_recovery_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
+            "code_steered": False, "preserved_reply": None,
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -5681,6 +5989,8 @@ class TaskLoop:
                 "notfound_steered", 0),
             "notfound_steered_at": snap.get(
                 "notfound_steered_at", 0),
+            "code_steered": snap.get("code_steered", False),
+            "preserved_reply": snap.get("preserved_reply"),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -6098,9 +6408,21 @@ class TaskLoop:
         if artifact is not None:
             candidates.append((artifact[0], artifact[1],
                                "the verified produced artifact"))
+        # (v1.0.33, fix 4) The spec's verified criteria
+        # close mid-run too — criteria verified by reading
+        # need no model finish and must not burn the wall.
+        if self.verified_close is not None:
+            try:
+                vc = self.verified_close(state)
+            except Exception:
+                vc = None
+            if vc is not None:
+                candidates.append((vc[0], list(vc[1]),
+                                   "the verified criteria"))
         if artifact_only:
             candidates = [c for c in candidates
-                          if c[2] == "the verified produced artifact"]
+                          if c[2] in ("the verified produced artifact",
+                                      "the verified criteria")]
             pf = None
         else:
             pf = state.get("pending_finish")
@@ -6127,6 +6449,15 @@ class TaskLoop:
         # the artifact-only path: a prose file appearing
         # mid-run does not end the task by itself.
         if not artifact_only:
+            # (v1.0.33, fix 1) At a stop path the verified
+            # code artifact closes deterministically —
+            # re-verification must not park proven work.
+            code = _verified_code_candidate(state)
+            if code is not None and all(
+                    code[0] != c[0] for c in candidates):
+                candidates.append(
+                    (code[0], code[1],
+                     "the verified code artifact"))
             prose = _prose_deliverable_candidate(state)
             if prose is not None and all(
                     prose[0] != c[0] for c in candidates):
@@ -6489,6 +6820,44 @@ class TaskLoop:
             "stating each figure with its source. Do not open "
             "or search further unless the figures you hold "
             "contradict each other."})
+        self._checkpoint(state)
+
+    def _maybe_verified_code_steer(self, state, messages):
+        """(v1.0.33, round-18 fix 1) FINISH AFTER PROOF:
+        a task-named code file executed green after its
+        last change, then verified AGAIN (a second green
+        execution, or a read-back of the same file) with
+        no change between, earns a finish-now steer —
+        code-a re-verified its correct median.py for ten
+        steps past its green self-test and exhausted the
+        budget. One green run alone earns nothing: the
+        run may still be improving the file. Fires once;
+        the ledger rides the checkpoint."""
+        if state.get("code_steered"):
+            return
+        got = _verified_code(state)
+        if not got:
+            return
+        rel, green = got
+        steps = state.get("steps") or []
+        changed = (state.get("changed_step") or {}).get(rel, 0)
+        read_back = any(
+            (s.kind == "tool" and s.tool == "read_file"
+             and rel in (s.args_summary or "")
+             and s.n > changed)
+            for s in steps if hasattr(s, "kind"))
+        if len(green) < 2 and not read_back:
+            return
+        state["code_steered"] = True
+        messages.append({"role": "user", "content":
+            f"{rel} is already proven: you executed it "
+            "green after its last change and have since "
+            "re-verified it without changing it. That is "
+            "the finish line — call finish NOW naming "
+            f"{rel} as the output and stating what the "
+            "green run showed. Do not run further "
+            "verification steps; they only spend the "
+            "task's budget."})
         self._checkpoint(state)
 
     def _maybe_heading_steer(self, state, messages):
@@ -7141,6 +7510,12 @@ class TaskLoop:
                               "args": call["args"], "text_mode": True}]
 
             if malformed_err:
+                # (v1.0.33, fix 6) Preserve any answer the
+                # malformed reply already carried, outside
+                # the compacting history.
+                prefix = _answer_prefix(content)
+                if prefix and not state.get("preserved_reply"):
+                    state["preserved_reply"] = prefix
                 # MALFORMED-CALL RECOVERY (v1.0.16, class 2):
                 # the first malformation of a call shape earns
                 # a repair re-ask showing the specific format
@@ -7427,6 +7802,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
                     self._maybe_canonical_recovery_steer(
@@ -7654,6 +8030,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
                     self._maybe_canonical_recovery_steer(
@@ -7848,6 +8225,8 @@ class TaskLoop:
                         escalate_schemas()
                         allowed_tools = ", ".join(
                             sorted(tasktools.ALLOWLIST))
+                        recovery_text = \
+                            _malformed_invented_recovery(state, name)
                         obs += (f". No such tool exists — the "
                                 "tools you can call in this task "
                                 f"are: {allowed_tools}. Re-emit "
@@ -7856,6 +8235,8 @@ class TaskLoop:
                                 "valid JSON matching that tool's "
                                 "schema, or call finish with "
                                 "your answer.")
+                        if recovery_text:
+                            obs += recovery_text
                     record("sentinel-denied", name,
                            tasktools.args_summary(name, args), obs)
                     self._observe(messages, c, obs)
@@ -8082,6 +8463,7 @@ class TaskLoop:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
+                    self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
                     self._maybe_wall_steer(state, messages)
                     self._maybe_canonical_recovery_steer(

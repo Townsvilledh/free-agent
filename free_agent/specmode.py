@@ -1121,6 +1121,47 @@ def _make_finish_guard(spec):
     return finish_guard
 
 
+def _spec_verified_close(spec, task_dir, initial_head=None):
+    """A verified_close callable for the loop (v1.0.33,
+    round-18 fix 4): when EVERY acceptance criterion
+    verifies from evidence — file contents by reading,
+    tests/commit/push by their recorded steps — the
+    spec closes deterministically on that proof, with
+    no model finish. format-b's hello.txt/count.txt
+    verified at step 2, its finishes were rejected by
+    an unrelated gate, and the run timed out at 600s
+    with no SHIPPED report: the report is built from
+    this same evidence, so waiting for a model to say
+    so only burns the wall. Any unmet criterion earns
+    nothing — the loop keeps working."""
+    def close(state):
+        if not spec.get("criteria"):
+            return None
+        from .loop import TaskResult
+        steps = state.get("steps") or []
+        fake = TaskResult("done", "", task_dir,
+                          state.get("task_id", ""), steps,
+                          provider=state.get("provider"))
+        ev = gather_evidence(fake, task_dir,
+                             initial_head=initial_head)
+        evaluated = evaluate_criteria(spec, ev, task_dir)
+        if not evaluated or not all(m for _, m, _ in evaluated):
+            return None
+        repo = ev["repo_dir"]
+        outputs = []
+        for d in spec.get("deliverables", []):
+            for f in _FILE_TOKEN.findall(d):
+                if f not in outputs and os.path.isfile(
+                        os.path.join(repo, f)):
+                    outputs.append(f)
+        lines = ["All acceptance criteria verified from "
+                 "evidence:"]
+        lines += [f"- {c} — {evidence}"
+                  for c, _m, evidence in evaluated]
+        return "\n".join(lines), outputs
+    return close
+
+
 def _execute_spec(spec, task_dir, task_id, initial_head, ws, *,
                   config=None, model_call=None, pace_seconds=None,
                   max_steps=25, approver=None, task_text=None,
@@ -1185,6 +1226,8 @@ def _execute_spec(spec, task_dir, task_id, initial_head, ws, *,
                     workspace_root=ws, max_steps=max_steps,
                     approver=approver, pace_seconds=pace_seconds,
                     finish_guard=_make_finish_guard(spec),
+                    verified_close=_spec_verified_close(
+                        spec, task_dir, initial_head),
                     on_checkpoint=_keep_snap,
                     task_brief=build_task_brief(spec),
                     tool_names=spec_tool_names(spec),
