@@ -7,6 +7,7 @@
 <resources>
     <!-- Base styles: dot-notation children imply these
          parents; AAPT linking requires them to exist. -->
+    <style name="Lille" />
     <style name="Lille.Text">
         <item name="android:textColor">@color/lille_text_primary</item>
     </style>
