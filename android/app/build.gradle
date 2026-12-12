@@ -28,8 +28,8 @@ android {
         applicationId "org.freeagent.app"
         minSdk 29          // Android 10 — the Galaxy A12's floor
         targetSdk 34
-        versionCode 68
-        versionName "1.0.45"
+        versionCode 69
+        versionName "1.0.46"
         // The WalletConnect SDK (v0.10) takes the app past one
         // dex; minSdk 29 (ART) runs multidex natively, this just
         // lets Gradle emit it.
@@ -86,9 +86,48 @@ android {
                 signingConfig signingConfigs.lille
             }
         }
+        // (v1.0.46 lightweight pass) The SHIPPED build is
+        // the release build type from here on. Until
+        // 1.0.45 the hub served the DEBUG artifact
+        // (app-debug.apk, 46.6 MB): no R8, no resource
+        // shrinking, dex stored whole — the WalletConnect
+        // stack's crypto providers (bouncycastle +
+        // spongycastle, ~6,600 classes), kotlin-reflect,
+        // RxJava and Jackson all shipped unshrunk. The
+        // release type minifies + shrinks resources and
+        // signs with the SAME stable keystore when CI
+        // provides it, so it installs over 1.0.45 exactly
+        // as the debug artifact did; versionCode stays
+        // monotonic and the hub version.json semantics are
+        // unchanged. Without the keystore env (local dev,
+        // forks) the release build is unsigned rather
+        // than debug-signed: a debug-signed artifact must
+        // never be publishable by accident.
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            if (System.getenv("LILLE_KEYSTORE_FILE")) {
+                signingConfig signingConfigs.lille
+            }
+        }
+    }
+
+    packaging {
+        resources {
+            // Licence/notice texts ride in the repo, not
+            // the APK; duplicate META-INF entries from the
+            // crypto stack also break packaging.
+            excludes += [
+                "META-INF/LICENSE.md",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE.md",
+                "META-INF/NOTICE.txt",
+                "META-INF/DEPENDENCIES",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA",
+            ]
         }
     }
     compileOptions {
@@ -133,4 +172,45 @@ dependencies {
     // Real org.json for JVM unit tests: android.jar's copy is a stub
     // whose methods throw RuntimeException("Stub!") off-device.
     testImplementation "org.json:json:20240303"
+}
+
+// (v1.0.46 lightweight pass) HARD RULE: no model weights
+// are ever bundled in the APK. On-device models (voice
+// Whisper, the mini-agent) download on demand so install
+// stays light on 4 GB phones. This guard fails the build
+// if a weights-shaped file lands in assets/ or res/raw/,
+// or any single bundled asset grows past the cap.
+tasks.register("verifyNoBundledModels") {
+    def assetDirs = [
+        file("src/main/assets"),
+        file("src/main/res/raw"),
+    ]
+    def modelExts = ["gguf", "ggml", "onnx", "tflite",
+                     "safetensors", "pt", "pth", "bin",
+                     "mlmodel", "pb"]
+    doLast {
+        assetDirs.each { dir ->
+            if (!dir.exists()) return
+            dir.eachFileRecurse { f ->
+                if (!f.isFile()) return
+                def ext = f.name.contains(".") ?
+                    f.name.substring(
+                        f.name.lastIndexOf(".") + 1)
+                        .toLowerCase() : ""
+                if (ext in modelExts) {
+                    throw new GradleException(
+                        "Bundled model weights are banned " +
+                        "(download on demand): ${f}")
+                }
+                if (f.length() > 512 * 1024) {
+                    throw new GradleException(
+                        "Bundled asset over the 512 KB cap: " +
+                        "${f} (${f.length()} bytes)")
+                }
+            }
+        }
+    }
+}
+tasks.named("preBuild").configure {
+    dependsOn("verifyNoBundledModels")
 }

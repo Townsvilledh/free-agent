@@ -304,35 +304,56 @@ class WalletActivity : AppCompatActivity() {
     private fun refreshBalances() {
         val renderBalances: (List<WalletEngine.AssetBalance>) -> Unit = { balances ->
             if (!isFinishing && !isDestroyed) {
-                balancesView.text = balances.joinToString("\n") { b ->
+                val rows = balances.joinToString("\n") { b ->
                     if (b.raw == null) {
-                        "${b.token.symbol}: couldn't load" +
-                            " — that's a failed read, not a zero."
+                        "${b.token.symbol}: couldn't load"
                     } else {
                         "${b.token.symbol}: " +
                             Evm.formatUnits(b.raw, b.token.decimals) +
                             (b.source?.let { " (via ${hostOf(it)})" } ?: "")
                     }
                 }
+                // (v1.0.46) Scoped retry: failed rows name
+                // their family scope instead of a bare
+                // failure — Refresh retries this family
+                // only, and the line says exactly that.
+                val failed = balances.filter { it.raw == null }
+                    .map { it.token.symbol }
+                val retry = WalletSkeleton.scopedRetryLine(
+                    familyLabel(), failed)
+                balancesView.text =
+                    if (retry == null) rows
+                    else rows + "\n" + retry
                 renderActivity()
             }
         }
         when (selectedFamily()) {
             WalletGate.FAMILY_BITCOIN -> {
-                balancesView.text = "Loading balances on Bitcoin…"
+                balancesView.text = WalletSkeleton.rows(
+                    "Bitcoin", listOf("BTC"))
                 btcEngine.loadBalances(renderBalances)
             }
             WalletGate.FAMILY_SOLANA -> {
-                balancesView.text = "Loading balances on Solana…"
+                balancesView.text = WalletSkeleton.rows(
+                    "Solana", listOf("SOL"))
                 solEngine.loadBalances(renderBalances)
             }
             else -> {
                 val chain = selectedChain()
-                balancesView.text = "Loading balances on ${chain.label}…"
+                balancesView.text = WalletSkeleton.rows(
+                    chain.label,
+                    chain.tokens.map { it.symbol })
                 engine.loadBalances(chain, renderBalances)
             }
         }
     }
+
+    private fun familyLabel(): String =
+        when (selectedFamily()) {
+            WalletGate.FAMILY_BITCOIN -> "Bitcoin"
+            WalletGate.FAMILY_SOLANA -> "Solana"
+            else -> selectedChain().label
+        }
 
     private fun hostOf(url: String): String =
         url.removePrefix("https://").removePrefix("http://").substringBefore("/")

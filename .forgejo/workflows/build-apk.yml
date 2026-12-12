@@ -109,7 +109,7 @@ jobs:
             echo "No LILLE_KEYSTORE_B64 secret available — falling back to the runner's throwaway debug key; this build will NOT install over a stable-line build."
           fi
 
-      - name: Build debug APK
+      - name: Build release APK (minified, stable signer)
         working-directory: android
         env:
           LILLE_KEYSTORE_PASSWORD: ${{ secrets.LILLE_KEYSTORE_PASSWORD }}
@@ -120,7 +120,7 @@ jobs:
           LILLE_X_KIT_DOB: ${{ secrets.LILLE_X_KIT_DOB }}
           LILLE_X_KIT_MAILBOXES: ${{ secrets.LILLE_X_KIT_MAILBOXES }}
           LILLE_DRIVE_ENABLED: ${{ vars.LILLE_DRIVE_ENABLED }}
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleRelease --stacktrace
 
       - name: Write version.json (in-app update check)
         run: |
@@ -135,8 +135,8 @@ jobs:
         # v3 is the Forgejo-compatible line.
         uses: actions/upload-artifact@v3
         with:
-          name: freeagent-debug-apk
+          name: freeagent-release-apk
           path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
             version.json
           if-no-files-found: error

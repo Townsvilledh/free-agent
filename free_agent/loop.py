@@ -2438,6 +2438,22 @@ def _assertion_segments(text, task_numbers=None):
                     r"result)\b", judged, re.I):
             continue
         pairs = _pair_assertions(judged)
+        # (v1.0.46, round-31 numbers-b) A non-equation pair
+        # that LEADS INTO an equation in the same segment
+        # ("14 equal shares -> $100 / 14 = $7.142857") is a
+        # lead-in restating the givens, not a mapping
+        # answering 100 for 14: the equation that follows
+        # is the segment's assertion. Drop lead-in pairs
+        # before the first "=" whose own text carries no
+        # "="; a standalone mapping pair (no equation in
+        # the segment) and the equation pair itself assert
+        # as before, so a summary mapping still bounces
+        # against the working's equation across segments.
+        if "=" in judged and len(pairs) >= 2:
+            eq_at = judged.index("=")
+            pairs = [(a, r, t) for a, r, t in pairs
+                     if "=" in t
+                     or judged.find(t) > eq_at]
         if len(pairs) >= 2:
             # (v1.0.43, round-28 fix 1) CAPPED-RESULT PAIR
             # SCOPE: a segment stating a cap ("capped at
@@ -9398,6 +9414,11 @@ class TaskPausedSignal(BaseException):
     BaseException so ordinary error handling cannot swallow it."""
 
 class TaskLoop:
+    # In-run waiting-route recovery bounds (v1.0.46).
+    ROUTE_WAIT_SINGLE_CAP = 180.0
+    ROUTE_WAIT_TOTAL_CAP = 300.0
+    REPAIR_STEP_ALLOWANCE = 8
+
     def __init__(self, config=None, model_call=None, workspace_root=None,
                  max_steps=DEFAULT_MAX_STEPS, approver=None,
                  max_total_chars=DEFAULT_MAX_TOTAL_CHARS, clock=None,
@@ -9441,6 +9462,8 @@ class TaskLoop:
         runtime_ctx["_approver"] = approver
         tasktools.set_runtime_context(runtime_ctx)
         self.clock = clock or time.time
+        self._sleep = time.sleep
+        self._route_waited = 0.0
         # Pacing: the keyless anonymous tier allows ~1 request per
         # ~45s per IP. pace_seconds (or FREEAGENT_PACE_SECONDS) makes
         # the loop wait between model calls instead of tripping the
@@ -9800,7 +9823,41 @@ class TaskLoop:
             if self._wire_size(messages, schemas) > self.WIRE_CAP_BYTES:
                 self._trim_history(messages, schemas,
                                    self.WIRE_CAP_BYTES)
-        return self.model_call(messages, schemas)
+        # (v1.0.46, round-31 waiting_route recovery) All
+        # routes cooling down parks the task for a later
+        # resume — on a long archive task (battery #3: five
+        # waiting_route parks) the route often recovers
+        # inside the run's own wall, and parking throws
+        # that recovery away. Wait in-run, bounded: a
+        # single wait up to ROUTE_WAIT_SINGLE_CAP, at most
+        # ROUTE_WAIT_TOTAL_CAP waited per run, then the
+        # waiting state parks exactly as before. The wait
+        # invents no capacity — it only spends wall the
+        # task already owns, and the checkpoint/resume
+        # path is untouched when the cap is spent.
+        while True:
+            try:
+                return self.model_call(messages, schemas)
+            except (WaitingRouteError,
+                    WaitingNetworkError) as e:
+                if not e.retry_at:
+                    # No known recovery time: park as
+                    # before rather than guessing a wait.
+                    raise
+                now = self.clock()
+                wait = e.retry_at - now
+                waited = getattr(self, "_route_waited", 0.0)
+                if wait <= 0:
+                    # Recovery time already passed and the
+                    # route still refuses: park, don't
+                    # spin waiting on a stale timestamp.
+                    raise
+                if wait > self.ROUTE_WAIT_SINGLE_CAP \
+                        or waited + wait \
+                        > self.ROUTE_WAIT_TOTAL_CAP:
+                    raise
+                self._route_waited = waited + wait
+                self._sleep(wait + 1.0)
 
     # ---------- sandbox state: baseline / produced ----------
     # (v1.0.14, battery fixes 1 + 2.) Verify-by-state needs to
@@ -9975,6 +10032,8 @@ class TaskLoop:
             # keeps the verdicts its earlier segment earned.
             "consistency_bounces": state.get(
                 "consistency_bounces", 0),
+            "consistency_bounce_sigs": state.get(
+                "consistency_bounce_sigs", []),
             "malformed_repairs": list(
                 state.get("malformed_repairs", [])),
             "malformed_strikes": state.get(
@@ -10131,6 +10190,7 @@ class TaskLoop:
             "pending_finish": None, "resume_steered": False,
             # v1.0.16 ledgers (classes 1 + 2).
             "consistency_bounces": 0,
+            "consistency_bounce_sigs": [],
             "malformed_repairs": [], "malformed_strikes": 0,
             # v1.0.17 ledgers (fixes 1 + 2).
             "degenerate_bounces": 0, "narration_repairs": 0,
@@ -10228,6 +10288,8 @@ class TaskLoop:
             # start them empty.
             "consistency_bounces": snap.get(
                 "consistency_bounces", 0),
+            "consistency_bounce_sigs": snap.get(
+                "consistency_bounce_sigs", []),
             "malformed_repairs": list(
                 snap.get("malformed_repairs") or []),
             "malformed_strikes": snap.get(
@@ -10919,13 +10981,31 @@ class TaskLoop:
             return (range_bad + ".", None, None)
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
+            # (v1.0.46, round-31 contradiction-bounce
+            # recovery) The park is for the SAME offence
+            # surviving its bounce. A finish that fixed
+            # the named contradiction and trips a
+            # DIFFERENT one has made progress, not
+            # repeated itself: the new offence earns its
+            # own bounce (bounded), and the finish must
+            # still pass every gate — nothing lands on a
+            # contradicted answer either way.
+            sig = contra_msg[:160]
+            sigs = state.setdefault(
+                "consistency_bounce_sigs", [])
+            if count_offence and sig in sigs:
+                return None, None, (
+                    "the finish still contradicts this "
+                    "run's own steps after its bounce: "
+                    + contra_msg)
             if count_offence and \
-                    state.get("consistency_bounces", 0) >= 1:
+                    state.get("consistency_bounces", 0) >= 3:
                 return None, None, (
                     "the finish still contradicts this "
                     "run's own steps after its bounce: "
                     + contra_msg)
             if count_offence:
+                sigs.append(sig)
                 state["consistency_bounces"] = \
                     state.get("consistency_bounces", 0) + 1
             return ("your finish contradicts this run's own "
@@ -10997,6 +11077,26 @@ class TaskLoop:
             # a spent wall, only spends the task's wall.
             held = _held_evidence_candidate(
                 state, earned_only=True)
+            if held is None and (
+                    state.get("evidence_steered")
+                    or _elapsed_seconds(state) >= 240) and (
+                    _evidence_suffices(state) or (
+                        _dated_listing_items(state)
+                        and state.get(
+                            "dated_coverage_steered"))):
+                # (v1.0.46, round-31 two-source price /
+                # enumeration completion) Evidence that
+                # already meets the criterion — figures
+                # from two distinct fetched sources, or
+                # dated listing items held with the dated
+                # steer spent — earns the held close
+                # mid-run: the next model call only spends
+                # wall into route latency (research-b
+                # timed out reaching past held figures;
+                # research-a closed thin). The close
+                # quotes only opened pages; no second
+                # source and no undated item is invented.
+                held = _held_evidence_candidate(state)
             if held is not None:
                 candidates.append(
                     (held[0], held[1],
@@ -12170,7 +12270,45 @@ class TaskLoop:
         steered_streaks = set()
         unproductive_steered_for = None
         brief_swapped = state["iterations_done"] >= 1
-        for step_no in range(state["iterations_done"] + 1, self.max_steps + 1):
+        # (v1.0.46, round-31 step-budget economy) The step
+        # budget buys PRODUCTIVE steps. Iterations spent
+        # on the loop's own machinery — a rejected finish
+        # being repaired, a plan_note recording the plan,
+        # a no-call text nudge, a malformed-call repair —
+        # do not consume it (browser-b spent its last
+        # steps on plan_note + finish-repair over an
+        # answer already read; battery #3's long archive
+        # tasks paused the same way). The allowance is
+        # hard-capped so a run cannot repair forever:
+        # at most REPAIR_STEP_ALLOWANCE free iterations,
+        # then the budget exhausts exactly as before.
+        step_no = state["iterations_done"]
+        while True:
+            step_no += 1
+            repair_steps = sum(
+                1 for st in steps
+                if st.kind in ("finish-rejected", "text",
+                               "malformed")
+                or (st.kind == "tool"
+                    and st.tool == "plan_note"))
+            if step_no > self.max_steps + min(
+                    repair_steps,
+                    self.REPAIR_STEP_ALLOWANCE):
+                done = self._try_deterministic_finish(state)
+                if done is not None:
+                    result = done
+                else:
+                    record("stop", result_summary=(
+                        f"step budget ({self.max_steps}) "
+                        "exhausted"))
+                    result = TaskResult(
+                        "stopped",
+                        f"Stopped after {self.max_steps} "
+                        "steps without a verified finish. "
+                        "The trace above shows how far the "
+                        "task got.",
+                        task_dir, task_id, steps)
+                break
             if self.task_brief and not brief_swapped \
                     and len(messages) > 1:
                 messages[1] = {"role": "user",
@@ -13413,17 +13551,6 @@ class TaskLoop:
                     "Stopped: the per-task output budget was exhausted.",
                     task_dir, task_id, steps)
                 break
-        else:
-            done = self._try_deterministic_finish(state)
-            if done is not None:
-                result = done
-            else:
-                record("stop", result_summary=f"step budget ({self.max_steps}) exhausted")
-                result = TaskResult("stopped",
-                    f"Stopped after {self.max_steps} steps without a verified finish. "
-                    "The trace above shows how far the task got.",
-                    task_dir, task_id, steps)
-
         self._persist_trace(result)
         return result
 

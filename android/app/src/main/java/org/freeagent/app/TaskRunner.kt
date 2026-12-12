@@ -3921,8 +3921,19 @@ class TaskRunner(private val context: Context) {
                     .replace(Regex("[^A-Za-z0-9_.-]"), "_")
                 if (name.isEmpty()) return null
                 val out = File(dir, "uploads/$name").apply { parentFile?.mkdirs() }
-                context.assets.open(name).use { input ->
-                    out.outputStream().use { input.copyTo(it) }
+                // (v1.0.46 size pass) Her mascot ships ONCE,
+                // as the drawable; the byte-identical assets
+                // copy is gone and the upload door reads the
+                // drawable's bytes under the asset name the
+                // X lane asks for.
+                val input = if (name == "lille-mascot-jacket.webp") {
+                    context.resources.openRawResource(
+                        R.drawable.lille_mascot)
+                } else {
+                    context.assets.open(name)
+                }
+                input.use { stream ->
+                    out.outputStream().use { stream.copyTo(it) }
                 }
                 out
             } else {
