@@ -13,6 +13,8 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -43,11 +45,16 @@ class BrowserException(message: String) : Exception(message)
  * — reads only; driving ops require a bound lane or
  * fall back to lane 0 only when nobody holds it.
  *
- * IDENTITY, STATED PLAINLY: Android's CookieManager is
- * a process-wide singleton — every WebView in the app
- * shares ONE cookie store, so lanes CANNOT hold
- * different sign-ins, and this design does not pretend
- * otherwise. The identity is one shared fact however
+ * IDENTITY (v1.0.45): per-account profiles via
+ * AndroidX WebKit multi-profile — the user's sessions
+ * in the default jar, Lille's own accounts in the
+ * lille-own jar (BrowserProfiles), bound per run and
+ * switchable without logging either out. Where the
+ * device WebView lacks MULTI_PROFILE there is only
+ * one jar: own-account flows then park honestly
+ * instead of running in the user's session, and the
+ * separation-by-rule below governs. CookieManager
+ * itself remains process-wide within a profile. The identity is one shared fact however
  * many pages are open. Separation is kept by rule,
  * not by storage: account-mutating and identity-
  * reading passes are identity-exclusive in TaskGate
@@ -104,6 +111,13 @@ object BrowserSession {
         @Volatile
         var lastActivityAt: Long = 0L
 
+        /** The profile jar this lane's WebView serves.
+         *  A lane never switches jars in place: a
+         *  profile change destroys and recreates the
+         *  WebView, so cookies cannot cross. */
+        @Volatile
+        var profileId: String = BrowserProfiles.USER
+
         @Volatile
         var fileChooserHook:
             ((ValueCallback<Array<Uri>>) -> Unit)? = null
@@ -123,6 +137,28 @@ object BrowserSession {
 
     fun bindLane(index: Int?) {
         if (index == null) bound.remove() else bound.set(index)
+    }
+
+    /** The profile jar this thread's run drives
+     *  (v1.0.45). Unbound = the user's profile. */
+    private val boundProfile = ThreadLocal<String?>()
+
+    fun bindProfile(profileId: String?) {
+        if (profileId == null) boundProfile.remove()
+        else boundProfile.set(
+            BrowserProfiles.forRecord(profileId))
+    }
+
+    fun boundProfile(): String =
+        boundProfile.get() ?: BrowserProfiles.USER
+
+    /** Whether this device's WebView can hold separate
+     *  per-account jars at all. */
+    fun multiProfileSupported(): Boolean = try {
+        WebViewFeature.isFeatureSupported(
+            WebViewFeature.MULTI_PROFILE)
+    } catch (e: Exception) {
+        false
     }
 
     fun boundLane(): Int? = bound.get()
@@ -188,9 +224,40 @@ object BrowserSession {
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
     private fun ensure(context: Context, lane: Lane): WebView {
-        lane.webView?.let { return it }
+        val wanted = boundProfile()
+        if (wanted == BrowserProfiles.LILLE_OWN &&
+            !BrowserProfiles.canRunOwnAccountFlow(
+                multiProfileSupported())
+        ) {
+            // No separate jar on this device: the own-
+            // account flow parks honestly rather than
+            // running inside the user's session.
+            throw BrowserException(
+                "this phone's WebView cannot hold a " +
+                    "separate profile for Lille's own " +
+                    "account, so that flow is parked " +
+                    "instead of running in your signed-in " +
+                    "session — NEEDS ETHURAM: update the " +
+                    "Android System WebView / Chrome, " +
+                    "then retry")
+        }
+        lane.webView?.let { existing ->
+            if (lane.profileId == wanted) return existing
+            // Profile switch: fresh WebView in the other
+            // jar; the old jar's cookies stay untouched.
+            onMain {
+                (existing.parent as? ViewGroup)
+                    ?.removeView(existing)
+                existing.destroy()
+            }
+            lane.webView = null
+            lane.lastState = null
+        }
         val created = onMain {
             val wv = WebView(context.applicationContext)
+            if (multiProfileSupported()) {
+                WebViewCompat.setProfile(wv, wanted)
+            }
             wv.settings.javaScriptEnabled = true
             wv.settings.domStorageEnabled = true
             wv.settings.databaseEnabled = true
@@ -230,6 +297,7 @@ object BrowserSession {
             wv
         }
         lane.webView = created
+        lane.profileId = wanted
         return created
     }
 

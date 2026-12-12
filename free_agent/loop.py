@@ -8307,6 +8307,22 @@ def _held_evidence_candidate(state, earned_only=False):
                            or "FETCH_OK" in full
                            or "PAGE" in full):
                 failed_since_load = 0
+        # (v1.0.45, round-30 research-a) A date-demanded
+        # enumeration with NO dated item held and the
+        # dated/coverage steer unspent must not close
+        # mid-run on held pages: round 30 closed at
+        # step 8 quoting a wall page and an empty index
+        # while listing pages sat unopened. The steer
+        # gets its turn first; the stop-path close
+        # (earned_only=False) is unchanged.
+        if _date_demanded(task) \
+                and not _dated_listing_items(state) \
+                and not _programme_items(state) \
+                and _unopened_listing_urls(state) \
+                and not (state.get("coverage_steered")
+                         or state.get(
+                             "dated_coverage_steered")):
+            return None
         steered = bool(state.get("evidence_steered")
                        or state.get("search_open_steered")
                        or state.get("coverage_steered"))
@@ -9852,6 +9868,24 @@ class TaskLoop:
         (v1.0.44). Produced set plus the sandbox snapshot:
         a file written before a resume still stands."""
         evidence = list(state.get("produced") or [])
+        # (v1.0.45) Verification-after-plan evidence: a
+        # run_python/run tool step after the last
+        # plan_note evidences a verify/check plan item
+        # (summary-a verified word counts, then bounced
+        # on "Verify with word count" until budget death).
+        steps = state.get("steps") or []
+        last_plan = -1
+        for i, st in enumerate(steps):
+            tool = st.tool if hasattr(st, "tool") \
+                else st.get("tool")
+            if tool == "plan_note":
+                last_plan = i
+        for st in steps[last_plan + 1:]:
+            tool = st.tool if hasattr(st, "tool") \
+                else st.get("tool")
+            if tool in ("run_python", "run", "run_command"):
+                evidence.append("__verified_after_plan__")
+                break
         try:
             evidence += list(
                 self._snapshot(state["task_dir"]).keys())

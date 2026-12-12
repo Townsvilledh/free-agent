@@ -139,6 +139,7 @@ class SettingsActivity : AppCompatActivity() {
         kit.addView(buildHeartbeatBlock())
         kit.addView(buildAccountsBlock())
         kit.addView(buildMotionBlock())
+        kit.addView(buildUpdateBlock())
 
         val container = findViewById<LinearLayout>(R.id.settingsKeysContainer)
         for (spec in OwnKeyRoutes.SPECS) {
@@ -234,6 +235,60 @@ class SettingsActivity : AppCompatActivity() {
      *  following the system animator setting. Motion
      *  never implies progress or celebrates unverified
      *  work, whatever the setting. */
+    /** Manual "Check for updates" (v1.0.45): a user is
+     *  never stuck waiting on the throttle. Forces a
+     *  fresh fetch, reports honestly (available / latest
+     *  / could-not-check), and a second tap with an
+     *  update known opens the download. */
+    private fun buildUpdateBlock(): LinearLayout {
+        val block = LinearLayout(this)
+        block.orientation = LinearLayout.VERTICAL
+        val title = TextView(this)
+        title.text = "Updates"
+        title.textSize = 16f
+        block.addView(title)
+        val status = TextView(this)
+        val known = UpdateChecker.knownUpdate(this)
+        status.text = if (known != null) {
+            UpdateCheck.manualResultText(
+                BuildConfig.VERSION_NAME, known, true)
+        } else {
+            "Lille ${BuildConfig.VERSION_NAME} is installed."
+        }
+        block.addView(status)
+        val button = Button(this)
+        button.text = "Check for updates"
+        var pending: UpdateCheck.RemoteVersion? = known
+        button.setOnClickListener {
+            val ready = pending
+            if (ready != null) {
+                startActivity(Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse(
+                        UpdateCheck.downloadUrl(ready))))
+                return@setOnClickListener
+            }
+            button.isEnabled = false
+            status.text = "Checking…"
+            var fetchOk = false
+            UpdateChecker.maybeCheck(
+                this, notify = true, force = true,
+                onFetchOutcome = { fetchOk = it }
+            ) { remote ->
+                button.isEnabled = true
+                pending = remote
+                status.text = UpdateCheck.manualResultText(
+                    BuildConfig.VERSION_NAME, remote, fetchOk)
+                if (remote != null) {
+                    button.text =
+                        "Download Lille ${remote.versionName}"
+                }
+            }
+        }
+        block.addView(button)
+        return block
+    }
+
     private fun buildMotionBlock(): LinearLayout {
         val block = newBlock()
         block.addView(blockTitle("Motion"), wrapParams())

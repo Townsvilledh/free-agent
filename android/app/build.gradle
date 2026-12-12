@@ -28,8 +28,8 @@ android {
         applicationId "org.freeagent.app"
         minSdk 29          // Android 10 — the Galaxy A12's floor
         targetSdk 34
-        versionCode 67
-        versionName "1.0.44"
+        versionCode 68
+        versionName "1.0.45"
         // The WalletConnect SDK (v0.10) takes the app past one
         // dex; minSdk 29 (ART) runs multidex natively, this just
         // lets Gradle emit it.
@@ -108,6 +108,8 @@ dependencies {
     implementation "androidx.security:security-crypto:1.1.0-alpha06"
     // Background jobs that respect Doze
     implementation "androidx.work:work-runtime-ktx:2.9.0"
+    // v1.0.45: WebView multi-profile (per-account cookie jars)
+    implementation "androidx.webkit:webkit:1.12.1"
     // Gmail OAuth (gmail.readonly) via AppAuth
     implementation "net.openid:appauth:0.11.1"
     // HTTP to the free provider APIs (keyless Pollinations by default;

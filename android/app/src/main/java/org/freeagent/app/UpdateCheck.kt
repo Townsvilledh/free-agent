@@ -82,10 +82,50 @@ object UpdateCheck {
         remote != null && remote.versionCode > installedCode
 
     /** The 6-hour throttle: a check is due when the last
-     *  one is at least THROTTLE_MS old. Never-checked
-     *  (stamp 0) is always due. */
-    fun shouldCheck(lastCheckMs: Long, nowMs: Long): Boolean =
-        nowMs - lastCheckMs >= THROTTLE_MS
+     *  SUCCESSFUL one is at least THROTTLE_MS old.
+     *  Never-checked (stamp 0) is always due. (v1.0.45:
+     *  the stamp used to be written BEFORE the fetch, so
+     *  one failed fetch silenced checks for 6 hours —
+     *  Ethuram sat on 1.0.37 through the 1.0.42 publish
+     *  with no notice. Only success earns the throttle.) */
+    fun shouldCheck(lastSuccessMs: Long, nowMs: Long): Boolean =
+        nowMs - lastSuccessMs >= THROTTLE_MS
+
+    /** Full due decision (v1.0.45): a manual check always
+     *  runs; a check whose last attempt FAILED is due
+     *  again on the next open (no 6-hour silence after a
+     *  dead network); otherwise the success throttle. */
+    fun shouldCheck(
+        lastSuccessMs: Long,
+        lastFailureMs: Long,
+        nowMs: Long,
+        force: Boolean = false
+    ): Boolean =
+        force || lastFailureMs > lastSuccessMs ||
+            shouldCheck(lastSuccessMs, nowMs)
+
+    /** What a manual "Check for updates" reports: the
+     *  update when one exists, an honest up-to-date line
+     *  naming the installed version when the fetch
+     *  succeeded and found nothing newer, and an honest
+     *  could-not-check line when the fetch failed —
+     *  never "up to date" on no information. */
+    fun manualResultText(
+        installedName: String,
+        remote: RemoteVersion?,
+        fetchOk: Boolean
+    ): String = when {
+        remote != null ->
+            "Lille ${remote.versionName} is available — " +
+                "tap again to download, or use the banner."
+        fetchOk ->
+            "You're on the latest version " +
+                "(Lille $installedName)."
+        else ->
+            "Couldn't check just now — no answer from " +
+                "the update page. Try again when you're " +
+                "back online."
+    }
 
     /** Notify once per version: only when this remote
      *  version is newer than both the installed build AND

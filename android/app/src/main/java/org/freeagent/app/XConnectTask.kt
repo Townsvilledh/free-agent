@@ -96,6 +96,7 @@ object XConnectTask {
             it.put("browserDomains", domains)
             it.put("userHandoff", true)
             it.put("xPostMode", "user")
+            it.put(BrowserProfiles.FIELD, BrowserProfiles.USER)
             it.put("xPostApproved", false)
             it.put("criteria", criteria)
         }

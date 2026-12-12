@@ -354,7 +354,38 @@ def completion_failures(plan, summary="",
                     f"done, but {', '.join(missing)} is not "
                     "among the files this run produced — "
                     "write it, or reopen the item"))
-    open_now = open_items(plan)
+    # (v1.0.45, round-30 summary-a) An open item whose
+    # named artifact stands in the produced evidence is
+    # evidenced work, not unfinished work: the run wrote
+    # summary.txt and verified it, then the finish
+    # bounced on the plan items naming that very file
+    # and the budget died. Likewise an item that IS the
+    # finish/report delivery is satisfied by the report
+    # being delivered in this finish. Items with no
+    # artifact evidence still block — the gate is not
+    # loosened for unevidenced work.
+    open_now = []
+    for item in open_items(plan):
+        text = item.get("text") or ""
+        named = named_artifacts(text)
+        if named and evidence is not None and not \
+                missing_artifacts(text, evidence):
+            continue
+        if evidence is not None and re.search(
+                r"\b(verify|check|count|confirm|test)\b",
+                text, re.I) and not named and any(
+                    str(e).startswith("__verified_after_plan__")
+                    for e in evidence):
+            # A verification step ran after the plan was
+            # recorded (the loop stamps that evidence);
+            # the verify item is evidenced, not open.
+            continue
+        if (summary or "").strip() and re.search(
+                r"\b(finish|deliver|report back|"
+                r"final report)\b", text, re.I) and \
+                not named:
+            continue
+        open_now.append(item)
     if open_now:
         out.append((
             "subgoals_open",

@@ -236,6 +236,7 @@ object XAccountTask {
             it.put("lane", "device")
             it.put("browserDomains", domains)
             it.put("xPostMode", "own")
+            it.put(BrowserProfiles.FIELD, BrowserProfiles.LILLE_OWN)
             it.put("xPostApproved", false)
             it.put("criteria", criteria)
         }
@@ -301,6 +302,7 @@ object XAccountTask {
             // acts only while the browser's active account
             // is this one).
             it.put("connectHandle", handle)
+            it.put(BrowserProfiles.FIELD, BrowserProfiles.LILLE_OWN)
         }
         return store.get(id) ?: task
     }

@@ -161,9 +161,12 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                     }
                 }
         }
+        BrowserSession.bindProfile(
+            record.optString(BrowserProfiles.FIELD))
         try {
             return doWorkAdmitted(taskId)
         } finally {
+            BrowserSession.bindProfile(null)
             BrowserSession.bindLane(null)
             val settled = TaskStore(applicationContext).get(taskId)
             TaskGate.shared.release(
