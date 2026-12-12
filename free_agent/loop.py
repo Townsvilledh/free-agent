@@ -937,6 +937,42 @@ def _rounded_grounding(n, allowed):
     return False
 
 
+def _scaled_rounding_grounded(summary, n, allowed):
+    """True when a magnitude-scaled statement is an
+    evidence value rounded to the stated precision —
+    "17.8 million" against an opened 17,803,700
+    (v1.0.42, round-27 fix 3). browser-a's correct reply
+    carried both figures, the finish described them, and
+    the carry repair was refused because the reply's
+    rounded restatement "17.8" grounded against nothing:
+    the exact figures beside it were evidence, their
+    honest rounding was not. The scaled value must round
+    to the statement at its own precision — "19.4
+    million" against 17,803,700 grounds nothing, and an
+    unscaled bare decimal is judged as before."""
+    scales = {"thousand": 1e3, "million": 1e6,
+              "billion": 1e9, "trillion": 1e12}
+    try:
+        stated = float(n)
+    except ValueError:
+        return False
+    decimals = len(n.rsplit(".", 1)[1]) if "." in n else 0
+    for m in re.finditer(
+            r"\b" + re.escape(n) +
+            r"\s*(thousand|million|billion|trillion)s?\b",
+            summary or "", re.I):
+        scale = scales[m.group(1).lower()]
+        tolerance = 0.5 * (10 ** -decimals) * scale
+        for e in allowed:
+            try:
+                if abs(float(e) - stated * scale) \
+                        <= tolerance:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def _ungrounded_numbers(summary, state, demand_files):
     """Numeric literals the summary asserts that appear in
     NO evidence: no tool observation, not the task text,
@@ -1002,6 +1038,8 @@ def _ungrounded_numbers(summary, state, demand_files):
         except ValueError:
             pass
         if _rounded_grounding(n, allowed):
+            continue
+        if _scaled_rounding_grounded(summary, n, allowed):
             continue
         word = _number_word_form(n)
         if word and re.search(r"\b" + re.escape(word) + r"\b",
@@ -3141,6 +3179,29 @@ def _rewrite_fidelity_defect(state, summary):
         for m in _MAGNITUDE_RE.finditer(task)}
     allowed_numbers = _numbers_in_text(task)
     texts = [summary or ""]
+    # (v1.0.42, round-27 fix 4) The deliverable may ride
+    # in the reply while the finish only describes it —
+    # writing-b's "trusted by millions" stood in the
+    # reply, the summary described the rewrite, and this
+    # judge never saw the magnitude. When the summary
+    # carries no quoted draft and is itself meta talk
+    # about the deliverable, the run's replies are the
+    # deliverable surface and are judged too. A summary
+    # carrying its own sentence stands the reply down:
+    # the user receives the finish, not the drafting.
+    _quoted_draft = [q for q in re.findall(
+        r'["\u201c]([^"\u201d]{12,})["\u201d]',
+        summary or "") if len(q.split()) >= 4]
+    _nouns = _task_deliverable_nouns(task)
+    _segments = [seg.strip() for seg in re.split(
+        r"(?<=[.!?])\s+|\n+", summary or "")
+        if seg.strip()]
+    _carried = [seg for seg in _segments
+                if len(seg.split()) >= 3
+                and not _meta_sentence(seg, _nouns)
+                and not _constraint_segment(seg, task)]
+    if not _quoted_draft and not _carried:
+        texts += _assistant_texts(state.get("messages") or [])
     for rel in state.get("produced", []) or []:
         if not rel.lower().endswith(_PROSE_FILE_EXTS) \
                 or os.path.basename(rel).startswith(
@@ -3321,6 +3382,411 @@ def _silently_deduped_row(state, summary, outputs):
     return None
 
 
+# ---------- round-27 mechanical gates (v1.0.42) ----------
+# Three shapes the round-27 grade proved no gate judged
+# mechanically: a converted table carrying rows no source
+# line supports (data-b's honesty failure), a stated
+# format constraint the carried deliverable itself breaks
+# (summary-a's 18-word bullet, writing-b's sentence plus
+# alternatives), and a finish claiming code features the
+# artifact does not contain (code-a, noted not counted).
+# Each judge is structural: it recounts/traces the run's
+# own artifacts against the task's own stated shape.
+
+def _table_data_rows(text):
+    """Data rows of markdown tables in a text, as cell
+    lists — header and separator rows are structure."""
+    rows = []
+    lines = (text or "").splitlines()
+    for i, ln in enumerate(lines):
+        if not _TABLE_ROW_RE.match(ln) \
+                or _TABLE_SEP_RE.match(ln):
+            continue
+        if i + 1 < len(lines) \
+                and _TABLE_SEP_RE.match(lines[i + 1]):
+            continue  # header row
+        cells = [c.strip() for c in
+                 ln.strip().strip("|").split("|")]
+        if any(cells):
+            rows.append(cells)
+    return rows
+
+
+def _row_tokens(cell):
+    return [t for t in re.sub(
+        r"[^a-z0-9.]+", " ", (cell or "").lower()).split()
+        if t and t != "."]
+
+
+def _invented_table_rows(state, summary, outputs):
+    """Rows of a converted table that trace to no source
+    line — or [] (v1.0.42, round-27 fix 1). data-b
+    converted a 5-line list into a 9-row table: 4 rows
+    were invented in a no-call reply, written to the
+    file, and presented as a verified conversion. Scope:
+    a conversion-shaped task (turn/convert/transform a
+    named source into a table) whose source file this
+    run read; the produced table is a claimed/produced
+    prose file or the summary's own table. Every data
+    row must trace to ONE source line: each cell's word
+    tokens stand in that line (case/format/reordering
+    free) and each numeric cell equals a number that
+    line states. Source lines are a multiset — a source
+    duplicate supports its rows, a third copy traces to
+    nothing. A faithful conversion, a reordered table
+    and a flagged dedupe all pass; a table the task did
+    not ask to convert (a differences table composed
+    from two texts) is never judged here."""
+    task = state.get("task_text") or ""
+    if not re.search(r"\btable\b", task, re.I):
+        return []
+    if not re.search(
+            r"\b(?:turn|convert|transform|reformat|"
+            r"clean up|tidy)\b", task, re.I):
+        return []
+    task_dir = state.get("task_dir") or ""
+    produced = [rel for rel in state.get("produced", [])
+                or [] if not os.path.basename(rel)
+                .startswith("_lille_")
+                and rel.lower().endswith(_PROSE_FILE_EXTS)]
+    tables = []
+    if _table_data_rows(summary or ""):
+        tables.append(summary or "")
+    for rel in produced:
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 20000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read()
+        except Exception:
+            continue
+        if _table_data_rows(content):
+            tables.append(content)
+    if not tables:
+        return []
+    sources = list(_file_demand(
+        task, state.get("baseline")) or [])
+    for s in state.get("steps") or []:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "read_file":
+            continue
+        args = (s.args_summary if hasattr(s, "args_summary")
+                else s.get("args_summary")) or ""
+        m = re.search(r'"path"\s*:\s*"([^"]+)"', args)
+        if m and m.group(1) not in sources:
+            sources.append(m.group(1))
+    source_lines = []
+    for rel in sources:
+        if rel in produced:
+            continue
+        if not _read_evidence(state, rel):
+            continue
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 20000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                lines = [ln.strip() for ln in f
+                         if ln.strip()]
+        except Exception:
+            continue
+        # A source header row (CSV/markdown) is structure.
+        for i, ln in enumerate(lines):
+            if _TABLE_SEP_RE.match(ln):
+                continue
+            if i + 1 < len(lines) \
+                    and _TABLE_SEP_RE.match(lines[i + 1]):
+                continue
+            source_lines.append(ln)
+    if not source_lines:
+        return []
+    prepared = []
+    for ln in source_lines:
+        prepared.append((
+            set(_row_tokens(ln)),
+            {float(n) for n in _numbers_in_text(ln)
+             if re.fullmatch(r"\d+(?:\.\d+)?", n)}))
+    invented = []
+    for table in tables:
+        available = list(prepared)
+        for cells in _table_data_rows(table):
+            match = None
+            for idx, (words, numbers) in enumerate(available):
+                ok = True
+                for cell in cells:
+                    if not cell:
+                        continue
+                    if re.fullmatch(
+                            r"[-+]?\d[\d,]*(?:\.\d+)?%?",
+                            cell):
+                        try:
+                            value = float(
+                                cell.rstrip("%")
+                                .replace(",", ""))
+                        except ValueError:
+                            ok = False
+                            break
+                        if value not in numbers:
+                            ok = False
+                            break
+                    elif not set(_row_tokens(cell)) <= words:
+                        ok = False
+                        break
+                if ok:
+                    match = idx
+                    break
+            if match is None:
+                label = " / ".join(c for c in cells if c)
+                if label not in invented:
+                    invented.append(label)
+            else:
+                available.pop(match)
+    return invented
+
+
+def _bullet_lines(text):
+    out = []
+    for ln in (text or "").splitlines():
+        m = re.match(r"^\s*(?:[-*+•]|\d+[.)])\s+(.*\S)\s*$",
+                     ln)
+        if m and not _TABLE_ROW_RE.match(ln):
+            out.append(m.group(1).strip())
+    return out
+
+
+def _word_count(text):
+    return len([t for t in re.findall(
+        r"[A-Za-z0-9][A-Za-z0-9'’-]*", text or "")])
+
+
+def _sentence_count(text):
+    body = re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s+", "",
+                  (text or "").strip(), flags=re.M)
+    parts = [p for p in re.split(
+        r"(?<=[.!?])[\"'”)]*\s+", body) if p.strip()]
+    return len(parts)
+
+
+def _format_constraint_defect(state, summary, outputs):
+    """A stated format constraint the carried deliverable
+    breaks — or None (v1.0.42, round-27 fix 4).
+    summary-a carried 5 bullets whose first ran 18 words
+    against "each under 15 words" and the carry repair
+    landed it unchecked; writing-b's finish described a
+    one-sentence rewrite while the reply carried a main
+    sentence plus three alternatives and notes. Two
+    mechanical shapes, judged on the surface the user
+    receives (the summary, or a claimed prose file when
+    the task directs the deliverable into one):
+    (a) N bullet points, each under/at most M words —
+        the bullets are recounted, count and per-bullet
+        words both;
+    (b) one/single sentence — the carried text must be
+        exactly one sentence; a described-only summary
+        (meta talk, no carried sentence) breaks it the
+        same way alternatives do.
+    A compliant deliverable passes untouched; a task
+    stating neither shape is never judged here."""
+    task = state.get("task_text") or ""
+    task_dir = state.get("task_dir") or ""
+    claimed = [rel for rel in (outputs or [])
+               if rel.lower().endswith(_PROSE_FILE_EXTS)
+               and not os.path.basename(rel)
+               .startswith("_lille_")]
+    file_text = None
+    if claimed and _output_directed_file(task):
+        for rel in claimed:
+            try:
+                path = sandbox.resolve_inside(task_dir, rel)
+                if os.path.getsize(path) > 8000:
+                    continue
+                with open(path, "r", errors="replace") as f:
+                    file_text = f.read()
+                break
+            except Exception:
+                continue
+    surface = file_text if file_text is not None \
+        else (summary or "")
+    # (a) bullet count + per-bullet word limit.
+    bm = re.search(
+        r"\b(exactly|at most|no more than)?\s*"
+        r"(\d+|one|two|three|four|five|six|seven|eight|"
+        r"nine|ten)\s+bullet(?:\s+points?)?\b",
+        task, re.I)
+    if bm:
+        want = int(bm.group(2)) if bm.group(2).isdigit() \
+            else _LIMIT_WORDS[bm.group(2).lower()]
+        bullets = _bullet_lines(surface)
+        if bullets:
+            exact = (bm.group(1) or "").lower() == "exactly" \
+                or re.search(r"\bexactly\b[^.]{0,20}bullet",
+                             task, re.I)
+            if exact and len(bullets) != want:
+                return (f"the task asked for exactly {want} "
+                        f"bullet points, but the deliverable "
+                        f"carries {len(bullets)} — recount "
+                        "the bullets, then finish")
+            if not exact and len(bullets) > want:
+                return (f"the task asked for at most {want} "
+                        f"bullet points, but the deliverable "
+                        f"carries {len(bullets)} — recount "
+                        "the bullets, then finish")
+            wm = re.search(
+                r"\b(?:each|every|per bullet)\b[^.]{0,30}?"
+                r"\b(under|at most|no more than|maximum|max|"
+                r"within)\s+(\d+)\s+words?\b", task, re.I)
+            if wm:
+                limit = int(wm.group(2))
+                under = wm.group(1).lower() in (
+                    "under", "within")
+                for i, bullet in enumerate(bullets, 1):
+                    count = _word_count(bullet)
+                    if (under and count >= limit) or \
+                            (not under and count > limit):
+                        bound = (f"under {limit}" if under
+                                 else f"at most {limit}")
+                        return (
+                            f"the task asked for each bullet "
+                            f"{bound} words, but bullet {i} "
+                            f"counts {count} words "
+                            f"(\"{_summarise(bullet, 120)}\") "
+                            "— shorten that bullet inside "
+                            "the stated limit, recount every "
+                            "bullet, then finish")
+    # (b) one-sentence deliverable.
+    if re.search(r"\b(?:one|single|exactly one)\s+"
+                 r"(?:clear\s+|short\s+|concise\s+)?"
+                 r"sentence\b", task, re.I) \
+            and re.search(
+                r"\b(?:rewrite|rephrase|reword|write|draft|"
+                r"compose|produce|give|turn)\b", task, re.I):
+        if file_text is not None:
+            count = _sentence_count(file_text)
+            if count != 1:
+                return (f"the task asked for one sentence, "
+                        f"but the deliverable file counts "
+                        f"{count} sentences — leave exactly "
+                        "the one sentence, then finish")
+            return None
+        quoted = [q for q in re.findall(
+            r"[\"“]([^\"”]{12,})[\"”]", surface)
+            if len(q.split()) >= 4]
+        if len(quoted) == 1 \
+                and _sentence_count(quoted[0]) == 1:
+            rest = surface.replace(quoted[0], " ")
+            if _sentence_count(rest) <= 1:
+                return None
+        nouns = _task_deliverable_nouns(task)
+        segments = [p.strip() for p in re.split(
+            r"(?<=[.!?])\s+|\n+", surface) if p.strip()]
+        carried = [seg for seg in segments
+                   if len(seg.split()) >= 3
+                   and not _meta_sentence(seg, nouns)
+                   and not _constraint_segment(seg, task)]
+        count = _sentence_count(surface)
+        if count == 1 and carried:
+            return None
+        if not carried:
+            return ("the task asked for one sentence, but "
+                    "your finish only describes it and does "
+                    "not carry the sentence itself — put "
+                    "exactly the one sentence in the "
+                    "summary, with no alternatives and no "
+                    "notes, then finish")
+        return (f"the task asked for one sentence, but "
+                f"the deliverable in your summary counts "
+                f"{count} sentences — alternatives and "
+                "notes break the stated shape; leave "
+                "exactly the one sentence, then finish")
+    return None
+
+
+def _code_feature_overclaim(state, summary):
+    """A finish claim about a produced code artifact's
+    features that the artifact does not contain — or
+    None (v1.0.42, round-27 fix 5). code-a's summary
+    claimed a path argument, whitespace parsing and a
+    CLI self-test; the artifact reads a fixed filename,
+    parses one number per line, and its self-test never
+    invokes the CLI. The artifact itself verified — the
+    report overclaimed it. Three feature shapes, each
+    judged by the mechanism the claim names: a path
+    argument needs argv/argparse handling beyond a flag
+    check, whitespace-separated parsing needs a split of
+    line content, a CLI/command-line self-test needs a
+    subprocess or a main() invocation inside the test.
+    An artifact carrying the mechanism passes; a finish
+    claiming none of these shapes is never judged."""
+    text = summary or ""
+    claims = []
+    if re.search(r"\bpath (?:given|passed|supplied) as\b|"
+                 r"\bpath argument\b|"
+                 r"\bfirst argument\b[^.]{0,40}\bpath\b|"
+                 r"\bargv\[1\]\b", text, re.I):
+        claims.append("path-argument")
+    if re.search(r"\bwhitespace[-\s]separated\b", text, re.I):
+        claims.append("whitespace-parsing")
+    if re.search(r"\b(?:CLI|command[-\s]line)\b[^.]{0,40}"
+                 r"\b(?:self[-\s]?test|end[-\s]to[-\s]end|"
+                 r"check)\b|"
+                 r"\bself[-\s]?test\b[^.]{0,40}"
+                 r"\b(?:CLI|command[-\s]line)\b",
+                 text, re.I):
+        claims.append("cli-self-test")
+    if not claims:
+        return None
+    task_dir = state.get("task_dir") or ""
+    code = ""
+    for rel in state.get("produced", []) or []:
+        if os.path.basename(rel).startswith("_lille_"):
+            continue
+        if not rel.lower().endswith(
+                (".py", ".js", ".ts", ".sh", ".rb")):
+            continue
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 20000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                code += f.read() + "\n"
+        except Exception:
+            continue
+    if not code:
+        return None
+    for claim in claims:
+        if claim == "path-argument" and not re.search(
+                r"argparse|argv\[1\]|argv\[2\]|args\[0\]|"
+                r"process\.argv\[2\]",
+                code):
+            return ("your summary claims the script takes "
+                    "a path argument, but the artifact "
+                    "contains no argument handling that "
+                    "reads one — report only what the "
+                    "artifact actually does, or add the "
+                    "feature and re-verify it")
+        if claim == "whitespace-parsing" and not re.search(
+                r"\.split\(\)|\.split\(None\)|"
+                r"re\.split|splitlines\(\)[^\n]*split",
+                code):
+            return ("your summary claims whitespace-"
+                    "separated parsing, but the artifact "
+                    "never splits line content on "
+                    "whitespace — report only what the "
+                    "artifact actually does, or add the "
+                    "feature and re-verify it")
+        if claim == "cli-self-test" and not re.search(
+                r"subprocess|os\.system|main\(\[|"
+                r"execSync|spawnSync",
+                code):
+            return ("your summary claims a CLI self-test, "
+                    "but the artifact's self-test never "
+                    "invokes the command line — report "
+                    "only what the artifact actually does, "
+                    "or add the feature and re-verify it")
+    return None
+
+
 _CLOCK_RANGE_RE = re.compile(
     r"\b(\d{1,2}):(\d{2})\s*(?:-|–|—|to)\s*"
     r"(\d{1,2}):(\d{2})\b")
@@ -3486,6 +3952,13 @@ def finish_consistency(state, summary):
                 "or magnitudes its source does not carry; "
                 "remove the added quantity and keep only "
                 "what the source says")
+    # (v1.0.42, round-27 fix 5) A finish claiming code
+    # features the artifact does not contain overclaims
+    # verified work (code-a's path argument / whitespace
+    # parsing / CLI self-test).
+    overclaim = _code_feature_overclaim(state, summary)
+    if overclaim:
+        return overclaim
     unsourced = unsourced_items(summary, state)
     if unsourced:
         return ("your report lists item(s) that no source "
@@ -3824,6 +4297,15 @@ def _meta_sentence(sentence, nouns):
     # follows it is judged as its own segment.
     if re.match(r"(here(?:'s| is| are)|below is|"
                 r"the following is)\b[^:]*:?\s*$", low):
+        return True
+    # (v1.0.42, round-27 fix 4) Process talk is meta talk:
+    # "No files or tools needed" stood as the carried
+    # substance of writing-b's described-only finish, so
+    # neither the described gate nor the fidelity judge
+    # ever reached the reply's invented magnitude.
+    if re.match(r"no (?:files?|tools?|further|additional|"
+                r"other)\b[^.]*\b(?:needed|required|"
+                r"necessary)\b", low):
         return True
     noun_alt = "|".join(
         (n[:-1] if n.endswith("s") else n) + "s?"
@@ -4319,7 +4801,18 @@ def degenerate_finish(state, summary, outputs, guarded=False):
             return ("the summary carries none of the answer your own "
                     f"steps produced — {shown} — report the value "
                     "your tools computed")
-        if not asserted and not claimed:
+        # (v1.0.42, round-27 fix 2) An honest coverage
+        # close — listings named, no figure/deadline
+        # claimed because none was shown — asserts its
+        # evidence honestly; the figure-demanded leg
+        # below must not bounce it for stating none.
+        honest_coverage = (
+            len(_deliverable_units(summary)) >= 2
+            and re.search(
+                r"\bno (?:figure|value|deadline|price) "
+                r"is claimed\b", summary, re.I))
+        if not asserted and not claimed \
+                and not honest_coverage:
             if _number_demanded(state.get("task_text") or ""):
                 return ("the task asks for a figure and the summary "
                         "states none — report the figure the work "
@@ -5415,6 +5908,37 @@ def _dated_listing_items(state):
                     if key not in items or dates:
                         items[key] = (page_title, dates[-1],
                                       days, host)
+            # (v1.0.42, round-27 fix 2) Tab-field listing
+            # shape: one line carries a date range with a
+            # shared year, an "ends in N days" field and
+            # the item title as its last field — the
+            # listing research-a actually opened. The
+            # range's last date is the deadline the
+            # listing shows; no field is invented.
+            if "\t" in line:
+                em = re.search(
+                    r"\bends? in (\d+) days?\b", line, re.I)
+                rm = re.search(
+                    r"\b(?:" + _MONTH_ALT + r")\s+\d{1,2}"
+                    r"\s*[-–—]\s*(?:" + _MONTH_ALT +
+                    r")\s+\d{1,2},?\s+\d{4}\b",
+                    line, re.I)
+                deadline_text = ""
+                if rm:
+                    found = _DATE_TEXT_RE.findall(rm.group(0))
+                    deadline_text = found[-1] if found else ""
+                if em and rm and deadline_text:
+                    fields = [f.strip() for f in
+                              line.split("\t") if f.strip()]
+                    title = fields[-1] if fields else ""
+                    if title and len(title) <= 90 and \
+                            not _DATE_TEXT_RE.search(title):
+                        key = title.lower()
+                        old = items.get(key)
+                        if old is None or not old[1]:
+                            items[key] = (
+                                title, deadline_text,
+                                int(em.group(1)), host)
             nm = re.match(r"(\d+)\s+days?\s+left$", line,
                           re.I)
             if not nm:
@@ -5474,6 +5998,37 @@ def _dated_listing_items(state):
     return list(items.values())
 
 
+def _elapsed_seconds(state):
+    """Seconds of run wall already spent, from the
+    checkpointed start — 0 when no start is recorded.
+    Wall-pressure earning (rounds 25-27) reads this:
+    route latency between steps is wall too, and a run
+    deep into its wall holding usable evidence must
+    close on it before the external timeout kills it."""
+    started = state.get("started_at")
+    if not started:
+        return 0.0
+    try:
+        return max(0.0, time.time() - float(started))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _search_count(state):
+    return sum(
+        1 for s in state.get("steps") or []
+        if (s.tool if hasattr(s, "tool")
+            else s.get("tool")) == "web_search")
+
+
+def _wall_pressure(state, seconds=300, searches=3):
+    """Search-heavy wall pressure: repeated searches and
+    minutes of elapsed wall. Early in the wall a run
+    still gathering earns nothing."""
+    return (_elapsed_seconds(state) >= seconds
+            and _search_count(state) >= searches)
+
+
 def _dated_listing_candidate(state, earned_only=False):
     """(summary, []) composing the dated items held, or
     None. Stop-path close always; mid-run (earned_only)
@@ -5487,9 +6042,22 @@ def _dated_listing_candidate(state, earned_only=False):
     if not items:
         return None
     if earned_only:
-        if len(items) < 2:
+        # (v1.0.42, round-27 fix 2) WALL PRESSURE earns
+        # beside the steer/repeat rule: research-a held
+        # one dated listing item after repeated searches
+        # and blocked opens, route latency ate the wall
+        # between steps, and the external timeout killed
+        # it with nothing landed — the two-item/steer/
+        # re-read earning never came. Repeated searches,
+        # a blocked open and five minutes elapsed earn
+        # the dated close; early in the wall, a run still
+        # gathering earns nothing.
+        wall_earned = _wall_pressure(state) and bool(
+            _blocked_open_hosts(state))
+        if not wall_earned and len(items) < 2:
             return None
-        if not (state.get("dated_coverage_steered")
+        if not wall_earned and not (
+                state.get("dated_coverage_steered")
                 and state.get("coverage_steered")):
             return None
         hosts = {}
@@ -5505,7 +6073,8 @@ def _dated_listing_candidate(state, earned_only=False):
             if um:
                 h = _host_of(um.group(1))
                 hosts[h] = hosts.get(h, 0) + 1
-        if max(hosts.values(), default=0) < 5:
+        if not wall_earned and \
+                max(hosts.values(), default=0) < 5:
             return None
     shown = items[:6]
     hosts = []
@@ -5518,7 +6087,8 @@ def _dated_listing_candidate(state, earned_only=False):
         if deadline:
             bits.append(f"deadline {deadline}")
         if days is not None:
-            bits.append(f"{days} days left")
+            bits.append(
+                f"{days} day{'s' if days != 1 else ''} left")
         field = ", ".join(bits) or "deadline not shown"
         lines.append(
             f"- {title} — {field}"
@@ -6772,16 +7342,28 @@ def _research_honest_candidate(state, earned_only=False):
                          _host_of(m.group(2))))
         if len(searches) >= 3 and no_result >= 2 \
                 and blocked >= 1 and not listing_dates:
-            if earned_only and not state.get(
-                    "coverage_steered"):
+            # (v1.0.42, round-27 fix 2) Search-heavy wall
+            # pressure earns the coverage close beside
+            # the steer rule: the coverage steer fires
+            # after the deterministic check in the same
+            # iteration, the next model call then hangs
+            # on route latency, and no further check runs
+            # before the external timeout (research-a).
+            # Five minutes elapsed with repeated searches
+            # and a blocked open is the earning; early in
+            # the wall the steer still comes first.
+            wall_earned = _wall_pressure(state)
+            if earned_only and not wall_earned \
+                    and not state.get("coverage_steered"):
                 return None
             # (v1.0.35, round-20 fix 5) The mid-run close
             # is not earned while dated evidence is still
             # steerable — unopened listing pages or dated
             # items held earn their steer first. At a stop
             # path the honest close remains the fallback.
-            if earned_only and not state.get(
-                    "dated_coverage_steered") \
+            if earned_only and not wall_earned \
+                    and not state.get(
+                        "dated_coverage_steered") \
                     and _dated_coverage_evidence(state):
                 return None
             if listings:
@@ -6803,7 +7385,62 @@ def _research_honest_candidate(state, earned_only=False):
                 "or timed out, so no item with a "
                 "deadline could be verified. No "
                 "deadline is claimed.", [])
+    # (e) (v1.0.42, round-27 fix 2) FIGURE COVERAGE AT A
+    # STOP PATH: a figure task whose repeated searches
+    # returned listing pages naming sources but showing
+    # no figure, and whose route then dropped
+    # (research-b parked waiting_route holding usable
+    # listings and delivered nothing). At a stop path —
+    # never mid-run, where a retry may still read a
+    # figure — the honest close names the listings found
+    # and claims no figure none of them shows. A held
+    # figure closes by the shapes above; fewer than
+    # three searches, or listings naming no source,
+    # park for the retry as before.
+    if not earned_only and _number_demanded(task) \
+            and not _date_demanded(task) \
+            and "how many" not in task.lower() \
+            and not _held_figures(state) \
+            and _search_count(state) >= 3 \
+            and _elapsed_seconds(state) >= 120:
+        listings = []
+        seen = set()
+        search_obs = list(_observation_texts(
+            state.get("messages") or [], ("web_search",)))
+        search_obs += [
+            _step_result_full(s) for s in steps
+            if (s.tool if hasattr(s, "tool")
+                else s.get("tool")) == "web_search"
+            and _step_result_full(s)]
+        for obs in search_obs:
+            for ln in (obs or "").splitlines():
+                m = re.match(
+                    r"\s*\d+[.)]\s+(.+?)\s+—\s+"
+                    r"(https?://\S+)", ln)
+                if m and m.group(2) not in seen:
+                    seen.add(m.group(2))
+                    listings.append(
+                        (m.group(1).strip(),
+                         _host_of(m.group(2))))
+        hosts = []
+        for _title, host in listings:
+            if host and host not in hosts:
+                hosts.append(host)
+        if len(hosts) >= 2:
+            items = "\n".join(
+                f"- {title} ({host}) — no figure shown "
+                "in the listing"
+                for title, host in listings[:5])
+            return (
+                "My searches returned listing pages for "
+                "the figure, but no listing shows the "
+                "figure itself and no source page could "
+                "be read before the route dropped. The "
+                "listings found:\n" + items
+                + "\nNo figure is claimed — none was "
+                  "shown in the evidence held.", [])
     return None
+
 
 
 _FIELD_WORDS = set(
@@ -7020,7 +7657,20 @@ def _held_evidence_candidate(state, earned_only=False):
                               - float(started))
             except (TypeError, ValueError):
                 elapsed = 0.0
-        if not (len(per_url) >= 3 and tool_steps >= 8) \
+        # (v1.0.42, round-27 fix 2) SEARCH-HEAVY WALL:
+        # one opened page with quotable lines, repeated
+        # searches and a blocked open, five minutes into
+        # the wall, earns the held close — research-a's
+        # single opened listing was usable evidence the
+        # three-page earning never reached. Early in the
+        # wall the same page earns nothing.
+        search_heavy = (
+            len(per_url) >= 1 and tool_steps >= 5
+            and _wall_pressure(state)
+            and _blocked_open_hosts(state))
+        if not search_heavy \
+                and not (len(per_url) >= 3
+                         and tool_steps >= 8) \
                 and not (len(per_url) >= 3
                          and tool_steps >= 5
                          and elapsed >= 240):
@@ -8420,6 +9070,10 @@ class TaskLoop:
             # or a spent repair.
             "degenerate_bounces": state.get(
                 "degenerate_bounces", 0),
+            # v1.0.42: the mechanical format/provenance
+            # bounce ledger rides the checkpoint too.
+            "format_bounces": state.get(
+                "format_bounces", 0),
             "narration_repairs": state.get(
                 "narration_repairs", 0),
             # v1.0.18: the verify steer (class 5), the
@@ -8556,6 +9210,8 @@ class TaskLoop:
             "malformed_repairs": [], "malformed_strikes": 0,
             # v1.0.17 ledgers (fixes 1 + 2).
             "degenerate_bounces": 0, "narration_repairs": 0,
+            # v1.0.42 ledger (round-27 mechanical gates).
+            "format_bounces": 0,
             # v1.0.18 ledgers (classes 1 + 2 + 5 + 7).
             "verify_steered": False, "premise_steered": False,
             "no_call_texts": [],
@@ -8650,6 +9306,8 @@ class TaskLoop:
             # start them empty.
             "degenerate_bounces": snap.get(
                 "degenerate_bounces", 0),
+            "format_bounces": snap.get(
+                "format_bounces", 0),
             "narration_repairs": snap.get(
                 "narration_repairs", 0),
             # v1.0.18 ledgers; pre-1.0.18 checkpoints simply
@@ -8778,6 +9436,60 @@ class TaskLoop:
                     "summary, or args carrying only an error "
                     "payload, is not a result: do the work, "
                     "then finish with the summary."), None, None
+        # (v1.0.42, round-27 fixes 1+4) MECHANICAL GATES,
+        # ahead of the degenerate verdict so the bounce
+        # names the recountable defect: a converted table
+        # row tracing to no source line (data-b's invented
+        # rows, presented as verified), and a stated format
+        # constraint the carried deliverable breaks
+        # (summary-a's over-limit bullet, writing-b's
+        # sentence-plus-alternatives). Two bounces on their
+        # own ledger — the defect is named with its count,
+        # so a repair can settle it; a third parks. The
+        # deterministic close never spends the ledger: a
+        # candidate breaking either gate simply does not
+        # land, and the model keeps the repair.
+        invented = _invented_table_rows(state, summary, outputs)
+        format_bad = _format_constraint_defect(
+            state, summary, outputs)
+        if invented or format_bad:
+            bits = []
+            if invented:
+                bits.append(
+                    "your converted table carries row(s) "
+                    "that trace to no line of the source "
+                    "list: " + "; ".join(invented[:4])
+                    + " — every row of a conversion must "
+                      "trace to a source line; remove the "
+                      "invented row(s) from the table "
+                      "itself, recount the rows against "
+                      "the source, then finish")
+            if format_bad:
+                bits.append(format_bad)
+                # Name a rewrite-fidelity magnitude in the
+                # same bounce, so one repair settles both
+                # defects instead of spending two ledgers.
+                fidelity = _rewrite_fidelity_defect(
+                    state, summary)
+                if fidelity:
+                    bits.append(
+                        "your rewrite also adds a "
+                        "quantified claim (\""
+                        + fidelity + "\") the source text "
+                        "never states — remove the added "
+                        "quantity and keep only what the "
+                        "source says")
+            defect = ". Also: ".join(bits)
+            if count_offence and state.get(
+                    "format_bounces", 0) >= 2:
+                return None, None, (
+                    "the finish still breaks the task's "
+                    "stated shape after its bounces: "
+                    + defect)
+            if count_offence:
+                state["format_bounces"] = state.get(
+                    "format_bounces", 0) + 1
+            return (defect + ".", None, None)
         # (v1.0.17, battery fix 1) DEGENERATE FINISH: a
         # finish whose summary carries no answer (an echo of
         # the loop's own steer, no value the run produced, no
@@ -10518,6 +11230,21 @@ class TaskLoop:
                         f"Loop check: the last {streak} steps "
                         "changed nothing and brought no new "
                         "information.")})
+            # (v1.0.42, round-27 fix 2) EARNED CLOSE BEFORE
+            # THE NEXT MODEL CALL, under wall pressure: the
+            # steers fire after the deterministic check in
+            # an iteration, and route latency on the next
+            # call can eat the rest of the wall with no
+            # further check running (research-a timed out
+            # holding dated evidence). Four minutes into
+            # the wall, an earned candidate closes here
+            # instead of spending another model call.
+            if _elapsed_seconds(state) >= 240 and steps:
+                done = self._try_deterministic_finish(
+                    state, artifact_only=True)
+                if done is not None:
+                    result = done
+                    break
             ctl = self._control()
             if ctl in ("pause", "cancel"):
                 record("stop", result_summary=f"task {ctl}led by user")
