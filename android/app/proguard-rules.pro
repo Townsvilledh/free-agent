@@ -42,3 +42,13 @@
 -dontwarn com.walletconnect.**
 -dontwarn io.reactivex.**
 -dontwarn org.koin.**
+# Optional dependencies of kept libraries (Tink's
+# KeysDownloader, Jackson's Java7 support, slf4j
+# binding) are absent by design; R8 must not fail
+# the build demanding them.
+-dontwarn com.google.api.client.**
+-dontwarn java.beans.**
+-dontwarn org.joda.time.**
+-dontwarn org.slf4j.**
+-dontwarn com.google.crypto.tink.**
+-dontwarn com.fasterxml.jackson.**
