@@ -549,11 +549,34 @@ object TaskTransparency {
      * Nothing pending is invented; the list is the past,
      * plus the one honest "now" line.
      */
+    /** Activity summary (v1.0.44 UX queue): one line
+     *  naming step count, repeated identical steps
+     *  collapsed into a count, and failures — summary
+     *  first, log behind it. Counts are the record's
+     *  own; nothing is estimated. */
+    fun activitySummary(task: JSONObject): String {
+        val steps = stepsFor(task)
+        if (steps.isEmpty()) return "No steps yet"
+        val names = steps.map { renderStep(it) }
+        val repeated = names.size - names.toSet().size
+        val failed = steps.count { !it.ok }
+        val parts = mutableListOf(
+            "${steps.size} step" +
+                if (steps.size == 1) "" else "s"
+        )
+        if (repeated > 0) parts.add("$repeated repeated")
+        if (failed > 0) parts.add("$failed failed")
+        return parts.joinToString(" · ")
+    }
+
     fun expandedText(task: JSONObject, now: Long): String {
         val steps = stepsFor(task)
         val state = task.optString("state")
         val out = StringBuilder()
-        out.append("Steps so far (").append(steps.size).append("):")
+        out.append("Activity · ")
+            .append(activitySummary(task))
+        out.append("\nSteps so far (").append(steps.size)
+            .append("):")
         if (steps.isEmpty()) {
             out.append("\nNo steps recorded yet.")
         }

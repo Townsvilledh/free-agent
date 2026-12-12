@@ -67,20 +67,100 @@ object WalletSummary {
                     Evm.formatUnits(raw, e.token.decimals)
             )
         }
-        // Other tokens failed while the native read fine: say
-        // the glance is partial rather than complete-looking.
-        val anyTokenFailed = entries.any {
-            it !== native && it.raw == null
-        }
-        if (anyTokenFailed && native?.raw != null) {
-            parts.add("some tokens couldn't load")
-        }
+        // Partial token failure is the warning ROW in
+        // rows()/cardText (v1.0.44), not a joined fragment
+        // here that reads like a token name.
         return "$label · " + parts.joinToString(" · ")
     }
 
-    /** The card's full text: one line per family, in order. */
+    /** One structured card row (v1.0.44 UX queue):
+     *  family label, value, and state kept apart — a
+     *  failed read is a state, never a value, and the
+     *  partial-load warning is its own row instead of a
+     *  "·"-joined fragment that read like a token name. */
+    enum class RowState { VALUE, LOADING, NOT_SET_UP, FAILED, WARNING }
+
+    data class Row(
+        val label: String,
+        val value: String,
+        val state: RowState
+    )
+
+    fun rows(
+        families: List<Pair<String, Family>>
+    ): List<Row> {
+        val out = mutableListOf<Row>()
+        var anyPartial = false
+        for ((label, family) in families) {
+            when (family) {
+                is Family.NotSetUp -> out.add(
+                    Row(label, "not set up",
+                        RowState.NOT_SET_UP)
+                )
+                is Family.Loading -> out.add(
+                    Row(label, "loading…", RowState.LOADING)
+                )
+                is Family.Loaded -> {
+                    val entries = family.entries
+                    val native = entries.firstOrNull {
+                        it.token.contract == null
+                    }
+                    if (entries.isEmpty() || native == null ||
+                        native.raw == null
+                    ) {
+                        // Unknown is "—", never 0.00.
+                        out.add(
+                            Row(label, "— couldn't load",
+                                RowState.FAILED)
+                        )
+                    } else {
+                        val parts = mutableListOf(
+                            "${native.token.symbol} " +
+                                Evm.formatUnits(
+                                    native.raw,
+                                    native.token.decimals
+                                )
+                        )
+                        for (e in entries) {
+                            if (e === native) continue
+                            val raw = e.raw ?: continue
+                            if (raw == BigInteger.ZERO) continue
+                            parts.add(
+                                "${e.token.symbol} " +
+                                    Evm.formatUnits(
+                                        raw, e.token.decimals
+                                    )
+                            )
+                        }
+                        out.add(
+                            Row(label,
+                                parts.joinToString(" · "),
+                                RowState.VALUE)
+                        )
+                    }
+                    if (entries.any {
+                            it !== native && it.raw == null
+                        } && native?.raw != null
+                    ) {
+                        anyPartial = true
+                    }
+                }
+            }
+        }
+        if (anyPartial) {
+            out.add(
+                Row("", "⚠ Some balances didn't load",
+                    RowState.WARNING)
+            )
+        }
+        return out
+    }
+
+    /** The card's full text: structured rows rendered
+     *  one per line, warning row separate (v1.0.44). */
     fun cardText(families: List<Pair<String, Family>>): String =
-        families.joinToString("\n") { (label, family) ->
-            familyLine(label, family)
+        rows(families).joinToString("\n") { row ->
+            if (row.label.isEmpty()) row.value
+            else "${row.label} · ${row.value}"
         }
 }

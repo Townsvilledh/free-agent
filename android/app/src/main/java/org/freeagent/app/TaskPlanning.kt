@@ -168,6 +168,35 @@ object TaskPlanning {
     fun openItems(task: JSONObject): List<Subgoal> =
         subgoals(task).filter { it.status == Subgoal.OPEN }
 
+    // (v1.0.44, round-29 probe caveat) A plan item naming
+    // a file artifact may be marked done only when that
+    // file stands in the run's produced evidence — the
+    // probe plan marked "Write audit-report.md" done
+    // with no such file anywhere. Mirror of planstate.py.
+    private val ARTIFACT_RE = Regex(
+        "\\b([\\w][\\w.\\-]*\\.(?:md|markdown|txt|json|csv|tsv|" +
+            "html?|pdf|py|kt|js|ts|xml|ya?ml|toml|docx?|xlsx?|" +
+            "png|jpe?g|svg|zip|log))\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun namedArtifacts(text: String): List<String> =
+        ARTIFACT_RE.findAll(text).map { it.groupValues[1] }
+            .toList()
+
+    fun missingArtifacts(
+        text: String, evidence: Collection<String>?
+    ): List<String> {
+        if (evidence == null) return emptyList()
+        val have = evidence.flatMap {
+            val rel = it.replace('\\', '/').trimEnd('/')
+            listOf(rel.substringAfterLast('/').lowercase(),
+                rel.lowercase())
+        }.toSet()
+        return namedArtifacts(text)
+            .filter { it.lowercase() !in have }
+    }
+
     /** Most destructive/unsafe drops one note may make. */
     fun dropCap(openBefore: Int): Int =
         maxOf(2, kotlin.math.ceil(openBefore / 4.0).toInt())
@@ -217,7 +246,10 @@ object TaskPlanning {
      * the observation — dropping is never the silent
      * route to complete.
      */
-    fun applyPlanNote(task: JSONObject, args: JSONObject, step: Int): String {
+    fun applyPlanNote(
+        task: JSONObject, args: JSONObject, step: Int,
+        evidence: Collection<String>? = null
+    ): String {
         var current = dedupe(subgoals(task)).first.toMutableList()
         fun find(text: String): Int =
             current.indexOfFirst { sameWork(it.text, text) }
@@ -231,14 +263,29 @@ object TaskPlanning {
                 current.add(Subgoal(text.trim(), Subgoal.OPEN))
             }
         }
-        for (text in strings("done")) {
-            val i = find(text.trim())
+        val refusedDone = mutableListOf<String>()
+        for (rawText in strings("done")) {
+            val text = rawText.trim()
+            val missing = missingArtifacts(text, evidence)
+            val i = find(text)
+            if (missing.isNotEmpty()) {
+                refusedDone.add(
+                    "${text.take(60)} (marked done, but " +
+                        "${missing.joinToString(", ")} is not " +
+                        "among the files this run produced — " +
+                        "write it first, then mark it done)"
+                )
+                if (i < 0) {
+                    current.add(Subgoal(text, Subgoal.OPEN))
+                }
+                continue
+            }
             if (i >= 0) {
                 current[i] = current[i].copy(
                     status = Subgoal.DONE, dropReason = ""
                 )
             } else {
-                current.add(Subgoal(text.trim(), Subgoal.DONE))
+                current.add(Subgoal(text, Subgoal.DONE))
             }
         }
         val openBefore = current.count {
@@ -346,6 +393,12 @@ object TaskPlanning {
                     refused.joinToString("; ")
             )
         }
+        if (refusedDone.isNotEmpty()) {
+            out.append(
+                " — DONE REFUSED, still open: " +
+                    refusedDone.joinToString("; ")
+            )
+        }
         out.append(
             " — the plan is on the record; continue with " +
                 "the next open item. Completion needs zero " +
@@ -373,9 +426,30 @@ object TaskPlanning {
      *  exists. Delivery into chat is verified by the
      *  reporter after the finish (REPORT_DELIVERED). */
     fun completionFailures(
-        task: JSONObject, summary: String
+        task: JSONObject, summary: String,
+        evidence: Collection<String>? = null
     ): List<FinalChecks.Failure> {
         val out = mutableListOf<FinalChecks.Failure>()
+        if (evidence != null) {
+            for (item in subgoals(task)) {
+                if (item.status != Subgoal.DONE) continue
+                val missing =
+                    missingArtifacts(item.text, evidence)
+                if (missing.isNotEmpty()) {
+                    out.add(
+                        FinalChecks.Failure(
+                            "done_without_artifact",
+                            "the plan marks \"${item.text.take(60)}\" " +
+                                "done, but " +
+                                "${missing.joinToString(", ")} is " +
+                                "not among the files this run " +
+                                "produced — write it, or reopen " +
+                                "the item"
+                        )
+                    )
+                }
+            }
+        }
         val open = openItems(task)
         if (open.isNotEmpty()) {
             out.add(
@@ -563,7 +637,10 @@ object FinalChecks {
         // missing report are completion-gate failures,
         // judged in one place (TaskPlanning).
         out.addAll(
-            TaskPlanning.completionFailures(task, summary)
+            TaskPlanning.completionFailures(
+                task, summary,
+                evidence = PendingFinish.produced(task)
+            )
         )
         if (verify.ran && !verify.ok) {
             out.add(Failure("state_unverified", verify.detail))

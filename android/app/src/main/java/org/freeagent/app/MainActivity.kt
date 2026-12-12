@@ -1267,6 +1267,35 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
+        // (v1.0.44 UX queue) Address/hash copy: selection
+        // stays banned, so exact copyables extracted from
+        // the message get their own menu rows.
+        for (copyable in ChatMarkdown.copyables(display)
+            .take(3)
+        ) {
+            card.addView(LilleMenu.divider(this))
+            val label = if (copyable.length > 18) {
+                "Copy " + copyable.take(10) + "…" +
+                    copyable.takeLast(6)
+            } else {
+                "Copy $copyable"
+            }
+            card.addView(LilleMenu.actionRow(this, label) {
+                dialog?.dismiss()
+                val cm = getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                ) as ClipboardManager
+                cm.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "Lille address", copyable
+                    )
+                )
+                Toast.makeText(
+                    this@MainActivity, "Copied",
+                    Toast.LENGTH_SHORT
+                ).show()
+            })
+        }
         dialog = LilleMenu.show(this, card)
     }
 

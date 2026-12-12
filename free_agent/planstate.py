@@ -40,6 +40,15 @@ The rules, structural only:
 
 Pure functions over plain dicts; the Android mirror is
 TaskPlanning.kt and must keep the same semantics.
+
+(v1.0.44, round-29 probe caveat) A plan item naming a
+file artifact ("Write audit-report.md") may be marked
+done only when that file stands in the run's produced
+evidence — the probe plan marked the report done with
+no such file anywhere. A done claim without its
+artifact is refused and the item stays open, named in
+the observation; the completion gate re-checks done
+file items against the same evidence.
 """
 import math
 import re
@@ -124,6 +133,43 @@ def open_items(plan):
     return [i for i in (plan or []) if i.get("status") == OPEN]
 
 
+# A file artifact named in a plan item: a filename with a
+# document/code/data extension. Bare words, domains and
+# version numbers are not artifacts.
+_ARTIFACT_RE = re.compile(
+    r"\b([\w][\w.\-]*\.(?:md|markdown|txt|json|csv|tsv|"
+    r"html?|pdf|py|kt|js|ts|xml|ya?ml|toml|docx?|xlsx?|"
+    r"png|jpe?g|svg|zip|log))\b", re.I)
+
+
+def named_artifacts(text):
+    """Filenames a plan item names as its product."""
+    return [m.group(1) for m in _ARTIFACT_RE.finditer(
+        text or "")]
+
+
+def _evidence_basenames(evidence):
+    out = set()
+    for rel in evidence or []:
+        rel = str(rel).replace("\\", "/").rstrip("/")
+        if rel:
+            out.add(rel.rsplit("/", 1)[-1].lower())
+            out.add(rel.lower())
+    return out
+
+
+def missing_artifacts(text, evidence):
+    """Named artifacts with no produced evidence. When
+    evidence is None the caller supplied none and no
+    judgement is made (legacy callers); the loop and the
+    device runner always supply it."""
+    if evidence is None:
+        return []
+    have = _evidence_basenames(evidence)
+    return [name for name in named_artifacts(text)
+            if name.lower() not in have]
+
+
 def drop_cap(open_before):
     """Most destructive/unsafe drops one note may make."""
     return max(2, math.ceil(open_before / 4))
@@ -158,11 +204,13 @@ def _drop_entry(raw):
     return text, cls, reason
 
 
-def apply_plan_note(plan, args):
+def apply_plan_note(plan, args, evidence=None):
     """Merge one plan_note into the plan. Returns
     (plan, observation). Refused drops stay open and are
     named in the observation — dropping is never the
-    silent route to complete."""
+    silent route to complete. A done item naming a file
+    artifact absent from `evidence` (the run's produced
+    files) is likewise refused and stays open."""
     plan, _removed = dedupe(plan)
     args = args or {}
 
@@ -185,15 +233,30 @@ def apply_plan_note(plan, args):
             text = str(text.get("text") or "")
         if find(text.strip()) < 0:
             plan.append({"text": text.strip(), "status": OPEN})
+    refused_done = []
     for text in strings("done"):
         if isinstance(text, dict):
             text = str(text.get("text") or "")
-        i = find(text.strip())
+        text = text.strip()
+        # (v1.0.44) DONE NEEDS ITS ARTIFACT: an item
+        # naming a file is done only when the file was
+        # actually produced; otherwise it stays open.
+        missing = missing_artifacts(text, evidence)
+        i = find(text)
+        if missing:
+            refused_done.append(
+                f"{text[:60]} (marked done, but "
+                f"{', '.join(missing)} is not among the "
+                "files this run produced — write it "
+                "first, then mark it done)")
+            if i < 0:
+                plan.append({"text": text, "status": OPEN})
+            continue
         if i >= 0:
             plan[i]["status"] = DONE
             plan[i].pop("drop_reason", None)
         else:
-            plan.append({"text": text.strip(), "status": DONE})
+            plan.append({"text": text, "status": DONE})
 
     open_before = len(open_items(plan))
     cap = drop_cap(open_before)
@@ -258,6 +321,9 @@ def apply_plan_note(plan, args):
     if refused:
         obs += (" — DROPS REFUSED, still open: "
                 + "; ".join(refused))
+    if refused_done:
+        obs += (" — DONE REFUSED, still open: "
+                + "; ".join(refused_done))
     obs += (" — the plan is on the record; continue with "
             "the next open item. Completion needs zero open "
             "items and the final report delivered.")
@@ -266,12 +332,28 @@ def apply_plan_note(plan, args):
 
 def completion_failures(plan, summary="",
                         report_delivered=True,
-                        report_write_failed=False):
+                        report_write_failed=False,
+                        evidence=None):
     """[(check, detail)] blocking completion. Empty means
     the completion gate passes: zero open items, a final
     report that exists and was delivered, and no failed
-    report write standing."""
+    report write standing. A done item naming a file
+    artifact absent from the produced evidence blocks
+    too — done is a claim about the artifact."""
     out = []
+    if evidence is not None:
+        for item in plan or []:
+            if item.get("status") != DONE:
+                continue
+            missing = missing_artifacts(
+                item.get("text") or "", evidence)
+            if missing:
+                out.append((
+                    "done_without_artifact",
+                    f"the plan marks \"{item['text'][:60]}\" "
+                    f"done, but {', '.join(missing)} is not "
+                    "among the files this run produced — "
+                    "write it, or reopen the item"))
     open_now = open_items(plan)
     if open_now:
         out.append((

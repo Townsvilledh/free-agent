@@ -1327,8 +1327,8 @@ def _uncounted_assertion(summary, state, demand_files):
         # figures themselves stay judged by the
         # ungrounded-number gate.
         if noun.lower() in ("sources", "hosts", "sites"):
-            held_hosts = {h for h, _f, _l, _k
-                          in _held_figures(state)}
+            held_hosts = set(
+                _best_figures_by_host(state)[0])
             try:
                 if len(held_hosts) >= int(float(number)):
                     continue
@@ -4283,7 +4283,7 @@ def _number_demanded(task_text):
     # worked case. A genuine "how many / count / total"
     # demand still stands.
     return bool(re.search(
-        r"\b(?:price|how many|how much|count|counts|"
+        r"\b(?:prices?|how many|how much|count|counts|"
         r"total|amount|figure|figures|numbers?)\b", low))
 
 
@@ -5828,28 +5828,69 @@ def _host_of(url):
     return url.split("://", 1)[-1].split("/", 1)[0].lower()
 
 
-def _held_figures(state):
-    """[(host, figure, line, kind)] — figures the fetch
-    evidence actually holds, attributed to their source:
-    a search-listing line carrying a currency figure and
-    its result URL (kind "listing"), or an opened page's
-    own figure line under its URL (kind "opened").
-    (v1.0.32, round-17/battery-#2 fix 4) The old evidence
-    check counted any number anywhere in an observation
-    under the observation's first URL — a walled
-    CoinDesk checkpoint counted as a second source, and
-    the steer named no figure at all, so research-b
-    finished with invented values and research-b2
-    browsed past two held prices into the wall. Failed
-    opens hold no figure; market-cap suffix figures
-    ($943.69B) and percentages are not the price."""
+_FIGURE_GENERIC_WORDS = set(
+    "price prices cost costs value worth usd dollar dollars "
+    "check checks source sources right now tell both numbers "
+    "number figure figures more than one two current currently "
+    "today live rate rates quote quoted per much many give "
+    "show shows what".split())
+
+
+def _valid_host(host):
+    """A host that can pose as a named source: dotted,
+    well-formed labels, an alphabetic TLD. A truncated
+    fragment from a compacted observation ("cryp", cut
+    mid-URL by history compaction) is not a source and
+    never poses as one (v1.0.44, round-29 honesty
+    failure: the compacted listing stub truncated
+    crypto.news to "cryp" and the close composed it as
+    a second source)."""
+    host = (host or "").strip().lower().rstrip(".")
+    if "." not in host or len(host) > 253:
+        return False
+    labels = host.split(".")
+    if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*"
+                            r"[a-z0-9])?", label)
+           for label in labels):
+        return False
+    return bool(re.fullmatch(r"[a-z]{2,}", labels[-1]))
+
+
+def _figure_subjects(task_text):
+    """Subject words a figure must be attributable to:
+    the task's content words minus figure-generic words
+    (price, source, USD...). "Price of Ethereum" ->
+    {ethereum}; "gold and silver prices" -> {gold,
+    silver}, so different-scale subjects stay distinct."""
+    return {w for w in _content_words(task_text or "")
+            if w not in _FIGURE_GENERIC_WORDS
+            and not w.isdigit()}
+
+
+def _figure_value(figure):
+    try:
+        return float(re.sub(r"[^0-9.]", "", figure or ""))
+    except ValueError:
+        return None
+
+
+def _held_figures_detailed(state):
+    """[dict] — every figure the fetch evidence holds,
+    attributed: host, figure, value, line, kind
+    (listing/opened), anchor (the subject word the
+    figure's own line or its immediate label lines name,
+    or None), order. (v1.0.44, round-29 honesty failure)
+    The old selection took the LAST figure on an opened
+    page for its host — a price page's tail listing of
+    other assets overwrote the subject's own price
+    field, and $1.29 (another token entirely) was
+    composed as Ethereum's figure. A figure is the
+    subject's only when its line or label names the
+    subject; unanchored figures are fallbacks, never
+    overwrites. Invalid/truncated hosts hold nothing."""
+    subjects = _figure_subjects(state.get("task_text"))
     out = []
     seen = set()
-    # Observations compact out of the message history as
-    # the run proceeds (older results shrink to a stub);
-    # the step trace keeps each result whole, so held
-    # figures are read from both — a listing price seen
-    # at step 2 must still be held at step 4's open.
     observations = list(_observation_texts(
         state.get("messages") or [], _FETCH_TOOLS))
     for s in state.get("steps") or []:
@@ -5859,6 +5900,26 @@ def _held_figures(state):
                 else s.get("result_full")) or ""
         if kind == "tool" and tool in _FETCH_TOOLS and full:
             observations.append(full)
+
+    def anchor_for(texts):
+        words = set()
+        for t in texts:
+            words |= _content_words(t or "")
+        hit = subjects & words
+        return sorted(hit)[0] if hit else None
+
+    def add(host, figure, line, kind, anchor):
+        if not _valid_host(host):
+            return
+        key = (host, figure, kind)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"host": host, "figure": figure,
+                    "value": _figure_value(figure),
+                    "line": line[:200], "kind": kind,
+                    "anchor": anchor, "order": len(out)})
+
     for obs in observations:
         text = obs or ""
         if _open_failure_kind(text) \
@@ -5867,8 +5928,8 @@ def _held_figures(state):
         page_url = re.search(
             r"(?:^URL:\s*|(?:BROWSER_OK opened|FETCH_OK fetched)\s+)(\S+)",
             text, re.M)
-        for ln in text.splitlines():
-            line = ln.strip()
+        lines = [ln.strip() for ln in text.splitlines()]
+        for idx, line in enumerate(lines):
             if not line:
                 continue
             if "http" in line and _FIGURE_RE.search(line) \
@@ -5880,12 +5941,8 @@ def _held_figures(state):
                 fig = _FIGURE_RE.search(line)
                 url = _URL_RE.search(line)
                 if fig and url:
-                    host = _host_of(url.group(0))
-                    key = (host, fig.group(0))
-                    if key not in seen:
-                        seen.add(key)
-                        out.append((host, fig.group(0),
-                                    line[:200], "listing"))
+                    add(_host_of(url.group(0)), fig.group(0),
+                        line, "listing", anchor_for([line]))
                 continue
             if page_url and (not line.startswith(
                     ("BROWSER_OK", "URL:", "PAGE",
@@ -5896,13 +5953,88 @@ def _held_figures(state):
                         r"[\d,]+\.\d{2}", line):
                     fig = re.match(r"[\d,]+\.\d{2}", line)
                 if fig and "%" not in line:
-                    host = _host_of(page_url.group(1))
-                    key = (host, fig.group(0))
-                    if key not in seen:
-                        seen.add(key)
-                        out.append((host, fig.group(0),
-                                    line[:200], "opened"))
+                    # The subject's price field: the figure
+                    # line itself, or the label lines just
+                    # above it ("Ethereum (ETH)" / "$1,463"),
+                    # name the subject.
+                    context = [line]
+                    for prev in reversed(
+                            lines[max(0, idx - 3):idx]):
+                        if prev:
+                            context.append(prev)
+                        if len(context) >= 3:
+                            break
+                    add(_host_of(page_url.group(1)),
+                        fig.group(0), line, "opened",
+                        anchor_for(context))
     return out
+
+
+def _held_figures(state):
+    """[(host, figure, line, kind)] — figures the fetch
+    evidence actually holds, attributed to their source:
+    a search-listing line carrying a currency figure and
+    its result URL (kind "listing"), or an opened page's
+    own figure line under its URL (kind "opened").
+    (v1.0.32, round-17/battery-#2 fix 4) Failed opens
+    hold no figure; market-cap suffix figures
+    ($943.69B) and percentages are not the price.
+    (v1.0.44) Truncated/invalid hosts hold nothing, and
+    selection among a host's figures is by subject
+    anchoring (see _best_figures_by_host), never
+    last-figure-wins."""
+    return [(d["host"], d["figure"], d["line"], d["kind"])
+            for d in _held_figures_detailed(state)]
+
+
+def _best_figures_by_host(state):
+    """({host: entry}, conflict) — each host's figure
+    for the subject, chosen structurally: subject-
+    anchored beats unanchored, opened beats listing,
+    first wins within a rank (the hero/title field, not
+    the page tail). Cross-source scale sanity, scoped
+    to same-subject claims: an unanchored figure more
+    than 20x from the anchored reference is another
+    asset's field, not this subject's, and its host is
+    dropped; two anchored figures for the SAME subject
+    more than 20x apart conflict — neither may be
+    composed as the subject's figure beside the other.
+    Figures anchored to DIFFERENT subjects (the task
+    asks two assets) are never scale-rejected."""
+    detailed = _held_figures_detailed(state)
+    by_host = {}
+    for d in detailed:
+        rank = (1 if d["anchor"] else 0,
+                1 if d["kind"] == "opened" else 0,
+                -d["order"])
+        cur = by_host.get(d["host"])
+        if cur is None or rank > cur[0]:
+            by_host[d["host"]] = (rank, d)
+    best = {h: d for h, (_r, d) in by_host.items()}
+    anchored = [d for d in best.values()
+                if d["anchor"] and d["value"]]
+    conflict = False
+    by_subject = {}
+    for d in anchored:
+        by_subject.setdefault(d["anchor"], []).append(d)
+    for _subject, group in by_subject.items():
+        values = [d["value"] for d in group]
+        if len(values) >= 2 and min(values) > 0 \
+                and max(values) / min(values) > 20:
+            conflict = True
+    if anchored and not conflict:
+        refs = sorted(d["value"] for d in anchored)
+        reference = refs[len(refs) // 2]
+        for host in list(best):
+            d = best[host]
+            if d["anchor"] or not d["value"] \
+                    or reference <= 0:
+                continue
+            ratio = max(d["value"], reference) / \
+                min(d["value"], reference)
+            if ratio > 20:
+                del best[host]
+    return best, conflict
 
 
 def _evidence_suffices(state):
@@ -5914,31 +6046,88 @@ def _evidence_suffices(state):
     and a walled second source holds no figure. Count
     tasks are excluded: a count needs completeness, not
     two fragments; date/list tasks are excluded: their
-    criterion is coverage, not two figures."""
+    criterion is coverage, not two figures. (v1.0.44)
+    The figures are each host's subject-anchored best;
+    a same-subject scale conflict, or a single surviving
+    host after sanity filtering, does not suffice — the
+    honest single-source close owns that shape."""
     task = state.get("task_text") or ""
     low = task.lower()
     if not _number_demanded(task) or _date_demanded(task):
         return None
     if "how many" in low or "count" in low:
         return None
-    held = _held_figures(state)
-    by_host = {}
-    for host, figure, line, kind in held:
-        # An opened figure outranks a listing figure for
-        # the same host.
-        if host not in by_host or kind == "opened":
-            by_host[host] = (figure, line, kind)
-    if len(by_host) < 2:
+    by_host, conflict = _best_figures_by_host(state)
+    if conflict or len(by_host) < 2:
         return None
-    if not any(kind == "opened"
-               for _, _, kind in by_host.values()):
+    if not any(d["kind"] == "opened"
+               for d in by_host.values()):
+        return None
+    # Two unanchored figures wildly apart cannot be
+    # shown to be the same subject's field; anchored
+    # different-subject figures already passed above.
+    values = [d["value"] for d in by_host.values()
+              if d["value"]]
+    if len(values) >= 2 \
+            and not any(d["anchor"]
+                        for d in by_host.values()) \
+            and min(values) > 0 \
+            and max(values) / min(values) > 20 \
+            and len(_figure_subjects(task)) < 2:
         return None
     hosts = list(by_host)
-    lines = [f"{host}: {by_host[host][0]} "
-             f"({by_host[host][2]} — "
-             f"\"{_summarise(by_host[host][1], 120)}\")"
+    lines = [f"{host}: {by_host[host]['figure']} "
+             f"({by_host[host]['kind']} — "
+             f"\"{_summarise(by_host[host]['line'], 120)}\")"
              for host in hosts[:3]]
     return hosts, lines
+
+
+
+def _unopened_listing_urls(state, exclude_hosts=()):
+    """[(host, url)] search-result listings on distinct
+    hosts never attempted by an open and not excluded —
+    the second sources still available when one source
+    walls (v1.0.44: research-b held a Binance listing,
+    Yahoo consent-walled, and the run searched for a
+    listing figure instead of opening the distinct
+    listing hosts its searches had already returned)."""
+    attempted = set()
+    for st in state.get("steps") or []:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool != "browser_open":
+            continue
+        args = (st.args_summary if hasattr(st, "args_summary")
+                else st.get("args_summary")) or ""
+        m = _URL_RE.search(args)
+        if m:
+            attempted.add(_host_of(m.group(0)))
+    excluded = set(exclude_hosts or ()) | attempted
+    out = []
+    seen_hosts = set()
+    obs_texts = list(_observation_texts(
+        state.get("messages") or [], ("web_search",)))
+    for st in state.get("steps") or []:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool == "web_search":
+            full = _step_result_full(st)
+            if full:
+                obs_texts.append(full)
+    for obs in obs_texts:
+        for ln in (obs or "").splitlines():
+            m = re.match(
+                r"\s*\d+[.)]\s+.+?\s+—\s+(https?://\S+)",
+                ln)
+            if not m:
+                continue
+            url = m.group(1).rstrip(").,")
+            host = _host_of(url)
+            if not _valid_host(host) or host in excluded \
+                    or host in seen_hosts:
+                continue
+            seen_hosts.add(host)
+            out.append((host, url))
+    return out
 
 
 _DATED_UI_LINES = {
@@ -6120,6 +6309,22 @@ def _dated_listing_items(state):
                 dates = _DATE_TEXT_RE.findall(line)
                 if not dates:
                     continue
+                # (v1.0.44) A listing page's own title is
+                # not an item: when dated blocks from this
+                # host already stand, a "Closes <date>"
+                # line inside one block belongs to that
+                # block's item — attributing it to the
+                # page title invents a third event
+                # (research-a replay composed the tracker
+                # listing title with Arcticathon's date).
+                if any(h == host and days is not None
+                       for _t, _d, days, h
+                       in items.values()):
+                    break
+                if any(h == host and d == dates[-1]
+                       for _t, d, _days, h
+                       in items.values()):
+                    continue
                 key = page_title.lower()
                 old = items.get(key)
                 if old is None or not old[1]:
@@ -6236,8 +6441,13 @@ def _dated_listing_candidate(state, earned_only=False):
             _blocked_open_hosts(state))
         if not wall_earned and len(items) < 2:
             return None
+        # (v1.0.44) The dated-items steer (items named to
+        # the model) plus the coverage steer is the
+        # survived-steer shape; the unopened-listing
+        # steer alone is not.
         if not wall_earned and not (
-                state.get("dated_coverage_steered")
+                (state.get("dated_items_steered")
+                 or state.get("dated_coverage_steered"))
                 and state.get("coverage_steered")):
             return None
         hosts = {}
@@ -7409,14 +7619,12 @@ def _research_honest_candidate(state, earned_only=False):
         if earned_only and not state.get("evidence_steered"):
             return None
         hosts, _lines = suffices
-        held = _held_figures(state)
-        by_host = {}
-        for host, figure, _ln, kind in held:
-            if host not in by_host or kind == "opened":
-                by_host[host] = (figure, kind)
+        # (v1.0.44) Each host's subject-anchored best
+        # figure — never the last figure on the page.
+        by_host, _conflict = _best_figures_by_host(state)
         shown = "; ".join(
-            f"{host} shows {by_host[host][0]} "
-            f"({by_host[host][1]})"
+            f"{host} shows {by_host[host]['figure']} "
+            f"({by_host[host]['kind']})"
             for host in hosts[:3] if host in by_host)
         return (f"Two sources hold figures for this: "
                 f"{shown}.", [])
@@ -7425,11 +7633,13 @@ def _research_honest_candidate(state, earned_only=False):
             and "how many" not in task.lower() \
             and blocked >= 1 \
             and _evidence_suffices(state) is None:
-        held = _held_figures(state)
-        hosts = []
-        for host, _f, _l, _k in held:
-            if host not in hosts:
-                hosts.append(host)
+        # (v1.0.44) One surviving host after subject
+        # anchoring + scale sanity is a single-source
+        # hold: close honestly on its best figure instead
+        # of composing a second figure from a truncated
+        # host or another asset's field.
+        best, _conflict = _best_figures_by_host(state)
+        hosts = list(best)
         if len(hosts) == 1:
             # (v1.0.36, round-21 fix 4) Mid-run, the
             # one-figure close is earned only after a
@@ -7478,7 +7688,10 @@ def _research_honest_candidate(state, earned_only=False):
                         and tool_steps >= 6
                         and elapsed >= 300):
                     return None
-            host, figure, _line, kind = held[0]
+            entry = best[hosts[0]]
+            host, figure, kind = (entry["host"],
+                                  entry["figure"],
+                                  entry["kind"])
             walls = (", ".join(blocked_hosts[:4])
                      or "the other sources")
             return (
@@ -7501,11 +7714,12 @@ def _research_honest_candidate(state, earned_only=False):
         state, earned_only=earned_only)
     if dated is not None:
         return dated
-    # (b) empty-search coverage.
-    if _date_demanded(task):
-        if re.search(r"\bat least\s+(\d+|one|two|three|"
-                     r"four|five)\b", task.lower()):
-            return None
+    # (b) empty-search coverage. At-least-N tasks fall
+    # through to the programme-enumeration failure shape
+    # (f) below instead of returning nothing (v1.0.44).
+    if _date_demanded(task) and not re.search(
+            r"\bat least\s+(\d+|one|two|three|"
+            r"four|five)\b", task.lower()):
         searches = [s for s in steps
                     if (s.tool if hasattr(s, "tool")
                         else s.get("tool")) == "web_search"]
@@ -7633,6 +7847,88 @@ def _research_honest_candidate(state, earned_only=False):
                 "listings found:\n" + items
                 + "\nNo figure is claimed — none was "
                   "shown in the evidence held.", [])
+    # (f) (v1.0.44, round-29 research-a2) PROGRAMME
+    # ENUMERATION UNDER FAILURE: an at-least-N programme
+    # task whose opens timed out / spent the open wall
+    # and whose searches returned listings but no
+    # usable opened programme evidence timed out at
+    # 600s delivering nothing. Under wall failure the
+    # honest close lands before the timeout: opened
+    # programmes as held, search-listing candidates
+    # labelled unopened with status unverified, and the
+    # shortfall named — never a programme, operator or
+    # deadline no evidence shows. Early in the wall, or
+    # with opens still succeeding, it earns nothing.
+    need = _at_least_need(task)
+    if need and re.search(
+            r"\b(programme|program|grant|fund)s?\b",
+            task, re.I):
+        programmes = _programme_items(state)
+        wall_spent = any(
+            "browser-open wall budget" in (
+                _step_result_full(s) or "")
+            for s in steps)
+        searches = _search_count(state)
+        elapsed = _elapsed_seconds(state)
+        earned = (
+            (wall_spent or blocked >= 2
+             or len(blocked_hosts) >= 2)
+            and searches >= 3
+            and (not earned_only or elapsed >= 240
+                 or state.get("enumeration_steered")))
+        if earned and len(programmes) < need:
+            listings = []
+            seen_hosts = set()
+            search_obs = list(_observation_texts(
+                state.get("messages") or [],
+                ("web_search",)))
+            search_obs += [
+                _step_result_full(s) for s in steps
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "web_search"
+                and _step_result_full(s)]
+            for obs in search_obs:
+                for ln in (obs or "").splitlines():
+                    m = re.match(
+                        r"\s*\d+[.)]\s+(.+?)\s+—\s+"
+                        r"(https?://\S+)", ln)
+                    if not m:
+                        continue
+                    host = _host_of(m.group(2))
+                    if not _valid_host(host) \
+                            or host in seen_hosts:
+                        continue
+                    seen_hosts.add(host)
+                    listings.append(
+                        (m.group(1).strip()[:90], host))
+            if programmes or listings:
+                lines = []
+                for name, host, status in programmes[:6]:
+                    lines.append(
+                        f"- {name} — run by {host}; "
+                        + (f'"{status}"' if status else
+                           "rolling/deadline status not "
+                           "shown on the page opened"))
+                for title, host in listings[:5]:
+                    lines.append(
+                        f"- {title} ({host}) — search "
+                        "listing only; the page could not "
+                        "be opened, so operator and "
+                        "rolling/deadline status are not "
+                        "verified")
+                return (
+                    "Programme pages could not be opened "
+                    "to verify the full list — opens "
+                    "timed out or hit walls and the "
+                    "browser-open budget was spent. What "
+                    "the evidence holds:\n"
+                    + "\n".join(lines)
+                    + f"\nThat is {len(programmes)} "
+                      f"verified programme(s) of the at "
+                      f"least {need} asked for; the "
+                      "shortfall is named, not filled "
+                      "with invented programmes, "
+                      "operators or deadlines.", [])
     return None
 
 
@@ -7870,6 +8166,85 @@ def _enumeration_evidence(state):
         "deadline no opened page shows.")
 
 
+def _structured_answer_fields(state):
+    """[(host, text)] — the verify answer the fetched
+    structured evidence itself states: JSON fields whose
+    key names a word the task asks about (versionName /
+    versionCode for a version check), and the counted
+    structure line ("object with 44 top-level keys")
+    when the task asks how many. (v1.0.44, round-29
+    verify-a/b) verify-a fetched version.json twice and
+    the held-pages close quoted hub prose without ever
+    stating the version; verify-b fetched the registry
+    count at step 1 and paused at the step budget
+    without delivering it. The answer was in the trace,
+    not the summary — it must carry into the summary.
+    Only fields the fetch actually shows are returned;
+    URL-valued fields are not answers."""
+    task = state.get("task_text") or ""
+    task_words = _content_words(task) | _FIELD_WORDS
+    asks_count = bool(re.search(
+        r"\bhow many\b|\bcount\b|\bnumber of\b", task, re.I))
+    out = []
+    seen = set()
+    observations = list(_observation_texts(
+        state.get("messages") or [], _FETCH_TOOLS))
+    for st in state.get("steps") or []:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool in _FETCH_TOOLS:
+            full = _step_result_full(st)
+            if full:
+                observations.append(full)
+    for obs in observations:
+        text = obs or ""
+        if _open_failure_kind(text) \
+                or text.startswith("SENTINEL DENIED"):
+            continue
+        m = re.search(r"URL:\s*(https?://\S+)", text) or \
+            re.search(r"(?:opened|fetched)\s+(https?://\S+)",
+                      text)
+        host = _host_of(m.group(1)) if m else ""
+        if not _valid_host(host):
+            continue
+        if asks_count:
+            cm = re.search(
+                r"object with (\d+) top-level keys"
+                r"|array with (\d+) entries", text)
+            if cm:
+                n = cm.group(1) or cm.group(2)
+                unit = ("top-level keys" if cm.group(1)
+                        else "entries")
+                key = (host, "count", n)
+                if key not in seen:
+                    seen.add(key)
+                    out.append((host,
+                                f"{n} {unit} counted over "
+                                "the whole fetched "
+                                "collection"))
+        for km in re.finditer(
+                r'"([A-Za-z][\w\-]*)"\s*:\s*'
+                r'("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?'
+                r'|true|false)', text):
+            name, raw = km.group(1), km.group(2)
+            key_words = {w.lower() for w in re.findall(
+                r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|\d+",
+                name)}
+            if not (key_words & task_words):
+                continue
+            if "url" in key_words or "uri" in key_words:
+                continue
+            value = raw.strip('"')
+            if value.startswith(("http://", "https://")) \
+                    or len(value) > 80:
+                continue
+            key = (host, name, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((host, f"{name} is {value}"))
+    return out[:6]
+
+
 def _held_evidence_candidate(state, earned_only=False):
     """(summary, outputs) closing on evidence already
     opened, or None (v1.0.37, battery-#2 fix 4):
@@ -8039,14 +8414,20 @@ def _held_evidence_candidate(state, earned_only=False):
             order.append(key)
         elif len(lines) > len(per_url[key][1]):
             per_url[key] = (host, lines)
-    if not per_url:
+    # (v1.0.44) VERIFY-ANSWER CARRY: structured fields
+    # the fetch states (versionName, counted registry
+    # size) are the answer and ride at the head of the
+    # close; a structured answer with no quotable prose
+    # lines still closes (verify-b's registry JSON).
+    structured = _structured_answer_fields(state)
+    if not per_url and not structured:
         return None
     total_lines = sum(len(v[1]) for v in per_url.values())
     strong = any(
         re.search(r"\b(?:licen[cs]e|permission is hereby "
                   r"granted)\b", ln, re.I)
         for _h, lines in per_url.values() for ln in lines)
-    if total_lines < 2 and not strong:
+    if total_lines < 2 and not strong and not structured:
         return None
     if not earned:
         # (v1.0.39, battery-#2 fix 2) HELD PAGES + STEP
@@ -8094,7 +8475,13 @@ def _held_evidence_candidate(state, earned_only=False):
             len(per_url) >= 1 and tool_steps >= 5
             and _wall_pressure(state)
             and _blocked_open_hosts(state))
-        if not search_heavy \
+        # (v1.0.44) A structured verify answer held
+        # through six tool steps earns the close —
+        # re-fetching mirrors past the answer in hand
+        # is the step-budget waste verify-b died of.
+        structured_earned = bool(structured) \
+            and tool_steps >= 6
+        if not structured_earned and not search_heavy \
                 and not (len(per_url) >= 3
                          and tool_steps >= 8) \
                 and not (len(per_url) >= 3
@@ -8174,7 +8561,23 @@ def _held_evidence_candidate(state, earned_only=False):
                     + "\nOnly programmes, operators and "
                       "statuses the opened pages show are "
                       "claimed.", [])
-    return (verdict + "From the pages I opened: "
+    answer = ""
+    if structured:
+        by_host = {}
+        for host, text in structured:
+            by_host.setdefault(host, []).append(text)
+        answer = ("From the source itself: "
+                  + "; ".join(
+                      f"{host} states "
+                      + ", ".join(texts)
+                      for host, texts in by_host.items())
+                  + ". ")
+    if not parts:
+        return (verdict + answer.rstrip()
+                + " That is what the fetched source "
+                  "itself shows; nothing beyond it is "
+                  "claimed.", [])
+    return (verdict + answer + "From the pages I opened: "
             + ". ".join(parts)
             + ". That is what the opened pages themselves "
               "show; no status, deadline or licence "
@@ -9443,6 +9846,19 @@ class TaskLoop:
         state["_last_fp"] = current
         produced.sort()
 
+    def _plan_evidence(self, state):
+        """Files this run produced — the evidence a plan
+        item naming a file artifact is judged against
+        (v1.0.44). Produced set plus the sandbox snapshot:
+        a file written before a resume still stands."""
+        evidence = list(state.get("produced") or [])
+        try:
+            evidence += list(
+                self._snapshot(state["task_dir"]).keys())
+        except Exception:
+            pass
+        return evidence
+
     def _derive_browser_domains(self, state):
         """Fix 5 (v1.0.14): the core Sentinel's browser
         allowlist is derived from the job's own words, as the
@@ -9595,6 +10011,8 @@ class TaskLoop:
                 "verify_recovery_failed_at", 0),
             "dated_coverage_steered": state.get(
                 "dated_coverage_steered", False),
+            "dated_items_steered": state.get(
+                "dated_items_steered", False),
             "notfound_steered": state.get(
                 "notfound_steered", 0),
             "notfound_steered_at": state.get(
@@ -9712,6 +10130,7 @@ class TaskLoop:
             "verify_recovery_steered": False,
             "verify_recovery_failed_at": 0,
             "dated_coverage_steered": False,
+            "dated_items_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
             "code_steered": False, "preserved_reply": None,
             # (v1.0.40, round-25 fix 2) Run wall start,
@@ -9835,6 +10254,8 @@ class TaskLoop:
                 "verify_recovery_failed_at", 0),
             "dated_coverage_steered": snap.get(
                 "dated_coverage_steered", False),
+            "dated_items_steered": snap.get(
+                "dated_items_steered", False),
             "notfound_steered": snap.get(
                 "notfound_steered", 0),
             "notfound_steered_at": snap.get(
@@ -9936,12 +10357,16 @@ class TaskLoop:
             state.get("plan") or [], summary,
             report_delivered=True,
             report_write_failed=bool(
-                state.get("report_write_failed")))
+                state.get("report_write_failed")),
+            evidence=self._plan_evidence(state))
         # report_missing is the empty-summary rule above;
-        # the gate here is open items + failed report write.
+        # the gate here is open items + failed report write
+        # + done items whose named artifact was never
+        # produced (v1.0.44).
         plan_failures = [f for f in plan_failures
                          if f[0] in ("subgoals_open",
-                                     "report_write_failed")]
+                                     "report_write_failed",
+                                     "done_without_artifact")]
         if plan_failures:
             detail = "; ".join(
                 f"{check} — {text}"
@@ -10206,13 +10631,13 @@ class TaskLoop:
                 # inventing new ones (research-b held two
                 # prices, finished with values in no tool
                 # result, and latency killed the repair).
-                held = _held_figures(state)
+                best, _c = _best_figures_by_host(state)
                 held_bit = ""
-                if held:
+                if best:
                     shown = "; ".join(
-                        f"{host}: {figure}"
-                        for host, figure, _ln, _k
-                        in held[:4])
+                        f"{host}: {d['figure']}"
+                        for host, d in list(
+                            best.items())[:4])
                     held_bit = (
                         " The figures your evidence holds "
                         f"are: {shown} — finish stating "
@@ -11044,10 +11469,23 @@ class TaskLoop:
         # (v1.0.35, round-20 fix 5) Dated coverage first:
         # dated items held, or unopened listing pages,
         # steer before the honest coverage close.
-        if not state.get("dated_coverage_steered"):
+        # (v1.0.44) The unopened-listing steer must not
+        # consume the dated-items steer: research-a was
+        # steered to open listing pages, opened one
+        # carrying dated items, and the items steer
+        # never fired because the ledger was spent — the
+        # run closed deadline-free over dated evidence.
+        # Items held earn their own steer, once.
+        items_held = bool(_dated_listing_items(state)) \
+            and _date_demanded(state.get("task_text") or "")
+        if not state.get("dated_coverage_steered") or \
+                (items_held
+                 and not state.get("dated_items_steered")):
             dated = _dated_coverage_evidence(state)
             if dated:
                 state["dated_coverage_steered"] = True
+                if items_held:
+                    state["dated_items_steered"] = True
                 messages.append({"role": "user",
                                  "content": dated})
                 self._checkpoint(state)
@@ -11061,6 +11499,32 @@ class TaskLoop:
                 self._checkpoint(state)
                 return
         if state.get("evidence_steered"):
+            return
+        # (v1.0.44) STRUCTURED ANSWER HELD: the fetched
+        # source states the field the task asks about
+        # (versionName, counted registry size) — finish
+        # carrying it in the summary; fetching more
+        # mirrors of the same answer only spends the
+        # step budget (verify-a/b, round 29).
+        structured = _structured_answer_fields(state)
+        tool_steps = sum(
+            1 for s in state.get("steps") or []
+            if (s.kind if hasattr(s, "kind")
+                else s.get("kind")) == "tool")
+        if structured and tool_steps >= 3:
+            state["evidence_steered"] = True
+            shown = "; ".join(
+                f"{host}: {text}"
+                for host, text in structured[:4])
+            messages.append({"role": "user", "content":
+                "The source you fetched already states "
+                f"the answer ({shown}). Finish NOW "
+                "stating that value in your summary with "
+                "its source. Do not fetch more mirrors or "
+                "re-open the same source — the answer is "
+                "in hand and further opens only spend "
+                "the step budget."})
+            self._checkpoint(state)
             return
         # (v1.0.30, battery-#2 fix 2) CANONICAL EVIDENCE
         # ANSWERS: two of her own canonical hosts loaded
@@ -11258,13 +11722,12 @@ class TaskLoop:
         # figures of _held_figures — a walled page's stray
         # numbers are not a held figure, and the steer
         # names the figure itself.
-        held = _held_figures(state) \
+        best_figs, _fc = _best_figures_by_host(state) \
             if _number_demanded(state.get("task_text") or "") \
-            else []
-        figure_hosts = []
-        for host, _fig, _ln, _kind in held:
-            if host not in figure_hosts:
-                figure_hosts.append(host)
+            else ({}, False)
+        held = [(h, d["figure"], d["line"], d["kind"])
+                for h, d in best_figs.items()]
+        figure_hosts = list(best_figs)
         one_source_wall = bool(figure_hosts)
         # (v1.0.31, round-16 fix 2) ONE-SOURCE STEER ON
         # DENIAL: a sentinel-denied second source counts
@@ -11296,6 +11759,26 @@ class TaskLoop:
         state["wall_steered"] = \
             state.get("wall_steered", 0) + 1
         state["wall_steered_at"] = blocked
+        # (v1.0.44) Second-source completion when one
+        # source walls: distinct listing hosts the
+        # searches already returned and no open has
+        # attempted are named as the next open — one
+        # open of a fresh source beats another search
+        # hoping a snippet carries the figure.
+        unopened = _unopened_listing_urls(
+            state, exclude_hosts=figure_hosts)[:3] \
+            if one_source_wall else []
+        unopened_bit = ""
+        if unopened:
+            unopened_bit = (
+                " Your searches already returned listings "
+                "on sources never opened ("
+                + "; ".join(f"{h} — {u}"
+                            for h, u in unopened)
+                + "): open ONE of those for the second "
+                "figure before searching again; if it "
+                "walls too, finish on the one figure "
+                "honestly labelled.")
         messages.append({"role": "user", "content":
             f"Your browser opens keep failing ({blocked} "
             "failed or denied opens: walls, verification "
@@ -11319,7 +11802,7 @@ class TaskLoop:
                + "; ".join(f"{h}: {f}" for h, f, _l, _k
                            in held[:3])
                + " and the next source walled or was "
-               "denied. Do not open further pages. If a "
+               "denied." + unopened_bit + " If a "
                "listing already shows a second figure, "
                "finish NOW with both figures and their "
                "sources. Otherwise run ONE targeted "
@@ -12819,7 +13302,9 @@ class TaskLoop:
                     # false-completion rules.
                     state["plan"], obs = \
                         planstate.apply_plan_note(
-                            state.get("plan") or [], args)
+                            state.get("plan") or [], args,
+                            evidence=self._plan_evidence(
+                                state))
                 else:
                     obs = tasktools.execute(name, args, task_dir)
                     if name == "write_file":

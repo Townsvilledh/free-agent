@@ -69,7 +69,38 @@ object ChatMarkdown {
             fenceStart = -1
         }
 
-        for (raw in lines) {
+        var lineIndex = 0
+        while (lineIndex < lines.size) {
+            val raw = lines[lineIndex]
+            lineIndex++
+            // (v1.0.44 UX queue) Markdown tables render as
+            // stacked label:value row-cards, never raw
+            // pipes: header row + separator row + body
+            // rows become one card line per row.
+            if (!inFence && isTableRow(raw) &&
+                lineIndex < lines.size &&
+                isTableSeparator(lines[lineIndex])
+            ) {
+                val headers = tableCells(raw)
+                lineIndex++ // separator
+                while (lineIndex < lines.size &&
+                    isTableRow(lines[lineIndex]) &&
+                    !isTableSeparator(lines[lineIndex])
+                ) {
+                    val cells = tableCells(lines[lineIndex])
+                    lineIndex++
+                    separator()
+                    val card = headers.indices.joinToString(
+                        " · "
+                    ) { i ->
+                        val value = cells.getOrElse(i) { "" }
+                        if (headers[i].isEmpty()) value
+                        else "${headers[i]}: $value"
+                    }
+                    parseInline(card, out, spans)
+                }
+                continue
+            }
             if (FENCE.matches(raw)) {
                 if (inFence) {
                     closeFence()
@@ -121,6 +152,48 @@ object ChatMarkdown {
         }
         if (inFence) closeFence()
         return Rendered(out.toString(), spans)
+    }
+
+    private fun isTableRow(line: String): Boolean {
+        val t = line.trim()
+        return t.startsWith("|") && t.endsWith("|") &&
+            t.count { it == '|' } >= 3
+    }
+
+    private fun isTableSeparator(line: String): Boolean {
+        if (!isTableRow(line)) return false
+        return tableCells(line).all {
+            it.matches(Regex(":?-{3,}:?"))
+        }
+    }
+
+    private fun tableCells(line: String): List<String> =
+        line.trim().trim('|').split('|')
+            .map { it.trim() }
+
+    /** Address/hash copyables (v1.0.44 UX queue): text
+     *  selection stays banned, so extraction is designed
+     *  — EVM addresses, transaction hashes, Bitcoin
+     *  addresses and long hex strings a long-press menu
+     *  can offer to copy exactly. Deduped, in order. */
+    fun copyables(text: String): List<String> {
+        val patterns = listOf(
+            Regex("\\b0x[0-9a-fA-F]{64}\\b"),
+            Regex("\\b0x[0-9a-fA-F]{40}\\b"),
+            Regex("\\b(?:bc1|tb1)[a-z0-9]{25,60}\\b"),
+            Regex("\\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\\b")
+        )
+        val found = mutableListOf<Pair<Int, String>>()
+        for (pattern in patterns) {
+            for (m in pattern.findAll(text)) {
+                found.add(m.range.first to m.value)
+            }
+        }
+        val out = mutableListOf<String>()
+        for ((_, value) in found.sortedBy { it.first }) {
+            if (value !in out) out.add(value)
+        }
+        return out
     }
 
     /** Inline constructs within one line (or one recursively

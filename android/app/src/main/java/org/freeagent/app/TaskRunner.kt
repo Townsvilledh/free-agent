@@ -206,6 +206,20 @@ class TaskRunner(private val context: Context) {
     private fun taskDir(id: String): File =
         File(context.filesDir, "tasks/$id").apply { mkdirs() }
 
+    /** Files this run produced — the evidence a plan
+     *  item naming a file artifact is judged against
+     *  (v1.0.44): the produced set plus the task dir. */
+    private fun planEvidence(
+        task: org.json.JSONObject, id: String
+    ): List<String> {
+        val out = PendingFinish.produced(task)
+            .toMutableList()
+        taskDir(id).walkTopDown().maxDepth(3)
+            .filter { it.isFile }
+            .forEach { out.add(it.name) }
+        return out
+    }
+
     /** Run/resume one task until it completes, waits, pauses,
      *  parks, or fails. Returns the final state. Safe to call
      *  again after process death: the checkpoint (messages + step
@@ -1808,7 +1822,10 @@ class TaskRunner(private val context: Context) {
                         PlanAct.APPROVAL_DETAIL_FIELD,
                         planText.take(120)
                     )
-                    TaskPlanning.applyPlanNote(it, args, stepsDone)
+                    TaskPlanning.applyPlanNote(
+                        it, args, stepsDone,
+                        evidence = planEvidence(it, id)
+                    )
                     it.put("note", PlanAct.parkNote("plan", ""))
                     EventLog.append(
                         it, "plan_proposed",
@@ -1903,7 +1920,10 @@ class TaskRunner(private val context: Context) {
                 !packaged && name == "plan_note" -> {
                     var obs = ""
                     store.update(id) {
-                        obs = TaskPlanning.applyPlanNote(it, args, stepsDone)
+                        obs = TaskPlanning.applyPlanNote(
+                            it, args, stepsDone,
+                            evidence = planEvidence(it, id)
+                        )
                         EventLog.append(
                             it, "plan_note",
                             System.currentTimeMillis()
