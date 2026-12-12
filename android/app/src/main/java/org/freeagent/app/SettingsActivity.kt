@@ -138,6 +138,7 @@ class SettingsActivity : AppCompatActivity() {
         kit.addView(buildLanBlock())
         kit.addView(buildHeartbeatBlock())
         kit.addView(buildAccountsBlock())
+        kit.addView(buildMotionBlock())
 
         val container = findViewById<LinearLayout>(R.id.settingsKeysContainer)
         for (spec in OwnKeyRoutes.SPECS) {
@@ -227,6 +228,60 @@ class SettingsActivity : AppCompatActivity() {
             row.addView(b, p)
         }
         return row
+    }
+
+    /** Motion (v1.0.43): Full / Reduced / Off, default
+     *  following the system animator setting. Motion
+     *  never implies progress or celebrates unverified
+     *  work, whatever the setting. */
+    private fun buildMotionBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Motion"), wrapParams())
+        block.addView(
+            blockHint(
+                "How much Lille moves — mascot, message " +
+                    "entrances, streaming. Reduced follows " +
+                    "your phone's animator setting by " +
+                    "default; Off still shows every state " +
+                    "in words."
+            ),
+            wrapParams(2)
+        )
+        val status = blockStatus()
+        fun show() {
+            status.text = "Motion: " +
+                LilleMotion.mode(this).name.lowercase()
+        }
+        val full = Button(this)
+        full.text = "Full"
+        full.minHeight = dp(48)
+        full.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.FULL
+            ); show()
+        }
+        val reduced = Button(this)
+        reduced.text = "Reduced"
+        reduced.minHeight = dp(48)
+        reduced.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.REDUCED
+            ); show()
+        }
+        val off = Button(this)
+        off.text = "Off"
+        off.minHeight = dp(48)
+        off.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.OFF
+            ); show()
+        }
+        show()
+        block.addView(status, wrapParams(4))
+        block.addView(
+            buttonRow(full, reduced, off), wrapParams(6)
+        )
+        return block
     }
 
     /** Accounts (v1.0.8): the registry made visible —

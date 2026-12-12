@@ -49,6 +49,13 @@ class ProactiveWorker(context: Context, params: WorkerParameters) :
         for (taskId in summary.pickupTaskIds) {
             TaskWorker.enqueue(applicationContext, taskId)
         }
+        // Phone notifications for watch/scheduled results
+        // (v1.0.43): once per report id, tap opens Lille.
+        for ((resultId, text) in summary.watchResults) {
+            LilleNotify.notifyWatch(
+                applicationContext, resultId, text
+            )
+        }
         runDueScheduledJobs()
         // v0.12.1: the periodic pass also carries the
         // in-app update check — UpdateChecker's own 6-hour

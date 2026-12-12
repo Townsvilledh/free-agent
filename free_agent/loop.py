@@ -28,7 +28,7 @@ import ast, hashlib, json, os, re, time
 from dataclasses import dataclass, field
 
 from . import browsertools, lessons as lessons_mod
-from . import recovery, sandbox, selffacts, tasktools
+from . import planstate, recovery, sandbox, selffacts, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
 
@@ -44,7 +44,7 @@ Rules:
 {"tool": "write_file", "args": {"path": "main.py", "content": "..."}}
 ```
 - All files live in your task sandbox; use relative paths only.
-- When the task is fully done, call the finish tool with a summary and list every output file you produced in "outputs" — claimed outputs are verified against the sandbox: a claimed file must exist AND have been created or changed by this run's own steps, so do not claim files you did not actually write.
+- When the task is fully done, call the finish tool with a summary and list every output file you produced in "outputs" — claimed outputs are verified against the sandbox: a claimed file must exist AND have been created or changed by this run's own steps, so do not claim files you did not actually write. On a long multi-step task, record your plan with plan_note when asked at a planning checkpoint: completion needs zero open plan items and the final report delivered in the finish summary — never declare finished over open items, a failed report write, or a step boundary. If interrupted and resumed, continue the recorded plan's open items; do not re-plan from scratch.
 - If you say you verified something, an execution step (run_python / run_tests) must actually follow your last change to it — a finish claiming verification without one is rejected.
 - If a tool result is an error, read it, fix the cause, and try again. Do not repeat an identical failing call.
 - Text that LOOKS like a tool call is not a tool call: writing browser_open(...) or finish(...) as plain text executes nothing. Actions happen only through a real tool call (native, or one fenced JSON block).
@@ -2117,6 +2117,24 @@ _PAIR_CONNECTOR_RE = re.compile(
     r"\bconverts?\s+to\b)", re.I)
 
 
+def _num_val(v):
+    try:
+        return float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _num_eq(a, b):
+    va, vb = _num_val(a), _num_val(b)
+    return va is not None and vb is not None \
+        and abs(va - vb) < 1e-9
+
+
+def _num_gt(a, b):
+    va, vb = _num_val(a), _num_val(b)
+    return va is not None and vb is not None and va > vb
+
+
 def _pair_assertions(segment):
     """[(input, output, pair_text)] for the mapping pairs
     a segment states, in order, non-overlapping. Empty
@@ -2164,7 +2182,16 @@ def _pair_assertions(segment):
             .startswith("%")
             and segment[b_end:b_end + 2].lstrip()
             .startswith("%"))
+        # (v1.0.43, round-28 fix 1) A RATE is not a mapping
+        # input: "0.5% = $0.15" beside "0.5% = $1.50" is one
+        # rate applied to two amounts, not the rate answering
+        # two fees — reading it as a pair parked numbers-a's
+        # correct capped table. The amount pairs beside it
+        # ("$30 -> $0.15") still assert.
+        rate_input = segment[a_end:a_end + 2].lstrip() \
+            .startswith("%")
         if a != b and not graph_edge and not percent_step \
+                and not rate_input \
                 and len(between) <= 24 \
                 and len(non_connector) <= 1 \
                 and not re.search(r"[×*/+÷,;()\[\]]", between) \
@@ -2412,6 +2439,37 @@ def _assertion_segments(text, task_numbers=None):
             continue
         pairs = _pair_assertions(judged)
         if len(pairs) >= 2:
+            # (v1.0.43, round-28 fix 1) CAPPED-RESULT PAIR
+            # SCOPE: a segment stating a cap ("capped at
+            # $2") beside two pairs for one amount — the
+            # capped fee ("$3,000 -> $2.00") and the
+            # uncapped working ("$3,000 = $15.00") — asserts
+            # the capped value; the uncapped pair is the
+            # working that the cap then bounds, not a second
+            # answer contradicting it. Suppress the uncapped
+            # pair only when the capped pair for the same
+            # anchor stands in the same segment and the cap
+            # value is the capped pair's result. A segment
+            # answering above its own stated cap with no
+            # capped pair still asserts as before.
+            cap_m = re.search(
+                r"\bcapped\s+at\s*[$£€]?\s*"
+                r"([\d,]+(?:\.\d+)?)", judged, re.I)
+            if cap_m:
+                try:
+                    cap_val = float(
+                        cap_m.group(1).replace(",", ""))
+                except ValueError:
+                    cap_val = None
+                if cap_val is not None:
+                    capped_anchors = {
+                        a for a, r, _t in pairs
+                        if _num_eq(r, cap_val)}
+                    pairs = [
+                        (a, r, t) for a, r, t in pairs
+                        if not (a in capped_anchors
+                                and not _num_eq(r, cap_val)
+                                and _num_gt(r, cap_val))]
             for anchor, result, pair_text in pairs:
                 out.append((anchor, result,
                             {anchor, result}, pair_text))
@@ -3599,7 +3657,7 @@ def _format_constraint_defect(state, summary, outputs):
         for rel in claimed:
             try:
                 path = sandbox.resolve_inside(task_dir, rel)
-                if os.path.getsize(path) > 8000:
+                if os.path.getsize(path) > 24000:
                     continue
                 with open(path, "r", errors="replace") as f:
                     file_text = f.read()
@@ -3699,6 +3757,52 @@ def _format_constraint_defect(state, summary, outputs):
                 f"{count} sentences — alternatives and "
                 "notes break the stated shape; leave "
                 "exactly the one sentence, then finish")
+    # (c) FORMAT-ONLY reply (v1.0.43, round-28 fix 2):
+    # "Reply with a markdown table and nothing else" — the
+    # delivered surface must BE that structure, whole and
+    # alone. format-a2 wrote the exact table to scores.md
+    # and finished describing the file; the table in the
+    # artifact never reached the reply, so the stated
+    # shape was unmet on the surface the user receives.
+    # Judged on the summary (a file the task itself
+    # directed the deliverable into keeps file_text as
+    # the surface, above). A compliant structure passes
+    # untouched; prose around it, or a description of it,
+    # breaks the shape — and the carry repair then offers
+    # the produced structure itself.
+    fm = re.search(
+        r"\b(table|list|json(?: object)?)\b[^.!?\n]{0,40}?"
+        r"\bnothing else\b|\bnothing else\b[^.!?\n]{0,40}?"
+        r"\b(table|list|json(?: object)?)\b", task, re.I)
+    if fm and file_text is None:
+        kind = (fm.group(1) or fm.group(2) or "").lower()
+        lines = [ln.strip() for ln in surface.splitlines()
+                 if ln.strip()]
+        if kind.startswith("table"):
+            ok = bool(lines) and all(
+                ln.startswith("|") and ln.endswith("|")
+                for ln in lines) and any(
+                _TABLE_SEP_RE.match(ln) for ln in lines)
+            shape = "a markdown table"
+        elif kind.startswith("json"):
+            body = surface.strip()
+            ok = body.startswith("{") and body.endswith("}")
+            shape = "a JSON object"
+        else:
+            ok = bool(lines) and all(
+                _LIST_ITEM_RE.match(ln) for ln in lines)
+            shape = "a list"
+        if not ok:
+            reply_kind = {
+                "table": "table", "list": "list",
+                "json": "JSON"}.get(kind, kind)
+            return (f"the task asked for {shape} and "
+                    "nothing else, but your finish describes "
+                    "the answer instead of carrying it as "
+                    f"the reply — put {shape} itself in the "
+                    "summary, with no prose around it: "
+                    f"nothing else in your reply but the "
+                    f"{reply_kind}, then finish")
     return None
 
 
@@ -5010,7 +5114,7 @@ def degenerate_finish(state, summary, outputs, guarded=False):
             try:
                 path = sandbox.resolve_inside(
                     state["task_dir"], rel)
-                if os.path.getsize(path) > 8000:
+                if os.path.getsize(path) > 24000:
                     continue
                 with open(path, "r", errors="replace") as f:
                     content = f.read()
@@ -5430,7 +5534,7 @@ def _carry_repair_candidates(state, summary):
             continue
         try:
             path = sandbox.resolve_inside(state["task_dir"], rel)
-            if os.path.getsize(path) > 8000:
+            if os.path.getsize(path) > 24000:
                 continue
             with open(path, "r", errors="replace") as f:
                 content = f.read()
@@ -5995,6 +6099,82 @@ def _dated_listing_items(state):
             old = items.get(key)
             if old is None or (deadline and not old[1]):
                 items[key] = (title, deadline, days, host)
+        # (v1.0.43, round-28 fix 3) GENERIC DEADLINE LINE:
+        # an opened item page stating its deadline in
+        # prose ("Next deadline January 3, 2027",
+        # "Applications close 14 March 2027") is a dated
+        # item under the page's own title — the field-only
+        # shape above missed it, so held evidence carried
+        # the date as an unlabelled quote and no dated
+        # close could compose it. The date must stand in
+        # a deadline/closes phrase on the same line; a
+        # bare date on the page claims nothing.
+        if page_title:
+            for line in lines:
+                if not re.search(
+                        r"\b(deadline|closes?|closing|"
+                        r"apply by|applications? (?:close|end)|"
+                        r"submission[s]? (?:close|end|due))\b",
+                        line, re.I):
+                    continue
+                dates = _DATE_TEXT_RE.findall(line)
+                if not dates:
+                    continue
+                key = page_title.lower()
+                old = items.get(key)
+                if old is None or not old[1]:
+                    items[key] = (page_title, dates[-1],
+                                  None, host)
+                break
+    # (v1.0.43, round-28 fix 3) DATED SEARCH LISTINGS: a
+    # search listing whose own title/snippet lines carry
+    # a deadline phrase with a date is dated evidence
+    # already held — research-a's coverage close named
+    # five listings deadline-not-shown while dated
+    # listing text sat unread in the search results
+    # themselves. Only a date inside a deadline/closes
+    # phrase counts; a year in a title claims nothing.
+    search_obs = list(_observation_texts(
+        state.get("messages") or [], ("web_search",)))
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool == "web_search":
+            full = _step_result_full(s)
+            if full:
+                search_obs.append(full)
+    for obs in search_obs:
+        obs_lines = (obs or "").splitlines()
+        for i, ln in enumerate(obs_lines):
+            m = re.match(
+                r"\s*\d+[.)]\s+(.+?)\s+—\s+(https?://\S+)",
+                ln)
+            if not m:
+                continue
+            title = m.group(1).strip()
+            host = _host_of(m.group(2))
+            window = " ".join(
+                [title] + [x.strip() for x in
+                           obs_lines[i + 1:i + 3]
+                           if not re.match(
+                               r"\s*\d+[.)]\s", x)])
+            if not re.search(
+                    r"\b(deadline|closes?|closing|apply by|"
+                    r"ends? in \d+ days?)\b", window, re.I):
+                continue
+            dates = _DATE_TEXT_RE.findall(window)
+            days_m = re.search(r"\bends? in (\d+) days?\b",
+                               window, re.I)
+            if not dates and not days_m:
+                continue
+            if len(title) > 90:
+                title = title[:90].rsplit(" ", 1)[0]
+            key = title.lower()
+            old = items.get(key)
+            if old is None or (dates and not old[1]):
+                items[key] = (
+                    title, dates[-1] if dates else "",
+                    int(days_m.group(1)) if days_m else None,
+                    host)
     return list(items.values())
 
 
@@ -6827,6 +7007,20 @@ def _prose_deliverable_candidate(state):
         task_words -= _content_words(token)
     task_words -= {"read", "write", "workspace", "file",
                    "files"}
+    # (v1.0.43, battery-#3 waiting_route classes) The
+    # instruction verbs of a planning/research task are
+    # not subject matter its deliverable must repeat:
+    # planning-a3/b3 and research-a3/b3 parked
+    # waiting_route holding produced prose whose coverage
+    # was judged against "break/ordered/steps/mark/
+    # depend" style task words. Subject words still
+    # judge; the full finish gates still judge content.
+    task_words -= {"plan", "planning", "break", "ordered",
+                   "steps", "step", "mark", "depend",
+                   "depends", "dependencies", "give",
+                   "find", "list", "name", "state",
+                   "describe", "explain", "prepare",
+                   "make", "create", "draft"}
     if len(task_words) < 3:
         return None
     changed = state.get("changed_step") or {}
@@ -6837,7 +7031,7 @@ def _prose_deliverable_candidate(state):
     for rel in rels:
         try:
             path = sandbox.resolve_inside(state["task_dir"], rel)
-            if os.path.getsize(path) > 8000:
+            if os.path.getsize(path) > 24000:
                 continue
             with open(path, "r", errors="replace") as f:
                 content = f.read().strip()
@@ -6898,7 +7092,7 @@ def _combine_flag_candidate(state):
     for rel in rels:
         try:
             path = sandbox.resolve_inside(state["task_dir"], rel)
-            if os.path.getsize(path) > 8000:
+            if os.path.getsize(path) > 24000:
                 continue
             with open(path, "r", errors="replace") as f:
                 content = f.read().strip()
@@ -7450,6 +7644,232 @@ _FIELD_WORDS = set(
     "version registry names reachable".split())
 
 
+def _at_least_need(task):
+    """The N in an 'at least N' task, or None."""
+    m = re.search(
+        r"\bat least\s+(\d+|one|two|three|four|five|six|"
+        r"seven|eight|nine|ten)\b", (task or "").lower())
+    if not m:
+        return None
+    raw = m.group(1)
+    return int(raw) if raw.isdigit() else _LIMIT_WORDS.get(raw)
+
+
+def _programme_items(state):
+    """[(name, operator_host, status_line)] — named
+    programmes the OPENED evidence actually shows, for
+    an at-least-N programme/grant task (v1.0.43,
+    round-28 fix 4). research-a2 closed on held evidence
+    naming fewer than three programmes: four opened
+    pages were two directory/data pages and two pages of
+    ONE programme, so page count read as coverage while
+    programme count was one. A programme here is an
+    opened page that is not a directory/listing/data
+    page, named by its title, operated by its host, with
+    its rolling/deadline status quoted from its own
+    lines when shown. Distinct by host+name; a second
+    page of the same programme on the same host is the
+    same programme. Nothing is invented: a status no
+    line shows is labelled not shown by the caller."""
+    steps = state.get("steps") or []
+    observations = list(_observation_texts(
+        state.get("messages") or [],
+        ("browser_open", "browser_read")))
+    for st in steps:
+        tool = st.tool if hasattr(st, "tool") else st.get("tool")
+        if tool in ("browser_open", "browser_read"):
+            full = _step_result_full(st)
+            if full:
+                observations.append(full)
+    items = {}
+    for obs in observations:
+        if not obs or obs.startswith("SENTINEL DENIED"):
+            continue
+        failure = _open_failure_kind(obs)
+        if failure:
+            # Short-page exception, mirroring held
+            # evidence: a page judged empty by length
+            # whose whole text carries a date/field word
+            # is a programme page (the 68-char funding
+            # page stating its deadline); challenge
+            # bodies carry neither and stay refused.
+            if failure != "empty" or not (
+                    extract_dates(obs or "")
+                    or _content_words(obs or "")
+                    & _FIELD_WORDS):
+                continue
+        if "BROWSER_OK" not in obs and "PAGE" not in obs \
+                and "FETCH_OK" not in obs:
+            continue
+        um = re.search(r"^URL:\s*(https?://\S+)", obs, re.M) \
+            or re.search(r"(?:opened|fetched)\s+(https?://\S+)",
+                         obs)
+        url = um.group(1) if um else ""
+        host = _host_of(url) if url else ""
+        if not host:
+            continue
+        # Data files and directory/listing pages are not
+        # programmes: a JSON dump, a directory index, a
+        # search/browse page lists programmes, it is not
+        # one.
+        if re.search(r"\.(json|xml|csv|txt)(\?|$)", url, re.I):
+            continue
+        tm = re.search(r"^Title:\s*(.+?)\s*$", obs, re.M)
+        title = tm.group(1).strip() if tm else ""
+        if not title:
+            continue
+        if re.search(r"\b(directory|browse|search results|"
+                     r"listing|index of)\b", title, re.I):
+            continue
+        if re.search(r"loading opportunities|compare grants",
+                     obs, re.I):
+            continue
+        # Programme name: the title's first segment,
+        # unless that segment is a generic verb phrase
+        # ("Apply for funding") — then the host's own
+        # name segment stands ("NLnet; Apply for funding"
+        # names NLnet first already; "Apply for funding -
+        # NLnet" names it last).
+        parts = [p.strip() for p in re.split(r"\s*[;|]\s*|\s+-\s+",
+                                             title) if p.strip()]
+        name = ""
+        for part in parts:
+            if re.match(r"(apply|funding|grants?|home|"
+                        r"welcome)\b", part, re.I) \
+                    and len(parts) > 1:
+                continue
+            name = part
+            break
+        if not name:
+            name = parts[0] if parts else title
+        if re.match(r"(apply|funding|grants?|home|"
+                    r"welcome)\b", name, re.I):
+            # Generic title with no named segment: the
+            # operator host's own name stands, rather
+            # than listing "Apply for funding" as a
+            # programme.
+            label = host.split(".")[0]
+            if label == "www" and "." in host:
+                label = host.split(".")[1]
+            name = label.replace("-", " ").replace(
+                "_", " ").title() or name
+        if len(name) > 70:
+            name = name[:70].rsplit(" ", 1)[0]
+        status = ""
+        for ln in obs.splitlines():
+            ln = ln.strip()
+            tm2 = re.match(
+                r"TEXT \((?:fetch complete|fetch truncated)"
+                r"[^)]*\):\s*(.+)$", ln)
+            if tm2:
+                ln = tm2.group(1).strip()
+            if len(ln) < 8 or len(ln) > 220:
+                continue
+            if re.search(r"\b(deadline|rolling|closes?|"
+                         r"apply by|applications? (?:are|close|"
+                         r"open))\b", ln, re.I) \
+                    and (extract_dates(ln)
+                         or re.search(r"\brolling\b", ln, re.I)):
+                status = ln
+                break
+        key = (host, name.lower())
+        # Same host, same programme under a second title
+        # shape: one programme. A host running two named
+        # programmes keeps both only when the names share
+        # no substantive word.
+        dup = False
+        for (h, n) in items:
+            if h != host:
+                continue
+            shared = ({w for w in re.findall(r"[a-z]{4,}", n)}
+                      & {w for w in re.findall(
+                          r"[a-z]{4,}", name.lower())})
+            if shared:
+                dup = True
+                # Keep the richer status line.
+                if status and not items[(h, n)][2]:
+                    items[(h, n)] = (items[(h, n)][0], h,
+                                      status)
+                break
+        if not dup:
+            items[key] = (name, host, status)
+    return list(items.values())
+
+
+def _enumeration_evidence(state):
+    """Steer text for an at-least-N programme task whose
+    opened evidence names fewer than N programmes — or
+    None (v1.0.43, round-28 fix 4). The steer names the
+    shortfall and the unopened programme pages the
+    searches already returned, so gathering continues
+    toward enumeration instead of closing short. Fires
+    once (its own ledger); the held close's guard below
+    is the other half."""
+    task = state.get("task_text") or ""
+    need = _at_least_need(task)
+    if not need or need < 2:
+        return None
+    if not re.search(r"\b(programme|program|grant|fund|"
+                     r"hackathon|event)s?\b", task, re.I):
+        return None
+    if _search_count(state) < 1:
+        return None
+    programmes = _programme_items(state)
+    if len(programmes) >= need:
+        return None
+    steps = state.get("steps") or []
+    attempted = set()
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "browser_open":
+            continue
+        args = (s.args_summary if hasattr(s, "args_summary")
+                else s.get("args_summary")) or ""
+        m = _URL_RE.search(args)
+        if m:
+            attempted.add(m.group(0))
+    search_obs = list(_observation_texts(
+        state.get("messages") or [], ("web_search",)))
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool == "web_search" and _step_result_full(s):
+            search_obs.append(_step_result_full(s))
+    unopened = []
+    seen = set()
+    for obs in search_obs:
+        for ln in (obs or "").splitlines():
+            m = re.match(
+                r"\s*\d+[.)]\s+(.+?)\s+—\s+(https?://\S+)",
+                ln)
+            if m and m.group(2) not in attempted \
+                    and m.group(2) not in seen:
+                seen.add(m.group(2))
+                unopened.append((m.group(1).strip(),
+                                 m.group(2)))
+    held = "; ".join(f"{n} ({h})" for n, h, _s in programmes) \
+        or "none yet"
+    shown = "; ".join(f"{t} — {u}" for t, u in unopened[:3])
+    return (
+        f"The task asks for at least {need} named "
+        f"programmes with who runs each; your opened "
+        f"evidence names {len(programmes)} ({held}). "
+        "A directory or data page is not a programme, and "
+        "two pages of one programme are one programme. "
+        + (f"Open programme pages your searches already "
+           f"returned ({shown}), or search for more "
+           "programmes by name, and open each programme's "
+           "own page. " if shown else
+           "Search for more programmes by name and open "
+           "each programme's own page. ")
+        + "Finish only when at least "
+        f"{need} named programmes stand in opened "
+        "evidence with operator and rolling/deadline "
+        "status as shown — or, if the wall truly closes, "
+        "finish naming what you hold and the shortfall "
+        "plainly. Never invent a programme, operator or "
+        "deadline no opened page shows.")
+
+
 def _held_evidence_candidate(state, earned_only=False):
     """(summary, outputs) closing on evidence already
     opened, or None (v1.0.37, battery-#2 fix 4):
@@ -7517,8 +7937,14 @@ def _held_evidence_candidate(state, earned_only=False):
                        or state.get("coverage_steered"))
         earned = bool(repeats) or failed_since_load >= 2 \
             or (steered and failed_since_load >= 1)
+        # Repeat/stall earning is a run looping or blocked
+        # on its evidence; pressure earning below is a run
+        # still gathering successfully against latency.
+        # The programme guard distinguishes them.
+        hard_earned = earned
     else:
         earned = True
+        hard_earned = True
     task_words = {w for w in _content_words(task)
                   if len(w) > 3}
     per_url = {}
@@ -7708,6 +8134,46 @@ def _held_evidence_candidate(state, earned_only=False):
         verdict = ("That claim is false: the licence "
                    "text itself was opened and shows a "
                    "licence. ")
+    # (v1.0.43, round-28 fix 4) PROGRAMME ENUMERATION
+    # COMPOSITION + GUARD: an at-least-N programme task
+    # closes as an enumeration of the named programmes
+    # held (name, operator host, status as shown), not
+    # as quoted page fragments. Mid-run, a pressure-
+    # earned close is not earned while enumeration is
+    # short and the wall still allows gathering (under
+    # eight minutes elapsed) — research-a2 closed at
+    # 300s naming one
+    # programme against a three-programme criterion.
+    # At a stop path, or deep in the wall, the honest
+    # enumeration lands with the shortfall named.
+    need = _at_least_need(task)
+    if need and re.search(
+            r"\b(programme|program|grant|fund)s?\b",
+            task, re.I):
+        programmes = _programme_items(state)
+        if programmes:
+            if earned_only and not hard_earned \
+                    and len(programmes) < need \
+                    and _elapsed_seconds(state) < 480:
+                return None
+            lines = []
+            for name, host, status in programmes[:6]:
+                lines.append(
+                    f"- {name} — run by {host}; "
+                    + (f'"{status}"' if status else
+                       "rolling/deadline status not shown "
+                       "on the page opened"))
+            short = ""
+            if len(programmes) < need:
+                short = (f"\nThat is {len(programmes)} of "
+                         f"the at least {need} asked for — "
+                         "the shortfall is named, not "
+                         "filled with invented programmes.")
+            return ("Programmes named in the pages I "
+                    "opened:\n" + "\n".join(lines) + short
+                    + "\nOnly programmes, operators and "
+                      "statuses the opened pages show are "
+                      "claimed.", [])
     return (verdict + "From the pages I opened: "
             + ". ".join(parts)
             + ". That is what the opened pages themselves "
@@ -9074,6 +9540,12 @@ class TaskLoop:
             # bounce ledger rides the checkpoint too.
             "format_bounces": state.get(
                 "format_bounces", 0),
+            "plan": state.get("plan", []),
+            "plan_bounces": state.get("plan_bounces", 0),
+            "report_write_failed": state.get(
+                "report_write_failed", False),
+            "enumeration_steered": state.get(
+                "enumeration_steered", False),
             "narration_repairs": state.get(
                 "narration_repairs", 0),
             # v1.0.18: the verify steer (class 5), the
@@ -9212,6 +9684,11 @@ class TaskLoop:
             "degenerate_bounces": 0, "narration_repairs": 0,
             # v1.0.42 ledger (round-27 mechanical gates).
             "format_bounces": 0,
+            # v1.0.43 false-completion gate: recorded plan,
+            # its bounce ledger, and the report-write flag.
+            "plan": [], "plan_bounces": 0,
+            "report_write_failed": False,
+            "enumeration_steered": False,
             # v1.0.18 ledgers (classes 1 + 2 + 5 + 7).
             "verify_steered": False, "premise_steered": False,
             "no_call_texts": [],
@@ -9308,6 +9785,16 @@ class TaskLoop:
                 "degenerate_bounces", 0),
             "format_bounces": snap.get(
                 "format_bounces", 0),
+            # v1.0.43: the recorded plan rides the
+            # checkpoint, deduped on resume — resume
+            # continues it, never re-plans from scratch.
+            "plan": planstate.dedupe(
+                snap.get("plan") or [])[0],
+            "plan_bounces": snap.get("plan_bounces", 0),
+            "report_write_failed": snap.get(
+                "report_write_failed", False),
+            "enumeration_steered": snap.get(
+                "enumeration_steered", False),
             "narration_repairs": snap.get(
                 "narration_repairs", 0),
             # v1.0.18 ledgers; pre-1.0.18 checkpoints simply
@@ -9436,6 +9923,46 @@ class TaskLoop:
                     "summary, or args carrying only an error "
                     "payload, is not a result: do the work, "
                     "then finish with the summary."), None, None
+        # (v1.0.43) FALSE-COMPLETION GATE: completion only
+        # at zero open plan items with the final report
+        # delivered and no failed report write standing —
+        # never on a file write, checkpoint or budget
+        # boundary. Two bounces naming the remaining work;
+        # a third finish over open items parks honestly
+        # with the remaining list. The deterministic close
+        # never spends the ledger: a candidate over open
+        # items simply does not land.
+        plan_failures = planstate.completion_failures(
+            state.get("plan") or [], summary,
+            report_delivered=True,
+            report_write_failed=bool(
+                state.get("report_write_failed")))
+        # report_missing is the empty-summary rule above;
+        # the gate here is open items + failed report write.
+        plan_failures = [f for f in plan_failures
+                         if f[0] in ("subgoals_open",
+                                     "report_write_failed")]
+        if plan_failures:
+            detail = "; ".join(
+                f"{check} — {text}"
+                for check, text in plan_failures)
+            if count_offence and state.get(
+                    "plan_bounces", 0) >= 2:
+                return None, None, (
+                    "the finish still claims completion "
+                    "over unfinished plan work: " + detail
+                    + ". " + planstate.remaining_text(
+                        state.get("plan") or []))
+            if count_offence:
+                state["plan_bounces"] = state.get(
+                    "plan_bounces", 0) + 1
+            return ("this finish claims completion, but "
+                    + detail + ". Continue the open items, "
+                    "or drop an item only as a true "
+                    "duplicate, destructive or unsafe with "
+                    "the reason stated in a plan_note, then "
+                    "finish with the final report itself.",
+                    None, None)
         # (v1.0.42, round-27 fixes 1+4) MECHANICAL GATES,
         # ahead of the degenerate verdict so the bounce
         # names the recountable defect: a converted table
@@ -10502,6 +11029,18 @@ class TaskLoop:
                       "call as plain text."})
                 self._checkpoint(state)
                 return
+        # (v1.0.43, round-28 fix 4) Programme enumeration
+        # before any coverage/held close: an at-least-N
+        # programme task short of N named programmes is
+        # steered to gather, naming the shortfall.
+        if not state.get("enumeration_steered"):
+            enumeration = _enumeration_evidence(state)
+            if enumeration:
+                state["enumeration_steered"] = True
+                messages.append({"role": "user",
+                                 "content": enumeration})
+                self._checkpoint(state)
+                return
         # (v1.0.35, round-20 fix 5) Dated coverage first:
         # dated items held, or unopened listing pages,
         # steer before the honest coverage close.
@@ -11059,13 +11598,30 @@ class TaskLoop:
                 and not state.get("resume_steered") and messages:
             state["resume_steered"] = True
             made = ", ".join(state.get("produced", [])) or "none recorded"
-            messages.append({"role": "user", "content":
-                "This run was interrupted and has now resumed. "
-                f"Work products already in the sandbox from the "
-                f"earlier steps: {made}. If the task is "
-                "complete, call finish NOW — do not redo "
-                "finished work. Otherwise continue from the "
-                "trace."})
+            # (v1.0.43) A resumed run with open plan items
+            # CONTINUES them — it never re-plans from
+            # scratch (the plan-explosion mechanism) and
+            # never declares finished over open work.
+            remaining = planstate.remaining_text(
+                state.get("plan") or [])
+            if remaining:
+                messages.append({"role": "user", "content":
+                    "This run was interrupted and has now "
+                    "resumed. Work products already in the "
+                    f"sandbox from the earlier steps: {made}. "
+                    "Re-read the recorded plan and continue "
+                    "its open items — do not re-plan from "
+                    "scratch, do not duplicate sub-goals, "
+                    "and do not finish while items remain "
+                    f"open. {remaining}"})
+            else:
+                messages.append({"role": "user", "content":
+                    "This run was interrupted and has now resumed. "
+                    f"Work products already in the sandbox from the "
+                    f"earlier steps: {made}. If the task is "
+                    "complete, call finish NOW — do not redo "
+                    "finished work. Otherwise continue from the "
+                    "trace."})
             self._checkpoint(state)
         # TASK-PREMISE WEEKDAY STEER (v1.0.18, class 7): a
         # task whose own text names a weekday the calendar
@@ -12257,7 +12813,20 @@ class TaskLoop:
                                           task_dir, task_id, steps,
                                           provider=reply.get("provider"))
                     break
-                obs = tasktools.execute(name, args, task_dir)
+                if name == "plan_note":
+                    # (v1.0.43) The plan lands on the record
+                    # itself, deduped, drops judged by the
+                    # false-completion rules.
+                    state["plan"], obs = \
+                        planstate.apply_plan_note(
+                            state.get("plan") or [], args)
+                else:
+                    obs = tasktools.execute(name, args, task_dir)
+                    if name == "write_file":
+                        # A failed report/file write blocks
+                        # completion until a write succeeds.
+                        state["report_write_failed"] = \
+                            obs.startswith("error:")
                 if name == "browser_open":
                     state["browser_open_spent"] = float(
                         browsertools.context().get(
@@ -12274,6 +12843,28 @@ class TaskLoop:
                 # — the numbering changed_step is judged in.
                 self._refresh_produced(state, len(steps))
                 self._observe(messages, c, obs)
+                # (v1.0.43) PLANNING INTERVAL, host mirror of
+                # the device cadence: a long run records its
+                # plan every 8 tool steps, so completion is
+                # judged against recorded open work, never
+                # declared over it. Short tasks never see it.
+                tool_steps = sum(
+                    1 for s in steps if s.kind == "tool")
+                if name != "plan_note" and tool_steps > 0 \
+                        and tool_steps % 8 == 0:
+                    messages.append({"role": "user", "content":
+                        "PLANNING CHECKPOINT: before your next "
+                        "action, call plan_note with "
+                        "{\"facts\": \"what is now known/done\", "
+                        "\"subgoals\": [\"remaining sub-goal\", "
+                        "...], \"done\": [\"sub-goal now "
+                        "complete\", ...], \"dropped\": "
+                        "[\"sub-goal — duplicate/destructive/"
+                        "unsafe: reason\", ...]}. Record the "
+                        "plan as it stands; do not re-plan "
+                        "from scratch or duplicate sub-goals. "
+                        "Then continue the next open item."})
+                    sync()
 
             if finished is None:
                 # (v1.0.26, fix 6) A verified artifact closes

@@ -7,7 +7,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="@color/lille_bg"
     android:orientation="vertical"
     android:padding="16dp">
 
@@ -31,26 +31,40 @@
             android:src="@drawable/mascot_idle"
             android:contentDescription="@string/app_name"
             android:scaleType="centerCrop" />
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="8dp"
-            android:text="@string/app_name"
-            android:textColor="#F5EFE7"
-            android:textSize="17sp" />
+            android:orientation="vertical">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_name"
+                android:textColor="@color/lille_text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+            <!-- Textual state line (v1.0.43 header/a11y):
+                 state never lives only in a dot. -->
+            <TextView
+                android:id="@+id/headerState"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/lille_text_muted"
+                android:textSize="12sp" />
+        </LinearLayout>
         <ImageButton
             android:id="@+id/chatsButton"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_icon_button"
             android:contentDescription="@string/chats"
             android:padding="9dp"
             android:src="@drawable/ic_chats" />
         <ImageButton
             android:id="@+id/newChatButton"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_icon_button"
             android:contentDescription="@string/new_chat"
@@ -58,22 +72,22 @@
             android:src="@drawable/ic_new_chat" />
         <ImageButton
             android:id="@+id/settingsButton"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_icon_button"
             android:contentDescription="@string/settings"
             android:padding="9dp"
             android:src="@drawable/ic_settings" />
-        <Button
+        <ImageButton
             android:id="@+id/menuButton"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_icon_button"
-            android:text="⋯"
-            android:textColor="#E8E2D9"
-            android:textSize="15sp" />
+            android:contentDescription="More actions"
+            android:padding="12dp"
+            android:src="@drawable/ic_overflow" />
     </LinearLayout>
 
     <!-- Wallet card (v1.0.1): her companion wallet lives
@@ -95,14 +109,14 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Lille's wallet"
-            android:textColor="#B8B0A4"
+            android:textColor="@color/lille_text_muted"
             android:textSize="12sp" />
         <TextView
             android:id="@+id/walletCardText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:textColor="#F5EFE7"
+            android:textColor="@color/lille_text_primary"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -127,7 +141,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#F5EFE7"
+            android:textColor="@color/lille_text_primary"
             android:textSize="14sp" />
 
         <Button
@@ -179,7 +193,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:textColor="#F5EFE7"
+                android:textColor="@color/lille_text_primary"
                 android:textSize="13sp" />
             <!-- Panel controls (v1.0.3): small tonal icon
                  buttons in the shared menu language — no
@@ -223,7 +237,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="8dp"
-            android:textColor="#B9B0A2"
+            android:textColor="@color/lille_text_muted"
             android:textSize="13sp"
             android:visibility="gone" />
         <FrameLayout
@@ -248,7 +262,7 @@
         android:paddingTop="7dp"
         android:paddingEnd="12dp"
         android:paddingBottom="7dp"
-        android:textColor="#E8E2D9"
+        android:textColor="@color/lille_text_secondary"
         android:textSize="12.5sp"
         android:visibility="gone" />
 
@@ -275,7 +289,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="8dp"
-            android:textColor="#F5EFE7"
+            android:textColor="@color/lille_text_primary"
             android:textSize="13sp" />
         <Button
             android:id="@+id/clearAttachmentButton"
@@ -300,7 +314,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#F5EFE7"
+            android:textColor="@color/lille_text_primary"
             android:textSize="13sp" />
         <Button
             android:id="@+id/clearQuoteButton"
@@ -308,6 +322,21 @@
             android:layout_height="wrap_content"
             android:text="@string/remove" />
     </LinearLayout>
+
+    <!-- Latest pill (v1.0.43 scroll honesty): shown when
+         new content lands while scrolled up; tap returns
+         to the bottom. Scroll is never yanked. -->
+    <Button
+        android:id="@+id/latestPill"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_card"
+        android:text="↓ Latest"
+        android:textAllCaps="false"
+        android:textColor="@color/lille_primary_text"
+        android:visibility="gone" />
 
     <!-- Composer: pill field with integrated icon buttons.
          Touch targets are 48dp; contentDescriptions carry the
@@ -342,8 +371,8 @@
             android:paddingTop="10dp"
             android:paddingEnd="16dp"
             android:paddingBottom="10dp"
-            android:textColor="#F5EFE7"
-            android:textColorHint="#8A8378" />
+            android:textColor="@color/lille_text_primary"
+            android:textColorHint="@color/lille_text_muted" />
         <ImageButton
             android:id="@+id/sendButton"
             android:layout_width="48dp"

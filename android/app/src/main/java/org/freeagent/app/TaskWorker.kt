@@ -233,6 +233,19 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         // ChatTaskLink). Waiting states compose nothing — the
         // re-schedule below is their whole story.
         ChatTaskReporter(applicationContext).deliver(taskId, finalState)
+        // Phone notifications (v1.0.43): finish / failure /
+        // blocked, once per event, tap opens the chat.
+        // LilleNotify.shouldNotify refuses a completion
+        // without gate evidence + delivered report — a
+        // false completion never notifies. The record is
+        // re-read so a downgraded completion notifies as
+        // blocked, not finished.
+        TaskStore(applicationContext).get(taskId)?.let { settled ->
+            LilleNotify.notifySettled(
+                applicationContext, settled,
+                settled.optString("state")
+            )
+        }
         if (TaskStates.isWaiting(finalState)) {
             // Schedule the next run at the record's own
             // nextRetryAt — the earliest moment a route can

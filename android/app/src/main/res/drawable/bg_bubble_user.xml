@@ -1,12 +1,8 @@
-<!-- The user's message bubble (v0.10 UI polish): Bitcoin-orange
-     gradient — the glossy accent, matching Fluid's identity. -->
+<!-- User bubble (v1.0.43 tokens): flat deep-orange tint;
+     bright orange reserved for action/state. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <gradient
-        android:startColor="#FFB84D"
-        android:centerColor="#F7931A"
-        android:endColor="#DE7F04"
-        android:angle="270" />
+    <solid android:color="@color/lille_user_bubble" />
     <corners
         android:topLeftRadius="18dp"
         android:topRightRadius="18dp"

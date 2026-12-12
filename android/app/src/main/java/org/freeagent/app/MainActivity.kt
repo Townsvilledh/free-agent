@@ -202,6 +202,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sendButton: ImageButton
     private lateinit var attachButton: ImageButton
     private lateinit var headerMascot: ImageView
+    private lateinit var headerState: TextView
+    private lateinit var latestPill: Button
+    private var mascotBreath: android.animation.ValueAnimator? = null
+    private var lastPaintMs = 0L
 
     /** The RENDERED chat's live reply bubble — the one
      *  replaceCurrentReply rewrites as an answer streams in.
@@ -426,6 +430,21 @@ class MainActivity : AppCompatActivity() {
         sendButton = findViewById(R.id.sendButton)
         attachButton = findViewById(R.id.attachButton)
         headerMascot = findViewById(R.id.headerMascot)
+        headerState = findViewById(R.id.headerState)
+        latestPill = findViewById(R.id.latestPill)
+        latestPill.setOnClickListener {
+            latestPill.visibility = View.GONE
+            scrollView.post {
+                scrollView.fullScroll(View.FOCUS_DOWN)
+            }
+        }
+        // Mascot tap: small playful response (decided).
+        headerMascot.setOnClickListener {
+            LilleMotion.mascotTap(this, headerMascot)
+        }
+        LilleMotion.pressScale(sendButton, 0.94f)
+        maybeRequestNotificationPermission()
+        openNotificationChat(intent)
         defaultHint = input.hint ?: ""
         attachmentBar = findViewById(R.id.attachmentBar)
         attachmentThumb = findViewById(R.id.attachmentThumb)
@@ -537,6 +556,7 @@ class MainActivity : AppCompatActivity() {
         uiAlive = true
         activeChatId = chatStore.ensureActiveChat()
         renderChat(activeChatId)
+        openNotificationChat(intent)
         mainHandler.postDelayed(panelTick, 3_000)
     }
 
@@ -552,10 +572,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Notification deep-link (v1.0.43): tap opens the
+     *  relevant chat. */
+    private fun openNotificationChat(
+        incoming: android.content.Intent?
+    ) {
+        val chatId = incoming?.getStringExtra(
+            LilleNotify.EXTRA_CHAT_ID
+        ) ?: return
+        if (chatId.isEmpty() || !::chatStore.isInitialized) {
+            return
+        }
+        chatStore.setActive(chatId)
+        renderChat(chatId)
+    }
+
+    /** Notification permission, asked once in context
+     *  (first open after this build); declined = stop
+     *  asking — the in-chat reports still carry every
+     *  event. */
+    private fun maybeRequestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val prefs = getSharedPreferences(
+            "lille_notify", MODE_PRIVATE
+        )
+        if (prefs.getBoolean("permission_asked", false)) {
+            return
+        }
+        if (checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager
+                .PERMISSION_GRANTED
+        ) {
+            return
+        }
+        prefs.edit().putBoolean("permission_asked", true)
+            .apply()
+        requestPermissions(
+            arrayOf(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ), 4301
+        )
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureInviteLink(intent)
+        openNotificationChat(intent)
         // Returning from the chat list (CLEAR_TOP reuses this
         // instance): the active chat may have changed.
         if (::chatStore.isInitialized) {
@@ -734,7 +798,44 @@ class MainActivity : AppCompatActivity() {
         val flight = flights[chatId]
         val waiting = flight?.queue?.waitingCount ?: 0
         val userBubbles = mutableListOf<Pair<TextView, String>>()
+        var lastMinute = -1L
+        var lastDay = ""
         for ((index, m) in messages.withIndex()) {
+            // Date pill + grouped timestamps (v1.0.43):
+            // a pill when the day changes, a time meta
+            // when the minute changes; unknown times
+            // (older records) show neither.
+            val ts = m.optLong("ts", 0L)
+            if (ts > 0L) {
+                val day = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd", java.util.Locale.getDefault()
+                ).format(java.util.Date(ts))
+                if (day != lastDay) {
+                    lastDay = day
+                    val pill = TextView(this)
+                    pill.text = java.text.SimpleDateFormat(
+                        "EEE d MMM yyyy",
+                        java.util.Locale.getDefault()
+                    ).format(java.util.Date(ts))
+                    pill.textSize = 12f
+                    pill.setTextColor(
+                        Color.parseColor("#ADA294")
+                    )
+                    pill.setBackgroundResource(
+                        R.drawable.bg_card
+                    )
+                    pill.setPadding(dp(10), dp(4), dp(10), dp(4))
+                    val pp = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    pp.gravity = Gravity.CENTER_HORIZONTAL
+                    pp.topMargin = dp(8)
+                    pp.bottomMargin = dp(4)
+                    pill.layoutParams = pp
+                    transcript.addView(pill)
+                }
+            }
             val role = m.optString("role")
             val display = if (m.has("display")) m.optString("display")
                 else m.optString("content")
@@ -764,7 +865,16 @@ class MainActivity : AppCompatActivity() {
                     "\n(Tap for the step list)"
                 }
             }
-            val bubble = appendLine(if (role == "user") "You" else "Lille", shown)
+            val bubble = appendLine(
+                if (role == "user") "You" else "Lille",
+                collapseRepeatedLines(shown)
+            )
+            if (ts > 0L && ts / 60_000L != lastMinute) {
+                lastMinute = ts / 60_000L
+                appendTimestamp(
+                    ts, if (role == "user") "You" else "Lille"
+                )
+            }
             bubble.setOnLongClickListener {
                 showMessageMenu(chatId, index, role, display, bubble)
                 true
@@ -839,7 +949,7 @@ class MainActivity : AppCompatActivity() {
                         stitch(flight.carry, flight.partial)
                     ) ?: flight.statusText
                 flight.statusText != null -> flight.statusText!!
-                flight.replyOpen -> "…thinking"
+                flight.replyOpen -> "Lille is working…"
                 else -> null
             }
             if (liveText != null) {
@@ -850,35 +960,188 @@ class MainActivity : AppCompatActivity() {
                 attachLiveMenu(chatId, bubble)
             }
         }
+        // Secure credential card (v1.0.43): a task parked
+        // on request_credential renders its card in this
+        // thread. Submit writes straight to the vault;
+        // chat receives only the receipt line. Cancel
+        // leaves the not-saved line. Either way the task
+        // resumes and continues honestly.
+        for (task in allTasks) {
+            if (task.optString(ChatTaskLink.ORIGIN_FIELD) != chatId) {
+                continue
+            }
+            if (task.optString("state") != TaskStates.PAUSED) {
+                continue
+            }
+            val req = CredentialBox.pendingRequest(task)
+                ?: continue
+            val (service, kind) = req
+            val taskId = task.optString("id")
+            transcript.addView(
+                CredentialBox.buildCard(
+                    this, service, kind,
+                    onSubmit = { username, secret ->
+                        val receipt = CredentialBox.submit(
+                            this, service, kind,
+                            username, secret
+                        )
+                        if (receipt != null) {
+                            settleCredentialRequest(
+                                chatId, taskId, receipt,
+                                service, kind, saved = true
+                            )
+                        } else {
+                            Toast.makeText(
+                                this,
+                                "Could not save securely — " +
+                                    "nothing was stored.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            renderChat(chatId)
+                        }
+                    },
+                    onCancel = {
+                        settleCredentialRequest(
+                            chatId, taskId,
+                            CredentialBox.receiptLine(
+                                service, kind, saved = false
+                            ),
+                            service, kind, saved = false
+                        )
+                    }
+                )
+            )
+        }
         if (messages.isEmpty() && (flight == null || !flight.queue.inFlight)) {
-            appendGreeting()
+            appendEmptyState(chatId)
         }
         renderedMtime = chatStore.lastModified()
         updateComposerState()
         refreshBrowserPanel()
     }
 
-    /** The first-run greeting. Transient — never stored, so
-     *  a chat's saved history is purely what the user and
-     *  Lille actually said. */
-    private fun appendGreeting() {
-        val freshWorld = chatStore.chatCount() <= 1 && chatStore.isEmpty()
+    /** Empty chat (v1.0.43): scope line + packaged-job
+     *  cards. The greeting documentation is deleted —
+     *  scope in one line, jobs as tappable cards, mascot
+     *  rationed to the header. Transient, never stored. */
+    private fun appendEmptyState(chatId: String) {
         appendLine(
             "Lille",
-            "Ready — free keyless brain, no account, no API key needed. " +
+            "Ready — free keyless brain, no account, no " +
+                "API key needed" +
                 (fluidIdentity?.let {
-                    "Connected with your Fluid name @${it.username}. "
+                    ", connected as @${it.username}"
                 } ?: "") +
-                "Optional: your OWN free API keys (Groq, Gemini, Cerebras, " +
-                "OpenRouter, AgentRouter) can be added in Settings → Your API " +
-                "keys (encrypted vault) — never required, never shared." +
-                if (freshWorld) {
-                    "\n\nReinstalling, or on a new phone? Settings → Backup & " +
-                        "restore can bring your previous chats and tasks back."
-                } else {
-                    ""
-                }
+                ". Give me a job, or start with one of these:"
         )
+        val jobs = listOf(
+            "Research a topic and report with sources" to
+                "Research a topic for me and report back " +
+                "with sources.",
+            "Check a price from two sources" to
+                "What is the price of Bitcoin in USD " +
+                "right now? Check more than one source.",
+            "Plan a multi-step job" to
+                "Break a job I describe into ordered " +
+                "steps and work through them.",
+            "Watch a page for changes" to
+                "Watch a page for me and tell me when " +
+                "it changes."
+        )
+        for ((label, prompt) in jobs) {
+            val card = TextView(this)
+            card.text = label
+            card.textSize = 14f
+            card.setTextColor(Color.parseColor("#F5EFE7"))
+            card.setBackgroundResource(R.drawable.bg_card)
+            card.setPadding(dp(14), dp(12), dp(14), dp(12))
+            card.minHeight = dp(48)
+            card.contentDescription = "Start job: $label"
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            params.topMargin = dp(6)
+            card.layoutParams = params
+            card.setOnClickListener {
+                input.setText(prompt)
+                input.setSelection(prompt.length)
+                updateComposerState()
+            }
+            LilleMotion.pressScale(card, 0.99f)
+            transcript.addView(card)
+        }
+    }
+
+    /** Specimen fix (v1.0.43): repeated identical lines
+     *  collapse at render with a count — one counted
+     *  line, never a repeated-line wall. Stored text is
+     *  untouched. */
+    private fun collapseRepeatedLines(text: String): String {
+        val lines = text.split("\n")
+        if (lines.size < 4) return text
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            var j = i + 1
+            while (j < lines.size && lines[j] == lines[i] &&
+                lines[i].isNotBlank()
+            ) {
+                j++
+            }
+            val count = j - i
+            if (count >= 3) {
+                out.add(
+                    lines[i] + " · ×" + count +
+                        " — looks repeated, showing once"
+                )
+            } else {
+                repeat(count) { out.add(lines[i]) }
+            }
+            i = j
+        }
+        return out.joinToString("\n")
+    }
+
+    /** Settle a credential request: receipt line into
+     *  chat (never the value), request cleared, task
+     *  resumed with the outcome named in its messages. */
+    private fun settleCredentialRequest(
+        chatId: String, taskId: String, receipt: String,
+        service: String, kind: String, saved: Boolean
+    ) {
+        chatStore.appendMessage(chatId, "assistant", receipt)
+        val store = TaskStore(this)
+        store.update(taskId) { rec ->
+            rec.remove(CredentialBox.REQUEST_FIELD)
+            rec.remove(PlanAct.APPROVAL_KIND_FIELD)
+            rec.remove(PlanAct.APPROVAL_DETAIL_FIELD)
+            val msgs = rec.optJSONArray("messages")
+                ?: org.json.JSONArray()
+            val key = CredentialBox.vaultKeyFor(service, kind)
+            msgs.put(
+                org.json.JSONObject().put("role", "user").put(
+                    "content",
+                    if (saved) {
+                        "Credential card settled: $receipt " +
+                            "Use vault_key $key with " +
+                            "browser_type_secret where the " +
+                            "value is needed; you never see " +
+                            "the value. Continue the task."
+                    } else {
+                        "Credential card settled: $receipt " +
+                            "Continue honestly without it, " +
+                            "or finish naming the blocked " +
+                            "step. Never ask for the secret " +
+                            "in chat text."
+                    }
+                )
+            )
+            rec.put("messages", msgs)
+        }
+        TaskWorker.enqueueForced(this, taskId)
+        renderedMtime = chatStore.lastModified()
+        renderChat(chatId)
     }
 
     // ---------- attachments ----------
@@ -1061,7 +1324,7 @@ class MainActivity : AppCompatActivity() {
             flight.partial.isNotEmpty() || flight.carry.isNotEmpty() ->
                 stitch(flight.carry, flight.partial)
             flight.statusText != null -> flight.statusText!!
-            flight.replyOpen -> "…thinking"
+            flight.replyOpen -> "Lille is working…"
             else -> ""
         }
     }
@@ -3185,6 +3448,32 @@ class MainActivity : AppCompatActivity() {
                 MascotStates.drawableName(mascot), "drawable", packageName
             )
         )
+        // Textual state line + mascot description follow
+        // the state (v1.0.43 header/a11y floor); antenna
+        // breath loops only while working/waiting and
+        // motion allows — never in background.
+        val stateText = when {
+            flight?.waiting == true -> "Waiting on a route…"
+            busy -> "Working…"
+            else -> "Ready"
+        }
+        if (::headerState.isInitialized) {
+            headerState.text = stateText
+        }
+        headerMascot.contentDescription = "Lille — $stateText"
+        if (busy) {
+            if (mascotBreath == null) {
+                LilleMotion.mascotSwap(this, headerMascot)
+                mascotBreath =
+                    LilleMotion.antennaBreath(this, headerMascot)
+            }
+        } else {
+            mascotBreath?.cancel()
+            mascotBreath = null
+            headerMascot.scaleX = 1f
+            headerMascot.scaleY = 1f
+            headerMascot.alpha = 1f
+        }
     }
 
     /** Delayed work Stop must be able to cancel (pacing gate,
@@ -3719,6 +4008,43 @@ class MainActivity : AppCompatActivity() {
                                         // Mirror the partial so Stop can
                                         // keep it, honestly marked.
                                         flight.partial = chunk
+                                        // Streaming paint in
+                                        // chunks (v1.0.43):
+                                        // partials paint at
+                                        // most every 120ms,
+                                        // caret/status honest,
+                                        // scroll never yanked
+                                        // (scrollToBottom).
+                                        val nowPaint =
+                                            System.currentTimeMillis()
+                                        if (nowPaint - lastPaintMs >= 120) {
+                                            lastPaintMs = nowPaint
+                                            val shown = IntentContract
+                                                .displayText(
+                                                    stitch(carry, chunk)
+                                                )
+                                            if (shown != null) {
+                                                mainHandler.post {
+                                                    if (chatId ==
+                                                        renderedChatId &&
+                                                        uiAlive
+                                                    ) {
+                                                        val bubble =
+                                                            liveBubble
+                                                        if (bubble != null &&
+                                                            bubble.parent ===
+                                                            transcript
+                                                        ) {
+                                                            bubble.text =
+                                                                styledText(
+                                                                    shown + " ▌"
+                                                                )
+                                                            scrollToBottom()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } catch (e: Exception) {
                                         // keep-alive / non-delta line: ignore
                                     }
@@ -4365,9 +4691,21 @@ class MainActivity : AppCompatActivity() {
      *  dark warm surfaces hugging the left; the user's are
      *  glossy Bitcoin-orange hugging the right, dark text on
      *  the orange for contrast. */
-    private fun appendLine(who: String, text: String): TextView {
+    private fun appendLine(
+        who: String, text: String, animate: Boolean = false
+    ): TextView {
         val bubble = TextView(this)
         bubble.text = styledText(text)
+        // Links tappable (v1.0.43): web URLs open; the
+        // long-press menu still owns Copy/Share.
+        android.text.util.Linkify.addLinks(
+            bubble, android.text.util.Linkify.WEB_URLS
+        )
+        bubble.movementMethod =
+            android.text.method.LinkMovementMethod.getInstance()
+        bubble.setLinkTextColor(
+            Color.parseColor("#FFB25E")
+        )
         // v1.0.6 (supersedes the v0.12.2 selectable default):
         // bubbles are NOT selectable. On-device proof
         // (2026-11-27): a selectable TextView swallows the
@@ -4380,7 +4718,7 @@ class MainActivity : AppCompatActivity() {
         // bubble (ChatBubbleSelectionTest pins the source).
         // Copy in the menu is how text leaves a bubble.
         bubble.setTextIsSelectable(false)
-        bubble.textSize = 15f
+        bubble.textSize = 16f
         bubble.setPadding(dp(14), dp(9), dp(14), dp(9))
         val params = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -4390,7 +4728,10 @@ class MainActivity : AppCompatActivity() {
         params.bottomMargin = dp(3)
         if (who == "You") {
             bubble.setBackgroundResource(R.drawable.bg_bubble_user)
-            bubble.setTextColor(Color.parseColor("#1A1206"))
+            // Deep-orange tint carries primary text
+            // (v1.0.43 decision); bright orange is
+            // action/state only.
+            bubble.setTextColor(Color.parseColor("#F5EFE7"))
             params.gravity = Gravity.END
             params.marginStart = dp(48)
         } else {
@@ -4401,6 +4742,7 @@ class MainActivity : AppCompatActivity() {
         }
         bubble.layoutParams = params
         transcript.addView(bubble)
+        if (animate) LilleMotion.enter(this, bubble)
         scrollToBottom()
         return bubble
     }
@@ -4408,7 +4750,50 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    /** Scroll honesty (v1.0.43): follow new content only
+     *  when already near the bottom; scrolled up, show
+     *  the Latest pill instead of yanking the reader. */
     private fun scrollToBottom() {
-        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+        scrollView.post {
+            val child = scrollView.getChildAt(0)
+            val bottom = (child?.height ?: 0) -
+                scrollView.height - scrollView.scrollY
+            if (bottom <= dp(240)) {
+                scrollView.fullScroll(View.FOCUS_DOWN)
+                if (::latestPill.isInitialized) {
+                    latestPill.visibility = View.GONE
+                }
+            } else if (::latestPill.isInitialized) {
+                latestPill.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /** Timestamp meta line under a bubble (v1.0.43):
+     *  grouped by minute in renderChat; unknown times
+     *  (pre-1.0.43 messages) show nothing. */
+    private fun appendTimestamp(ts: Long, who: String) {
+        if (ts <= 0L) return
+        val fmt = java.text.SimpleDateFormat(
+            "HH:mm", java.util.Locale.getDefault()
+        )
+        val meta = TextView(this)
+        meta.text = fmt.format(java.util.Date(ts))
+        meta.textSize = 12f
+        meta.setTextColor(Color.parseColor("#ADA294"))
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        params.gravity = if (who == "You") {
+            Gravity.END
+        } else {
+            Gravity.START
+        }
+        params.marginStart = dp(14)
+        params.marginEnd = dp(14)
+        meta.layoutParams = params
+        meta.contentDescription = "Sent at ${meta.text}"
+        transcript.addView(meta)
     }
 }

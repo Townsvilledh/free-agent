@@ -670,7 +670,10 @@ object TaskTools {
     val ALL_TOOL_NAMES: Set<String> =
         BROWSER_FAMILY + NOTE_FAMILY + CALENDAR_FAMILY +
             MAIL_FAMILY + MEMORY_FAMILY +
-            setOf("finish", "propose_plan")
+            setOf(
+                "finish", "propose_plan", "plan_note",
+                "request_credential"
+            )
 
     /** Which executor a tool call belongs to, for a task
      *  whose browser tools are [browserActive]. The X lane

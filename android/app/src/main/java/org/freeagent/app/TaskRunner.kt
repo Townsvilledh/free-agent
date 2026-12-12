@@ -117,7 +117,8 @@ class TaskRunner(private val context: Context) {
             "```json\n{\"tool\": \"write_note\", \"args\": {\"path\": \"note.txt\", \"content\": \"...\"}}\n```\n" +
             "Tools: write_note{path,content}, read_note{path}, list_notes{}, web_search{query}, " +
             "memory_read{}, memory_write{block,fact}, memory_search{query}, " +
-            "plan_note{facts,subgoals,done,dropped}, finish{summary, outputs}. " +
+            "plan_note{facts,subgoals,done,dropped}, request_credential{service,kind}, finish{summary, outputs}. " +
+            "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat and the value goes to secure storage; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "All files are notes inside the app sandbox; use relative paths. " +
             "When fully done, call finish and list produced notes in outputs. Never invent tool results. " +
             SelfFacts.promptLine()
@@ -152,7 +153,8 @@ class TaskRunner(private val context: Context) {
             "browser_wait{seconds or text,timeout}, browser_handoff{step}, vault_gen_secret{key}, " +
             "vault_record_account{site,username,vault_key}, web_search{query}, write_note{path,content}, " +
             "read_note{path}, list_notes{}, memory_read{}, memory_write{block,fact}, " +
-            "memory_search{query}, plan_note{facts,subgoals,done,dropped}, finish{summary}. " +
+            "memory_search{query}, plan_note{facts,subgoals,done,dropped}, request_credential{service,kind}, finish{summary}. " +
+            "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat, the value goes to secure storage under credbox key names you type with browser_type_secret, and you never see it; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "The browser is bound by this task's domain " +
             "allowlist (named in the environment note): browser_open only those domains, and work from " +
             "browser_read's element refs — refs are reassigned on every read, so re-read after each " +
@@ -1673,14 +1675,76 @@ class TaskRunner(private val context: Context) {
                         )
                     )
                 }
-                if (failures.isNotEmpty() &&
-                    freshRecord.optInt(TaskPlanning.BOUNCES_FIELD, 0) == 0
+                // FALSE-COMPLETION GATE (v1.0.43): open plan
+                // items, a failed report write, or a missing
+                // final report can NEVER complete — the
+                // overnight bug hunt declared Finished at
+                // 25 done / 39 open because this gate bounced
+                // once and then completed partial. Gate
+                // failures bounce twice naming the remaining
+                // work; a third finish over them PAUSES with
+                // the remaining list on the record and in
+                // the note — resumable, honest, never done.
+                val gateFailures = failures.filter {
+                    it.check in setOf(
+                        "subgoals_open", "report_write_failed",
+                        "report_missing"
+                    )
+                }
+                val bounces = freshRecord.optInt(
+                    TaskPlanning.BOUNCES_FIELD, 0
+                )
+                if (gateFailures.isNotEmpty() && bounces >= 2) {
+                    val remaining = TaskPlanning
+                        .remainingText(freshRecord)
+                    store.update(id, TaskStates.PAUSED) {
+                        it.put("steps", stepsDone)
+                        it.put("messages", messages)
+                        it.put(
+                            "note",
+                            "Not finished — the completion " +
+                                "gate held: " +
+                                gateFailures.joinToString("; ") {
+                                    f -> f.detail
+                                } +
+                                (if (remaining.isNotEmpty()) {
+                                    " $remaining"
+                                } else "") +
+                                " Resume to continue the " +
+                                "open work."
+                        )
+                        it.put(
+                            FinalChecks.FAILED_FIELD,
+                            gateFailures.joinToString(",") {
+                                it.check
+                            }
+                        )
+                        FinishVerifier.stamp(it, verify)
+                        EventLog.append(
+                            it, "false_completion_gate_held",
+                            System.currentTimeMillis(),
+                            JSONObject().put(
+                                "checks",
+                                gateFailures.joinToString(",") {
+                                    it.check
+                                }
+                            )
+                        )
+                    }
+                    reflectTask(id)
+                    return TaskStates.PAUSED
+                }
+                if (failures.isNotEmpty() && bounces < 2 &&
+                    (gateFailures.isNotEmpty() || bounces == 0)
                 ) {
                     messages.put(JSONObject().put("role", "user").put(
                         "content", FinalChecks.bounceNote(failures)
                     ))
                     store.update(id) {
-                        it.put(TaskPlanning.BOUNCES_FIELD, 1)
+                        it.put(
+                            TaskPlanning.BOUNCES_FIELD,
+                            bounces + 1
+                        )
                         it.put("messages", messages)
                         it.put("steps", stepsDone)
                         FinishVerifier.stamp(it, verify)
@@ -1749,6 +1813,73 @@ class TaskRunner(private val context: Context) {
                     EventLog.append(
                         it, "plan_proposed",
                         System.currentTimeMillis()
+                    )
+                }
+                return TaskStates.PAUSED
+            }
+            // SECURE CREDENTIAL BOX (v1.0.43): the only
+            // route for a login/API-key/code ask. The task
+            // parks with the request (service + kind only)
+            // on the record; the chat renders the secure
+            // card; submit writes straight to the vault and
+            // resumes the task, cancel resumes it with the
+            // not-saved receipt. The value never enters
+            // this record, the chat, or the model context.
+            if (!packaged && name == "request_credential") {
+                val service = args.optString("service").trim()
+                val kind = args.optString("kind").trim()
+                if (!CredentialBox.validRequest(service, kind)) {
+                    messages.put(JSONObject().put("role", "user").put(
+                        "content",
+                        "request_credential needs a service " +
+                            "name and kind one of " +
+                            "username_password, api_key, " +
+                            "one_time_code. Never ask for a " +
+                            "secret in chat text."
+                    ))
+                    store.update(id) {
+                        it.put("messages", messages)
+                        it.put("steps", stepsDone)
+                    }
+                    checkpoint(id, messages, stepsDone, windowSteps)
+                    continue
+                }
+                store.update(id, TaskStates.PAUSED) {
+                    it.put("steps", stepsDone)
+                    it.put("messages", messages)
+                    it.put(
+                        CredentialBox.REQUEST_FIELD,
+                        JSONObject()
+                            .put("service", service)
+                            .put("kind", kind)
+                            .put(
+                                "vaultKey",
+                                CredentialBox.vaultKeyFor(
+                                    service, kind
+                                )
+                            )
+                    )
+                    it.put(
+                        PlanAct.APPROVAL_KIND_FIELD,
+                        CredentialBox.APPROVAL_KIND
+                    )
+                    it.put(
+                        PlanAct.APPROVAL_DETAIL_FIELD,
+                        CredentialBox.cardTitle(service, kind)
+                    )
+                    it.put(
+                        "note",
+                        "Waiting for the secure credential " +
+                            "card for $service — the value " +
+                            "goes to secure storage on this " +
+                            "device, never into chat."
+                    )
+                    EventLog.append(
+                        it, "credential_requested",
+                        System.currentTimeMillis(),
+                        JSONObject()
+                            .put("service", service)
+                            .put("kind", kind)
                     )
                 }
                 return TaskStates.PAUSED
@@ -2916,6 +3047,16 @@ class TaskRunner(private val context: Context) {
             null
         }
         val obs = writeNote(taskDir(id), args)
+        // v1.0.43: a failed report/note write blocks
+        // completion until a write succeeds — the EISDIR
+        // report that never landed must not be claimed
+        // delivered.
+        store.update(id) {
+            it.put(
+                TaskPlanning.REPORT_WRITE_FAILED_FIELD,
+                obs.startsWith("error:")
+            )
+        }
         if (!obs.startsWith("error:")) {
             store.update(id) {
                 Checkpoints.append(
@@ -3577,9 +3718,16 @@ class TaskRunner(private val context: Context) {
                     BrowserPerception.secretTypeRefusal(
                         BrowserSession.lastState?.element(ref)
                     )?.let { return it }
-                    val value = vault.getSecret(key)
+                    // A one-time code from the secure box is
+                    // held in memory only and consumed once
+                    // here — never stored in the vault.
+                    val value = CredentialBox
+                        .consumeOneTimeCode(key)
+                        ?: vault.getSecret(key)
                         ?: return "error: no vault entry named $key — create it " +
-                            "with vault_gen_secret first"
+                            "with vault_gen_secret first, or " +
+                            "request_credential for a login, " +
+                            "API key or one-time code"
                     val state = BrowserSession.type(
                         context, ref, value, secret = true
                     )

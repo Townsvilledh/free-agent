@@ -44,6 +44,13 @@ object TaskPlanning {
     const val PLAN_STATE_FIELD = "planState"
     const val PLAN_NOTES_FIELD = "planNotes"
     const val BOUNCES_FIELD = "finalCheckBounces"
+    /** Set when a report/note write failed and no
+     *  successful write followed — blocks completion
+     *  (v1.0.43 false-completion gate). */
+    const val REPORT_WRITE_FAILED_FIELD = "reportWriteFailed"
+    /** Stamped when the final report verifiably landed
+     *  in the originating chat. */
+    const val REPORT_DELIVERED_FIELD = "finalReportDeliveredAt"
 
     const val BROWSER_INTERVAL = 10
     const val NOTE_INTERVAL = 8
@@ -55,9 +62,11 @@ object TaskPlanning {
             "one fenced JSON block {\"tool\": \"plan_note\", \"args\": " +
             "{\"facts\": \"what is now known/done\", \"subgoals\": " +
             "[\"remaining sub-goal\", ...], \"done\": [\"sub-goal now " +
-            "complete\", ...], \"dropped\": [\"sub-goal you are " +
-            "honestly dropping, with the reason inside the string\", " +
-            "...]}}. Then continue."
+            "complete\", ...], \"dropped\": [\"sub-goal — " +
+            "duplicate/destructive/unsafe: reason\", ...]}}. " +
+            "Record the plan as it stands — do not re-plan from " +
+            "scratch or duplicate sub-goals. Then continue the " +
+            "next open item."
 
     /** A planning checkpoint is due when the window's step
      *  count crosses a multiple of the interval. */
@@ -66,7 +75,11 @@ object TaskPlanning {
         return stepsInWindow > 0 && stepsInWindow % interval == 0
     }
 
-    data class Subgoal(val text: String, val status: String) {
+    data class Subgoal(
+        val text: String,
+        val status: String,
+        val dropReason: String = ""
+    ) {
         companion object {
             const val OPEN = "open"
             const val DONE = "done"
@@ -81,42 +94,233 @@ object TaskPlanning {
             ?.optJSONArray("subgoals") ?: return emptyList()
         return List(arr.length()) {
             val o = arr.getJSONObject(it)
-            Subgoal(o.optString("text"), o.optString("status", Subgoal.OPEN))
+            Subgoal(
+                o.optString("text"),
+                o.optString("status", Subgoal.OPEN),
+                o.optString("dropReason")
+            )
         }
     }
 
+    private val STOP = setOf(
+        "the", "a", "an", "and", "or", "of", "to", "for",
+        "in", "on", "with", "then", "this", "that", "it",
+        "its", "is", "are", "be", "will", "should", "must"
+    )
+
+    private fun tokens(text: String): Set<String> =
+        text.lowercase().replace(Regex("[^a-z0-9 ]+"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() && it !in STOP }
+            .toSet()
+
+    /** Same work: identical token set, substantive
+     *  containment, or near-identical (Jaccard >= 0.8).
+     *  Mirror of free_agent/planstate.py. */
+    fun sameWork(a: String, b: String): Boolean {
+        val ta = tokens(a)
+        val tb = tokens(b)
+        if (ta.isEmpty() || tb.isEmpty()) {
+            return ta.isEmpty() && tb.isEmpty() &&
+                a.trim().equals(b.trim(), ignoreCase = true)
+        }
+        if (ta == tb) return true
+        if (ta.containsAll(tb) || tb.containsAll(ta)) {
+            return minOf(ta.size, tb.size) >= 2
+        }
+        val union = ta union tb
+        return (ta intersect tb).size.toDouble() /
+            union.size >= 0.8
+    }
+
+    /** Collapse duplicates, keeping the most advanced
+     *  status (done > dropped > open). Returns the plan
+     *  and how many entries collapsed. */
+    fun dedupe(plan: List<Subgoal>): Pair<List<Subgoal>, Int> {
+        val rank = mapOf(
+            Subgoal.OPEN to 0, Subgoal.DROPPED to 1,
+            Subgoal.DONE to 2
+        )
+        val out = mutableListOf<Subgoal>()
+        var removed = 0
+        for (item in plan) {
+            if (item.text.isBlank()) continue
+            val idx = out.indexOfFirst {
+                sameWork(it.text, item.text)
+            }
+            if (idx < 0) {
+                out.add(item)
+            } else {
+                removed++
+                if ((rank[item.status] ?: 0) >
+                    (rank[out[idx].status] ?: 0)
+                ) {
+                    out[idx] = out[idx].copy(
+                        status = item.status,
+                        dropReason = item.dropReason
+                    )
+                }
+            }
+        }
+        return out to removed
+    }
+
+    fun openItems(task: JSONObject): List<Subgoal> =
+        subgoals(task).filter { it.status == Subgoal.OPEN }
+
+    /** Most destructive/unsafe drops one note may make. */
+    fun dropCap(openBefore: Int): Int =
+        maxOf(2, kotlin.math.ceil(openBefore / 4.0).toInt())
+
+    private val DROP_CLASS_RE = Regex(
+        "\\b(duplicate|duplicated|duplicates|destructive|" +
+            "unsafe|not safe|harmful|dangerous)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun dropEntry(
+        raw: String
+    ): Triple<String, String?, String> {
+        var text = raw.trim()
+        var reason = ""
+        val parts = text.split(
+            Regex("\\s*(?:—|--|–|\\()\\s*"), limit = 2
+        )
+        if (parts.size == 2 &&
+            DROP_CLASS_RE.containsMatchIn(parts[1])
+        ) {
+            text = parts[0].trim()
+            reason = parts[1].trim().trimEnd(')')
+        }
+        val m = DROP_CLASS_RE.find(reason.ifEmpty { text })
+            ?: return Triple(text, null, reason)
+        val word = m.groupValues[1].lowercase()
+        val cls = when {
+            word.startsWith("duplic") -> "duplicate"
+            word == "destructive" -> "destructive"
+            else -> "unsafe"
+        }
+        if (reason.isEmpty()) reason = word
+        return Triple(text, cls, reason)
+    }
+
     /**
-     * Merge one plan_note call into the record: sub-goals
-     * named in [args.subgoals] are added as OPEN (or kept),
-     * those in [args.done] / [args.dropped] change state
-     * (matched by case-insensitive text), and the note
-     * itself is appended to the plan-notes list (bounded).
-     * Returns the observation the model hears.
+     * Merge one plan_note call into the record
+     * (v1.0.43 false-completion gate, mirror of
+     * planstate.py): sub-goals are DEDUPED against the
+     * recorded plan (resume continues it, never re-plans
+     * and inflates it); a drop needs a stated reason of
+     * an allowed class (true duplicate / destructive /
+     * unsafe), a duplicate drop needs a kept twin
+     * standing on the plan, and decree drops are capped
+     * per note. Refused drops stay open and are named in
+     * the observation — dropping is never the silent
+     * route to complete.
      */
     fun applyPlanNote(task: JSONObject, args: JSONObject, step: Int): String {
-        val current = subgoals(task).toMutableList()
+        var current = dedupe(subgoals(task)).first.toMutableList()
         fun find(text: String): Int =
-            current.indexOfFirst { it.text.equals(text.trim(), ignoreCase = true) }
+            current.indexOfFirst { sameWork(it.text, text) }
         fun strings(key: String): List<String> {
             val a = args.optJSONArray(key) ?: return emptyList()
-            return List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
+            return List(a.length()) { a.optString(it) }
+                .filter { it.isNotBlank() }
         }
         for (text in strings("subgoals")) {
-            if (find(text) < 0) current.add(Subgoal(text.trim(), Subgoal.OPEN))
+            if (find(text.trim()) < 0) {
+                current.add(Subgoal(text.trim(), Subgoal.OPEN))
+            }
         }
         for (text in strings("done")) {
-            val i = find(text)
-            if (i >= 0) current[i] = current[i].copy(status = Subgoal.DONE)
-            else current.add(Subgoal(text.trim(), Subgoal.DONE))
+            val i = find(text.trim())
+            if (i >= 0) {
+                current[i] = current[i].copy(
+                    status = Subgoal.DONE, dropReason = ""
+                )
+            } else {
+                current.add(Subgoal(text.trim(), Subgoal.DONE))
+            }
         }
-        for (text in strings("dropped")) {
-            val i = find(text)
-            if (i >= 0) current[i] = current[i].copy(status = Subgoal.DROPPED)
-            else current.add(Subgoal(text.trim(), Subgoal.DROPPED))
+        val openBefore = current.count {
+            it.status == Subgoal.OPEN
         }
+        val cap = dropCap(openBefore)
+        var decreeDrops = 0
+        val refused = mutableListOf<String>()
+        for (raw in strings("dropped")) {
+            val (text, cls, reason) = dropEntry(raw)
+            if (text.isBlank()) continue
+            val i = find(text)
+            if (cls == null) {
+                refused.add(
+                    "${text.take(60)} (no stated reason: a " +
+                        "drop must be a true duplicate, " +
+                        "destructive, or unsafe, with the " +
+                        "reason stated)"
+                )
+                continue
+            }
+            if (cls == "duplicate") {
+                var twin = false
+                for ((j, item) in current.withIndex()) {
+                    if (j == i ||
+                        item.status == Subgoal.DROPPED
+                    ) continue
+                    if (sameWork(item.text, text)) {
+                        twin = true
+                        break
+                    }
+                    val itemTokens = tokens(item.text)
+                    if (reason.isNotEmpty() &&
+                        itemTokens.size >= 2 &&
+                        tokens(reason).containsAll(itemTokens)
+                    ) {
+                        twin = true
+                        break
+                    }
+                }
+                if (!twin) {
+                    refused.add(
+                        "${text.take(60)} (called a " +
+                            "duplicate, but no kept twin " +
+                            "stands on the plan)"
+                    )
+                    continue
+                }
+            } else {
+                if (decreeDrops >= cap) {
+                    refused.add(
+                        "${text.take(60)} (drop cap: one " +
+                            "plan note may drop at most $cap " +
+                            "of $openBefore open items by " +
+                            "decree — mass-dropping to reach " +
+                            "complete is blocked)"
+                    )
+                    continue
+                }
+                decreeDrops++
+            }
+            val stamped = "$cls: $reason".take(200)
+            if (i >= 0) {
+                current[i] = current[i].copy(
+                    status = Subgoal.DROPPED,
+                    dropReason = stamped
+                )
+            } else {
+                current.add(
+                    Subgoal(text, Subgoal.DROPPED, stamped)
+                )
+            }
+        }
+        val (deduped, removed) = dedupe(current)
+        current = deduped.toMutableList()
         val state = JSONObject().put("subgoals", JSONArray().apply {
             current.forEach {
-                put(JSONObject().put("text", it.text).put("status", it.status))
+                put(
+                    JSONObject().put("text", it.text)
+                        .put("status", it.status)
+                        .put("dropReason", it.dropReason)
+                )
             }
         })
         task.put(PLAN_STATE_FIELD, state)
@@ -130,8 +334,82 @@ object TaskPlanning {
         while (notes.length() > 12) notes.remove(0)
         task.put(PLAN_NOTES_FIELD, notes)
         val open = current.count { it.status == Subgoal.OPEN }
-        return "PLAN_RECORDED subgoals=${current.size} open=$open — " +
-            "the plan is on the record; continue with the next step."
+        val out = StringBuilder(
+            "PLAN_RECORDED subgoals=${current.size} open=$open"
+        )
+        if (removed > 0) {
+            out.append(" duplicates_collapsed=$removed")
+        }
+        if (refused.isNotEmpty()) {
+            out.append(
+                " — DROPS REFUSED, still open: " +
+                    refused.joinToString("; ")
+            )
+        }
+        out.append(
+            " — the plan is on the record; continue with " +
+                "the next open item. Completion needs zero " +
+                "open items and the final report delivered."
+        )
+        return out.toString()
+    }
+
+    /** The honest remaining-work list for a park/stop. */
+    fun remainingText(task: JSONObject): String {
+        val open = openItems(task)
+        if (open.isEmpty()) return ""
+        return "Still open on the plan (${open.size}): " +
+            open.take(12).joinToString("; ") {
+                it.text.take(80)
+            } +
+            (if (open.size > 12) {
+                "; and ${open.size - 12} more"
+            } else "") +
+            ". This work is not finished."
+    }
+
+    /** Completion-gate failures: zero open items, no
+     *  failed report write standing, a final report that
+     *  exists. Delivery into chat is verified by the
+     *  reporter after the finish (REPORT_DELIVERED). */
+    fun completionFailures(
+        task: JSONObject, summary: String
+    ): List<FinalChecks.Failure> {
+        val out = mutableListOf<FinalChecks.Failure>()
+        val open = openItems(task)
+        if (open.isNotEmpty()) {
+            out.add(
+                FinalChecks.Failure(
+                    "subgoals_open",
+                    "the plan still lists ${open.size} " +
+                        "unfinished sub-goal(s): " +
+                        open.joinToString("; ") {
+                            it.text.take(60)
+                        }
+                )
+            )
+        }
+        if (task.optBoolean(REPORT_WRITE_FAILED_FIELD)) {
+            out.add(
+                FinalChecks.Failure(
+                    "report_write_failed",
+                    "the report write failed and no " +
+                        "successful report write followed " +
+                        "it — a failed report write blocks " +
+                        "completion"
+                )
+            )
+        }
+        if (summary.isBlank()) {
+            out.add(
+                FinalChecks.Failure(
+                    "report_missing",
+                    "no final report exists — completion " +
+                        "needs the report itself, delivered"
+                )
+            )
+        }
+        return out
     }
 
     /** The plan block the transparency view renders: the
@@ -281,18 +559,12 @@ object FinalChecks {
         verify: FinishVerifier.Result
     ): List<Failure> {
         val out = mutableListOf<Failure>()
-        val open = TaskPlanning.subgoals(task)
-            .filter { it.status == TaskPlanning.Subgoal.OPEN }
-        if (open.isNotEmpty()) {
-            out.add(
-                Failure(
-                    "subgoals_open",
-                    "the plan still lists ${open.size} unfinished " +
-                        "sub-goal(s): " +
-                        open.joinToString("; ") { it.text.take(60) }
-                )
-            )
-        }
+        // v1.0.43: open items + failed report write +
+        // missing report are completion-gate failures,
+        // judged in one place (TaskPlanning).
+        out.addAll(
+            TaskPlanning.completionFailures(task, summary)
+        )
         if (verify.ran && !verify.ok) {
             out.add(Failure("state_unverified", verify.detail))
         }
@@ -319,6 +591,8 @@ object FinalChecks {
     fun bounceNote(failures: List<Failure>): String =
         "finish rejected by the final checks: " +
             failures.joinToString("; ") { "${it.check} — ${it.detail}" } +
-            ". Fix what the checks name (or record the sub-goals as " +
-            "honestly dropped in a plan_note), then finish again."
+            ". Continue the open items, or drop an item only " +
+            "as a true duplicate, destructive or unsafe with " +
+            "the reason stated in a plan_note, then finish " +
+            "with the final report itself."
 }

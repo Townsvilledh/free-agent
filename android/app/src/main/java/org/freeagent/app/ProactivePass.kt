@@ -46,7 +46,11 @@ class ProactivePass(
         val expired: MutableList<String> = mutableListOf(),
         var reportsWritten: Int = 0,
         val pickupTaskIds: MutableList<String> = mutableListOf(),
-        var heartbeatNeeds: Int = 0
+        var heartbeatNeeds: Int = 0,
+        // v1.0.43: watch/scheduled results for phone
+        // notification, (report id, plain text) once each.
+        val watchResults: MutableList<Pair<String, String>> =
+            mutableListOf()
     )
 
     fun run(): Summary {
@@ -80,10 +84,14 @@ class ProactivePass(
                 hb.saveHeartbeatSignature(newSignature)
             is Heartbeat.Outcome.Surface -> {
                 hb.saveHeartbeatSignature(newSignature)
-                writeReport(
+                val report = writeReport(
                     "NEEDS YOU", "While you were away",
                     outcome.needs.joinToString("\n") { "• ${it.text}" },
                     t
+                )
+                summary.watchResults.add(
+                    report.optString("id") to
+                        outcome.needs.firstOrNull()?.text.orEmpty()
                 )
                 summary.reportsWritten++
                 summary.heartbeatNeeds = outcome.needs.size
@@ -147,24 +155,34 @@ class ProactivePass(
             when {
                 landed == true -> {
                     cmt.put("state", "landed")
-                    writeReport(
+                    val report = writeReport(
                         "LANDED", cmt.optString("title"),
                         "Lille checked while you were away and the " +
                             "result has landed.\nCheck: $check\n" +
                             "Checks executed: ${cmt.optInt("checkCount")}",
                         t
                     )
+                    summary.watchResults.add(
+                        report.optString("id") to
+                            ("Watched result landed: " +
+                                cmt.optString("title"))
+                    )
                     summary.landed.add(cmt.optString("id"))
                     summary.reportsWritten++
                 }
                 deadlineHit -> {
                     cmt.put("state", "expired")
-                    writeReport(
+                    val report = writeReport(
                         "BLOCKED", cmt.optString("title"),
                         "The deadline passed and the watched result " +
                             "still has not landed. Lille is surfacing " +
                             "this instead of letting it sit silently.",
                         t
+                    )
+                    summary.watchResults.add(
+                        report.optString("id") to
+                            ("Watched result did not land: " +
+                                cmt.optString("title"))
                     )
                     summary.expired.add(cmt.optString("id"))
                     summary.reportsWritten++
@@ -221,7 +239,12 @@ class ProactivePass(
                 val n = NarrationGuard.cleanOrNull(task.optString("note"))
                 if (n != null) append("Note: $n")
             }
-            writeReport(if (done) "DONE" else "BLOCKED", title, body, t)
+            val report = writeReport(
+                if (done) "DONE" else "BLOCKED", title, body, t
+            )
+            summary.watchResults.add(
+                report.optString("id") to body
+            )
             summary.reportsWritten++
             settled.add(taskId)
         }

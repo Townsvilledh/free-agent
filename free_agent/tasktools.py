@@ -381,6 +381,14 @@ TOOL_SCHEMAS = [
             "location": {"type": "string"}},
             "required": ["summary", "start", "end"]}}},
     {"type": "function", "function": {
+        "name": "plan_note",
+        "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
+        "parameters": {"type": "object", "properties": {
+            "facts": {"type": "string"},
+            "subgoals": {"type": "array", "items": {"type": "string"}},
+            "done": {"type": "array", "items": {"type": "string"}},
+            "dropped": {"type": "array", "items": {"type": "string"}}}}}},
+    {"type": "function", "function": {
         "name": FINISH,
         "description": "Declare the task complete. List any output files you claim to have produced in 'outputs' — they are verified to exist before the task is accepted as done.",
         "parameters": {"type": "object", "properties": {
@@ -838,12 +846,13 @@ def _h_calendar_create(task_dir, args):
 # measured live in the v0.8 proof: the full 32-tool schema set is
 # 13.2 KB on its own), so a task sends only the schemas its spec
 # actually calls for.
-CORE_TOOLS = ("finish", "write_file", "read_file", "list_files",
-              "run_python", "web_search", "repo_tree")
+CORE_TOOLS = ("finish", "plan_note", "write_file", "read_file",
+              "list_files", "run_python", "web_search", "repo_tree")
 # Browser/X specs act on the web, not the repo: file tools +
 # finish are all the core they need, and every schema byte
 # counts against the keyless endpoint's body limit.
-CORE_MIN_TOOLS = ("finish", "write_file", "read_file", "list_files")
+CORE_MIN_TOOLS = ("finish", "plan_note", "write_file",
+                  "read_file", "list_files")
 GIT_TOOLS = ("git_clone", "git_commit", "git_push", "git_diff",
              "run_tests")
 BROWSER_TOOLS = ("browser_open", "browser_read", "browser_click",
