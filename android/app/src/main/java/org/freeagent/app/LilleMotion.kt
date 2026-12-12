@@ -357,3 +357,4 @@ class EmberView(context: Context) : View(context) {
             )
         }
     }
+}
