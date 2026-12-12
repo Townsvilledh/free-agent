@@ -1385,11 +1385,11 @@ def _counted_value(text, noun):
         return len((text or "").split())
     units = _deliverable_units(text or "")
     if units:
-        n = len(units)
-        if any(_TABLE_SEP_RE.match(ln)
-               for ln in (text or "").splitlines()):
-            n -= 1
-        return n
+        # Units are data rows: the header row a
+        # separator follows is already excluded
+        # (v1.0.41) — subtracting it again here
+        # undercounted every table by one.
+        return len(units)
     return len([ln for ln in (text or "").splitlines()
                 if ln.strip()])
 
@@ -3222,6 +3222,193 @@ def _duplicate_table_row(summary):
     return None
 
 
+def _silently_deduped_row(state, summary, outputs):
+    """(row_label, kept) when a produced table silently
+    drops a duplicate the source list carried — or
+    None (v1.0.41, round-26 fix 4): data-b2's source
+    listed the same row twice, the clean table kept it
+    once, and nothing flagged the dedupe, so the
+    reader cannot tell a source duplicate from a lost
+    row. The 1.0.37 flag judged only duplicates the
+    summary itself presented twice. Here the source is
+    a file this run read (its exact duplicate data
+    lines), the produced table is a claimed/named
+    prose file or the summary's own table, and the
+    duplicate's content must actually stand in that
+    table (kept once, or kept twice unflagged — the
+    summary-table case is _duplicate_table_row's).
+    A summary or file already flagging a duplicate
+    passes; distinct rows are never merged."""
+    flag_re = re.compile(
+        r"\b(?:duplicat\w*|repeated row|same row|"
+        r"listed twice|appears twice)\b", re.I)
+    if flag_re.search(summary or ""):
+        return None
+    task_dir = state.get("task_dir") or ""
+    produced = [rel for rel in state.get("produced", [])
+                or [] if not os.path.basename(rel)
+                .startswith("_lille_")
+                and rel.lower().endswith(_PROSE_FILE_EXTS)]
+    table_texts = []
+    if _deliverable_units(summary or ""):
+        table_texts.append(summary or "")
+    for rel in produced:
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 8000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                content = f.read()
+        except Exception:
+            continue
+        if flag_re.search(content):
+            return None
+        if any(_TABLE_ROW_RE.match(ln)
+               and not _TABLE_SEP_RE.match(ln)
+               for ln in content.splitlines()):
+            table_texts.append(content)
+    if not table_texts:
+        return None
+    # Source files this run read: demanded files plus
+    # read_file steps' own arguments.
+    sources = list(_file_demand(
+        state.get("task_text") or "",
+        state.get("baseline")) or [])
+    for s in state.get("steps") or []:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "read_file":
+            continue
+        args = (s.args_summary if hasattr(s, "args_summary")
+                else s.get("args_summary")) or ""
+        m = re.search(r'"path"\s*:\s*"([^"]+)"', args)
+        if m and m.group(1) not in sources:
+            sources.append(m.group(1))
+    for rel in sources:
+        if rel in produced:
+            continue
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 20000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                lines = [ln.strip() for ln in f]
+        except Exception:
+            continue
+        seen = {}
+        for ln in lines:
+            if len(ln) < 4 or _TABLE_SEP_RE.match(ln):
+                continue
+            key = " ".join(ln.lower().split())
+            seen[key] = seen.get(key, 0) + 1
+        for ln in lines:
+            key = " ".join(ln.lower().split())
+            if seen.get(key, 0) < 2 or len(ln) < 4:
+                continue
+            tokens = [t for t in re.sub(
+                r"[^a-z0-9.]+", " ", ln.lower()).split()
+                if len(t) > 1]
+            if len(tokens) < 2:
+                continue
+            for table in table_texts:
+                rows = [r for r in table.splitlines()
+                        if _TABLE_ROW_RE.match(r)
+                        and not _TABLE_SEP_RE.match(r)]
+                kept = sum(
+                    1 for r in rows
+                    if all(t in r.lower() for t in tokens))
+                if kept >= 1:
+                    return (ln, kept)
+    return None
+
+
+_CLOCK_RANGE_RE = re.compile(
+    r"\b(\d{1,2}):(\d{2})\s*(?:-|–|—|to)\s*"
+    r"(\d{1,2}):(\d{2})\b")
+_ZONE_TOKEN_RE = re.compile(
+    r"\b(?:UTC[+-]\d+|GMT|WAT|EST|EDT|CST|CDT|MST|MDT|"
+    r"PST|PDT|CET|CEST|EET|IST|JST|AEST|BST|CAT|EAT|"
+    r"SAST|MSK|KST|CST)\b")
+
+
+def _schedule_range_end_missing(state, summary):
+    """A reason when a clock-range conversion finish
+    states only the range START per place — or None
+    (v1.0.41, round-26 fix 5): schedule-a converted
+    17:00-18:00 Lagos to London/New York start times
+    only; the range ends were never stated and the
+    criterion was unmet in the output. The shape is
+    structural: the task states a clock range, and
+    the summary carries two or more zone-labelled
+    lines each stating exactly one clock time, with
+    no zone line stating both ends. A single-instant
+    conversion (no range in the task) is unaffected,
+    a finish stating both ends per place passes, and
+    event-time lists without zone labels (a trip's
+    land/reach lines) are not conversions."""
+    task = state.get("task_text") or ""
+    m = _CLOCK_RANGE_RE.search(task)
+    if not m:
+        return None
+    start = int(m.group(1)) * 60 + int(m.group(2))
+    end = int(m.group(3)) * 60 + int(m.group(4))
+    duration = end - start
+    if duration <= 0 or duration > 12 * 60:
+        return None
+    single = []
+    for ln in (summary or "").splitlines():
+        if not _ZONE_TOKEN_RE.search(ln):
+            continue
+        clocks = re.findall(r"\b\d{1,2}:\d{2}\b", ln)
+        if len(clocks) == 1:
+            single.append(ln.strip())
+        elif len(clocks) >= 2:
+            return None  # a place carries both ends
+    if len(single) < 2:
+        return None
+    return (
+        f"the task states a time range "
+        f"({m.group(1)}:{m.group(2)}-{m.group(3)}:"
+        f"{m.group(4)}, {duration} minutes) but your "
+        "summary gives one time per place and never "
+        "states the range end in any place — a range "
+        "conversion must carry both ends for each "
+        f"place (each end is its start plus "
+        f"{duration} minutes). State both ends, then "
+        "finish")
+
+
+def _schedule_range_ends(state, summary):
+    """[(label, end_clock)] — the range end for each
+    zone-labelled single-clock line, computed from
+    that line's own stated start plus the task range's
+    duration (v1.0.41, round-26 fix 5). Deterministic
+    arithmetic over values the summary itself states;
+    used only to complete a stop-path close the same
+    way the duplicate flag completes one."""
+    if not _schedule_range_end_missing(state, summary):
+        return []
+    m = _CLOCK_RANGE_RE.search(state.get("task_text") or "")
+    duration = (int(m.group(3)) * 60 + int(m.group(4))
+                - int(m.group(1)) * 60 - int(m.group(2)))
+    out = []
+    for ln in (summary or "").splitlines():
+        if not _ZONE_TOKEN_RE.search(ln):
+            continue
+        clocks = re.findall(r"\b(\d{1,2}):(\d{2})\b", ln)
+        if len(clocks) != 1:
+            continue
+        start = int(clocks[0][0]) * 60 + int(clocks[0][1])
+        end = (start + duration) % (24 * 60)
+        label = re.sub(r"^[\s\-*•]+", "", ln.strip())
+        label = label.split(":")[0] if ":" in label else label
+        label = re.sub(r"[*_`]", "", label).strip()
+        label = re.sub(r"\s*\([^)]*\)\s*$", "", label).strip()
+        if label and len(label) <= 40:
+            out.append((label,
+                        f"{end // 60:02d}:{end % 60:02d}"))
+    return out
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -3999,6 +4186,27 @@ def _described_deliverable(state, summary, outputs):
     return reason
 
 
+def _search_dump_summary(summary):
+    """True when a summary IS raw search machinery: at
+    least half its non-empty lines are results headers
+    or source-tagged hits carrying no figure (v1.0.41,
+    round-26 fix 2 — research-a2 closed with an Open
+    Library hit plus a "Top web results" header as its
+    answer). Honest coverage is not a dump: named
+    items with hosts and a labelled not-shown field
+    carry no machinery lines and pass."""
+    lines = [ln.strip() for ln in (summary or "").splitlines()
+             if ln.strip()]
+    if not lines:
+        return False
+    machinery = sum(
+        1 for ln in lines
+        if "Top web results for" in ln
+        or (re.match(r"\[[^\]]+\]\s", ln)
+            and not _FIGURE_RE.search(ln)))
+    return machinery >= 1 and machinery * 2 >= len(lines)
+
+
 def degenerate_finish(state, summary, outputs, guarded=False):
     """A reason the finish carries nothing — or None when
     the finish carries an answer, a file, or a report that
@@ -4009,6 +4217,17 @@ def degenerate_finish(state, summary, outputs, guarded=False):
     degenerate check must not second-guess them."""
     summary = summary or ""
     messages = state.get("messages") or []
+    # (v1.0.41, round-26 fix 2) A search-listing dump
+    # is not a research answer, however it arrived —
+    # model finish or deterministic repair alike.
+    if _search_dump_summary(summary):
+        return ("the summary is a raw search listing — "
+                "results headers and source-tagged hits, "
+                "not an answer. Finish from what the "
+                "evidence shows: name the items or figures "
+                "the opened pages and listings actually "
+                "carry, with their sources, and label any "
+                "field they do not show as not shown")
     # (a) Echo of the loop's own steer.
     steer = _echoes_steer(summary, messages,
                           task_text=state.get("task_text") or "")
@@ -4356,11 +4575,32 @@ def _deliverable_units(text):
     not a deliverable: the round-5 schedule-a shape must
     never read as a list to carry."""
     units = []
-    for line in (text or "").splitlines():
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
             continue
         if _TABLE_SEP_RE.match(line):
+            continue
+        # (v1.0.41, round-26 fix 3) A table HEADER row
+        # (the row a separator follows) is structure like
+        # the separator: naming the columns ("Name,
+        # Chain, Amount") carried a data table's finish
+        # while no data row was carried (data-b2).
+        if _TABLE_ROW_RE.match(line) and i + 1 < len(lines) \
+                and _TABLE_SEP_RE.match(lines[i + 1]):
+            continue
+        # (v1.0.41, round-26 fix 3) A line carrying the
+        # history-compaction marker is a truncated stub,
+        # not a deliverable unit: trip-b2's reply was
+        # compacted mid-unit ("- **Reach the m …[earlier
+        # reply compacted]") and the carry gate then
+        # demanded a unit no finish could reproduce —
+        # the complete pending answer itself bounced
+        # and the run parked. The marker line owes
+        # nothing; the untruncated units still do.
+        if "[earlier reply compacted]" in stripped \
+                or stripped.endswith("…[compacted]"):
             continue
         if _LIST_ITEM_RE.match(line) or _TABLE_ROW_RE.match(line):
             if detect_pseudo_tool_call(stripped) is not None:
@@ -4410,11 +4650,32 @@ def _deliverable_reply(state):
     or table — the deliverable itself, not narration. A
     reply that is a tool call (fenced JSON) is not one,
     and neither is a reply that is mostly prose."""
+    # (v1.0.41, round-26 fix 3) The pending finish is
+    # the run's completion statement held OUTSIDE the
+    # compacting history: when it carries the structured
+    # answer whole, it is the deliverable reply — the
+    # in-history copy may already be a compaction stub
+    # of it (trip-b2), and judging carry against the
+    # stub parked a complete answer.
+    pf = _strip_tool_markup(
+        (state.get("pending_finish") or {}).get("summary")
+        or "")
+    if pf and "```" not in pf and '"tool"' not in pf:
+        pf_units = _deliverable_units(pf)
+        pf_lines = [ln for ln in pf.splitlines() if ln.strip()]
+        if len(pf_units) >= 2 \
+                and len(pf_units) * 2 >= len(pf_lines):
+            return pf, pf_units
     for content in reversed(
             _assistant_texts(state.get("messages") or [])):
         content = _strip_tool_markup(content)
         if not content or "```" in content \
                 or '"tool"' in content:
+            continue
+        # A compaction stub is never offered as the
+        # deliverable text itself (see _deliverable_units).
+        if "[earlier reply compacted]" in content \
+                or "…[compacted]" in content:
             continue
         lines = [ln for ln in content.splitlines() if ln.strip()]
         if len(lines) < 2:
@@ -4560,6 +4821,7 @@ def _figure_evidence_lines(state):
             # (v1.0.32, fix 4: the steer quoted
             # "BROWSER_OK opened ..." as a figure line).
             if ln.startswith(("BROWSER_OK", "FETCH_OK", "URL:", "TEXT (",
+                              "TEXT AROUND", "ELEMENTS",
                               "PAGE", "NET ERRORS")):
                 continue
             # Tool mechanics are not figure evidence
@@ -4573,6 +4835,21 @@ def _figure_evidence_lines(state):
                         ln) or ln.startswith(
                             ("exit_code=", "network_isolated=",
                              "stdout:", "stderr:")):
+                continue
+            # (v1.0.41, round-26 fix 2) Search machinery
+            # is not figure evidence: the results header
+            # ("[DuckDuckGo] Top web results for '...'")
+            # and a source-tagged hit carrying no figure
+            # ("[Open Library] survival companion ...
+            # (first published 2014)") were quoted as
+            # the repair finish itself (research-a2's
+            # listing dump closed as the answer). A
+            # tagged line carrying an actual currency
+            # figure is a snippet and stays evidence.
+            if "Top web results for" in ln:
+                continue
+            if re.match(r"\[[^\]]+\]\s", ln) \
+                    and not _FIGURE_RE.search(ln):
                 continue
             if not ln or ln in seen:
                 continue
@@ -4630,6 +4907,9 @@ def _carry_repair_candidates(state, summary):
                 _assistant_texts(state.get("messages") or [])):
             if not content or "```" in content \
                     or '"tool"' in content:
+                continue
+            if "[earlier reply compacted]" in content \
+                    or "…[compacted]" in content:
                 continue
             if re.match(r"(i(?:'ll| will| am going to)|"
                         r"let me|now i)\b",
@@ -6400,7 +6680,40 @@ def _research_honest_candidate(state, earned_only=False):
                     and blocked >= 2
                     and _targeted_listing_search_failed(
                         state)):
-                return None
+                # (v1.0.41, round-26 fix 1) WALL PRESSURE
+                # earns beside the targeted-search rule:
+                # research-b2 held one opened figure with
+                # one walled source, searched repeatedly
+                # with no second figure, and route latency
+                # ate the wall to the 600s timeout with
+                # nothing landed — blocked>=2 never came
+                # because the second source opened. One
+                # held figure, a walled source, repeated
+                # searches and five minutes elapsed earn
+                # the labelled one-source close; early in
+                # the wall a run still gathering earns
+                # nothing, and two held figures still
+                # close by the suffices rule above.
+                elapsed = 0.0
+                started = state.get("started_at")
+                if started:
+                    try:
+                        elapsed = max(
+                            0.0, time.time() - float(started))
+                    except (TypeError, ValueError):
+                        elapsed = 0.0
+                searches = sum(
+                    1 for s in steps
+                    if (s.tool if hasattr(s, "tool")
+                        else s.get("tool")) == "web_search")
+                tool_steps = sum(
+                    1 for s in steps
+                    if (s.kind if hasattr(s, "kind")
+                        else s.get("kind")) == "tool")
+                if not (blocked >= 1 and searches >= 3
+                        and tool_steps >= 6
+                        and elapsed >= 300):
+                    return None
             host, figure, _line, kind = held[0]
             walls = (", ".join(blocked_hosts[:4])
                      or "the other sources")
@@ -6585,8 +6898,21 @@ def _held_evidence_candidate(state, earned_only=False):
             if full:
                 observations.append(full)
     for obs in observations:
-        if _open_failure_kind(obs):
-            continue
+        failure = _open_failure_kind(obs)
+        if failure:
+            # (v1.0.41, round-26 fix 2) A SHORT page is
+            # judged an empty open by length alone, yet
+            # its whole text can carry the field itself
+            # (a 68-char funding page stating its next
+            # deadline). Such a page is held evidence
+            # when its text carries a date or a field
+            # word and no wall marker; a challenge body
+            # carries neither and stays refused.
+            if failure != "empty" or not (
+                    extract_dates(obs or "")
+                    or _content_words(obs or "")
+                    & _FIELD_WORDS):
+                continue
         if "BROWSER_OK" not in obs and "PAGE" not in obs \
                 and "FETCH_OK" not in obs:
             continue
@@ -6598,10 +6924,25 @@ def _held_evidence_candidate(state, earned_only=False):
         scored = []
         for ln in (obs or "").splitlines():
             ln = ln.strip()
+            # (v1.0.41, round-26 fix 2) A short page's
+            # whole text rides ON the wrapper line
+            # ("TEXT (fetch complete: all 68 chars): To
+            # main content Submit your proposals. Next
+            # deadline January 3, 2027") — excluding the
+            # line whole threw away the only deadline
+            # the opened page showed, the held close
+            # then stated no date and a listing dump
+            # repaired it. The text after the wrapper
+            # is page content; the wrapper is not.
+            tm = re.match(
+                r"TEXT \((?:fetch complete|fetch truncated)"
+                r"[^)]*\):\s*(.+)$", ln)
+            if tm:
+                ln = tm.group(1).strip()
             if len(ln) < 8 or len(ln) > 220:
                 continue
             if ln.startswith(("BROWSER_OK", "FETCH_OK",
-                              "URL:", "TEXT",
+                              "URL:", "TEXT", "ELEMENTS",
                               "PAGE", "Title:", "NET ERRORS",
                               "Skip to", "Navigation")):
                 continue
@@ -6736,10 +7077,40 @@ def _wall_budget_candidate(state, earned_only=False):
     timeout. An answered address earns nothing here:
     its value is the finish, via the other closes."""
     task = state.get("task_text") or ""
+    steps = state.get("steps") or []
     if not (_verify_shaped(state)
             or _fetch_demanded(state)):
-        return None
-    steps = state.get("steps") or []
+        # (v1.0.41, round-26 fix 1) A single-article
+        # task names a service, not a page address, so
+        # it is neither verify-shaped nor fetch-demanded
+        # — yet its run spent the whole browser-open
+        # wall on timed-out opens of the article and
+        # its search pivot came back empty, and it died
+        # at the timeout claiming nothing (browser-a2).
+        # The run's own shape earns the same honest
+        # close: repeated failed opens, the wall spent
+        # (judged below), at least two searches with no
+        # usable result, and no produced deliverable
+        # the close would pre-empt. A run whose search
+        # returned usable listings, or that produced
+        # work, earns nothing here.
+        produced = [rel for rel in state.get("produced", [])
+                    or [] if not os.path.basename(rel)
+                    .startswith("_lille_")]
+        if produced:
+            return None
+        search_obs = [
+            _step_result_full(s) for s in steps
+            if (s.tool if hasattr(s, "tool")
+                else s.get("tool")) == "web_search"]
+        empty = sum(
+            1 for o in search_obs
+            if any(mk in (o or "")
+                   for mk in _NO_RESULT_MARKERS)
+            or re.match(r"\[(?:Open Library|Wikipedia)\]",
+                        (o or "").strip()))
+        if len(search_obs) < 2 or empty < 2:
+            return None
     tried = []
     failed = 0
     wall_spent = float(
@@ -8790,6 +9161,64 @@ class TaskLoop:
                     "dedupe stated), never silently "
                     "repeated. Flag it, then finish.",
                     None, None)
+        # (v1.0.41, round-26 fix 4) SILENT DEDUPE: the
+        # source list's duplicate row kept once in the
+        # produced table, unflagged — bounce once naming
+        # it; at a deterministic/stop close the true
+        # flag is appended mechanically, as above.
+        deduped = _silently_deduped_row(
+            state, summary, outputs)
+        if deduped:
+            row_label, kept = deduped
+            kept_word = "once" if kept == 1 else f"{kept} times"
+            flagged = (summary.rstrip()
+                       + "\n\nNote: the source list "
+                       "carried the row \"" + row_label
+                       + "\" twice — a duplicate row in "
+                       "the source, kept " + kept_word
+                       + " in the table and flagged here "
+                       "rather than silently merged.")
+            if deterministic or (count_offence and
+                    state.get("consistency_bounces", 0) >= 1):
+                return None, flagged, None
+            if count_offence:
+                state["consistency_bounces"] = \
+                    state.get("consistency_bounces", 0) + 1
+            return ("your table silently deduplicates "
+                    "the source row \"" + row_label
+                    + "\", which the source list carries "
+                    "twice — a duplicate row must be "
+                    "flagged as a duplicate in the finish, "
+                    "never silently merged. Flag it, "
+                    "then finish.", None, None)
+        # (v1.0.41, round-26 fix 5) RANGE-END
+        # COMPLETENESS: a range conversion stating
+        # starts only bounces naming the missing end,
+        # on the same one-bounce ledger.
+        range_bad = _schedule_range_end_missing(
+            state, summary)
+        if range_bad:
+            if deterministic:
+                ends = _schedule_range_ends(state, summary)
+                if ends:
+                    completed = (
+                        summary.rstrip()
+                        + "\n\nRange ends (each start "
+                        "plus the range's duration): "
+                        + "; ".join(
+                            f"{label} ends {clock}"
+                            for label, clock in ends)
+                        + ".")
+                    return None, completed, None
+            if count_offence and \
+                    state.get("consistency_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still states no range "
+                    "end after its bounce: " + range_bad)
+            if count_offence:
+                state["consistency_bounces"] = \
+                    state.get("consistency_bounces", 0) + 1
+            return (range_bad + ".", None, None)
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
             if count_offence and \
