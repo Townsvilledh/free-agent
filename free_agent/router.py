@@ -706,20 +706,33 @@ class Router:
         metadata-only by the walks."""
         if override_privacy:
             return messages, private
-        body = "\n".join(str(m.get("content", "")) for m in messages
-                         if m.get("role") != "system")
-        cls = privacy.classify(body)
-        if cls == privacy.SECRET:
+        # Round-36 battery defect repair: fetched/tool
+        # content is public data that can carry secret-
+        # SHAPED spans (registry hex addresses, page
+        # coordinates) — redact those spans and continue,
+        # never block the whole task. Secret-bearing in a
+        # genuine user message still goes trusted-only.
+        def _is_tool(m):
+            c = str(m.get("content", ""))
+            return m.get("role") == "tool" or c.startswith(
+                ("Tool result", "FETCH_OK", "PAGE URL:"))
+        user_body = "\n".join(
+            str(m.get("content", "")) for m in messages
+            if m.get("role") == "user" and not _is_tool(m))
+        if privacy.classify(user_body) == privacy.SECRET:
             return messages, True
-        if cls == privacy.PERSONAL and not private:
-            redacted = []
-            for m in messages:
-                m = dict(m)
-                if m.get("role") != "system":
-                    m["content"] = privacy.redact(str(m.get("content", "")))
-                redacted.append(m)
-            return redacted, private
-        return messages, private
+        if private:
+            return messages, private
+        redacted, changed = [], False
+        for m in messages:
+            m = dict(m)
+            if m.get("role") != "system":
+                c = str(m.get("content", ""))
+                if privacy.classify(c) != privacy.PUBLIC:
+                    m["content"] = privacy.redact(c)
+                    changed = True
+            redacted.append(m)
+        return (redacted, private) if changed else (messages, private)
 
     def complete(self, messages, tools=None, category="task", private=False,
                  override_privacy=False):

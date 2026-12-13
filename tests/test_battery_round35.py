@@ -57,6 +57,13 @@ class PrivacyTest(unittest.TestCase):
         msgs = [{"role": "user", "content": SEED}]
         _, private = r._privacy_gate(msgs, False, False)
         self.assertTrue(private)
+        # Tool-result secret shapes redact, never block.
+        tool_msgs, priv2 = r._privacy_gate(
+            [{"role": "user", "content": "check registry"},
+             {"role": "tool", "content": "addr " + "b" * 64}],
+            False, False)
+        self.assertFalse(priv2)
+        self.assertNotIn("b" * 64, tool_msgs[1]["content"])
         msgs2, _ = r._privacy_gate(
             [{"role": "user", "content": "mail a@example.com"}],
             False, False)
