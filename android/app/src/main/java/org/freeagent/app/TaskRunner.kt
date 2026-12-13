@@ -459,6 +459,32 @@ class TaskRunner(private val context: Context) {
                 it.put("messages", messages)
             }
         }
+        // CONNECTOR ACTION APPROVED (v1.0.49): a
+        // Telegram send/delete parked for the user's
+        // word; the word landed — tell her once to
+        // make the exact same call again (the gate
+        // opens only for that exact recipient/content).
+        if (task.optBoolean("connectorApproved") &&
+            task.has("pendingConnectorAction") &&
+            !task.optBoolean("connectorResumeNoted") &&
+            messages.length() > 0
+        ) {
+            val pending =
+                task.optJSONObject("pendingConnectorAction")
+            messages.put(JSONObject().put("role", "user").put(
+                "content",
+                "The user approved the Telegram action " +
+                    "in the chat. Call " +
+                    "${pending?.optString("tool")} now " +
+                    "with exactly the recipient and " +
+                    "content you prepared — approval " +
+                    "covers that exact action only."
+            ))
+            store.update(id) {
+                it.put("connectorResumeNoted", true)
+                it.put("messages", messages)
+            }
+        }
         var stepsDone = task.optInt("steps", 0)
         // v1.0.14 finish-landing trackers: whether this run
         // has landed real tool work (the pending-finish
@@ -1961,6 +1987,10 @@ class TaskRunner(private val context: Context) {
                             executeCalendarTool(id, name, args)
                         TaskTools.Executor.MAIL ->
                             executeMailTool(id, task, name, args, stepsDone)
+                        TaskTools.Executor.CONNECTOR ->
+                            executeConnectorTool(
+                                id, task, name, args, stepsDone
+                            )
                         TaskTools.Executor.MEMORY ->
                             executeMemoryTool(name, args)
                         TaskTools.Executor.REFUSE_X -> TaskTools.X_REFUSAL
@@ -3376,6 +3406,116 @@ class TaskRunner(private val context: Context) {
                     }
                 }
                 else -> TaskTools.unknownToolRepair(name)
+            }
+        } catch (e: Exception) {
+            "error: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    /** The connector executor (v1.0.49): declared
+     *  Telegram tools behind the foundation gates.
+     *  Read = standing once enabled. Send/delete park
+     *  for per-action approval showing exact
+     *  recipient + exact content; approval is
+     *  one-shot and bound to that exact action — a
+     *  changed recipient/content parks again (paused
+     *  step economy: the park returns before any
+     *  window accounting, like the gmail send park).
+     *  Not enabled/connected = named honest failure,
+     *  never a browser substitute. */
+    private fun executeConnectorTool(
+        id: String, task: JSONObject, name: String,
+        args: JSONObject, stepsDone: Int
+    ): String {
+        val tg = TelegramConnector(context)
+        val recipient = args.optString("chat_id")
+            .ifEmpty { args.optString("channel") }
+        val content = args.optString("text")
+            .ifEmpty { args.optString("caption") }
+            .ifEmpty { args.optString("photo") }
+            .ifEmpty { args.optString("document") }
+        val pending =
+            task.optJSONObject("pendingConnectorAction")
+        val approved = task.optBoolean("connectorApproved") &&
+            pending != null &&
+            pending.optString("tool") == name &&
+            pending.optString("recipient") == recipient &&
+            pending.optString("content") == content
+        return try {
+            val result = when (name) {
+                "tg_get_me" -> tg.getMe().toString()
+                "tg_list_updates" -> tg.listUpdates(
+                    args.optInt("limit", 20)
+                ).toString()
+                "tg_send_message" -> tg.sendMessage(
+                    recipient, args.optString("text"),
+                    approved
+                ).toString()
+                "tg_send_photo" -> tg.sendPhoto(
+                    recipient, args.optString("photo"),
+                    args.optString("caption"), approved
+                ).toString()
+                "tg_send_document" -> tg.sendDocument(
+                    recipient, args.optString("document"),
+                    args.optString("caption"), approved
+                ).toString()
+                "tg_channel_post" -> tg.channelPost(
+                    recipient, args.optString("text"),
+                    approved
+                ).toString()
+                "tg_edit_message" -> tg.editMessage(
+                    recipient,
+                    args.optLong("message_id"),
+                    args.optString("text"), approved
+                ).toString()
+                "tg_delete_message" -> tg.deleteMessage(
+                    recipient,
+                    args.optLong("message_id"), approved
+                ).toString()
+                else -> TaskTools.unknownToolRepair(name)
+            }
+            if (approved) {
+                // One-shot: approval is spent.
+                store.update(id) {
+                    it.put("connectorApproved", false)
+                    it.remove("pendingConnectorAction")
+                    it.remove("connectorResumeNoted")
+                }
+            }
+            result
+        } catch (e: TelegramConnector.ConnectorException) {
+            if (e.code == "APPROVAL_REQUIRED") {
+                val kind = if (name == "tg_delete_message") {
+                    "connector_delete"
+                } else {
+                    "connector_send"
+                }
+                val detail = "to $recipient — " +
+                    content.take(200)
+                store.update(id, TaskStates.PAUSED) {
+                    it.put("steps", stepsDone)
+                    it.put(PlanAct.APPROVAL_KIND_FIELD, kind)
+                    it.put(
+                        PlanAct.APPROVAL_DETAIL_FIELD, detail
+                    )
+                    it.put(
+                        "pendingConnectorAction",
+                        JSONObject()
+                            .put("tool", name)
+                            .put("recipient", recipient)
+                            .put("content", content)
+                    )
+                    it.put(
+                        "note", PlanAct.parkNote(kind, detail)
+                    )
+                    EventLog.append(
+                        it, "connector_parked",
+                        System.currentTimeMillis()
+                    )
+                }
+                GMAIL_PARK_OBSERVATION
+            } else {
+                "error: ${e.code}: ${e.message}"
             }
         } catch (e: Exception) {
             "error: ${e.javaClass.simpleName}: ${e.message}"

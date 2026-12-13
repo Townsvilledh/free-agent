@@ -28,8 +28,8 @@ android {
         applicationId "org.freeagent.app"
         minSdk 29          // Android 10 — the Galaxy A12's floor
         targetSdk 34
-        versionCode 71
-        versionName "1.0.48"
+        versionCode 72
+        versionName "1.0.49"
         // The WalletConnect SDK (v0.10) takes the app past one
         // dex; minSdk 29 (ART) runs multidex natively, this just
         // lets Gradle emit it.
@@ -114,6 +114,18 @@ android {
     }
 
     packaging {
+        // Size (v1.0.49): dex files shipped STORED
+        // (uncompressed, ~19MB of the 27MB APK) for
+        // mmap. Lille is downloaded over mobile data
+        // on low-end phones — download size beats
+        // install-time extraction. Legacy packaging
+        // compresses dex in the APK; Android extracts
+        // at install (the pre-embedded-dex default,
+        // universal on minSdk 29). Native libs stay
+        // both phone ABIs (arm64 + legacy armv7).
+        dex {
+            useLegacyPackaging true
+        }
         resources {
             // Licence/notice texts ride in the repo, not
             // the APK; duplicate META-INF entries from the

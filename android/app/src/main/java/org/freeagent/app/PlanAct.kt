@@ -138,6 +138,12 @@ object PlanAct {
                 "She's ready to send that email ($detail) — " +
                     "say \"approve send\" here and it goes; " +
                     "anything else and it stays unsent."
+            "connector_send", "connector_delete" ->
+                "She's ready to do that on Telegram " +
+                    "($detail) — say \"approve send\" " +
+                    "here and it goes exactly as shown; " +
+                    "anything else and nothing is sent " +
+                    "or deleted."
             else ->
                 "Plan ready — she has laid out the work and is " +
                     "waiting for your word. Say \"approve\" here " +

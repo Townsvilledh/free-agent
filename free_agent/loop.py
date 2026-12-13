@@ -5893,9 +5893,18 @@ def _items_missing_fields(summary, state):
         # coverage shape — the field is accounted for,
         # not silently missing. An item with neither a
         # grounded field nor the label still bounces.
+        # (v1.0.49, round-34 research class) A rolling /
+        # open-ended status is the same honest dated
+        # enumeration: the item's deadline shape is
+        # accounted for ("rolling applications", "no
+        # closing date") instead of silently dateless.
+        # An item with neither a grounded date nor any
+        # status label still bounces below.
         if re.search(
                 r"\b(?:not shown|not stated|no deadline|"
-                r"deadline unknown|not listed)\b",
+                r"deadline unknown|not listed|rolling|"
+                r"open[- ]ended|no closing date|"
+                r"closes when filled|always open)\b",
                 body, re.I):
             continue
         grounded = False

@@ -2732,6 +2732,10 @@ class MainActivity : AppCompatActivity() {
             it.remove("note")
             if (kind == "gmail_send") {
                 it.put("gmailSendApproved", true)
+            } else if (kind == "connector_send" ||
+                kind == "connector_delete"
+            ) {
+                it.put("connectorApproved", true)
             } else {
                 it.put(PlanAct.MODE_FIELD, PlanAct.MODE_ACT)
                 it.put("planApproved", true)
@@ -2744,7 +2748,10 @@ class MainActivity : AppCompatActivity() {
         TaskWorker.enqueue(this, taskId)
         appendAssistantMessage(
             chatId,
-            if (kind == "gmail_send") {
+            if (kind == "gmail_send" ||
+                kind == "connector_send" ||
+                kind == "connector_delete"
+            ) {
                 "Approved — she's sending it now."
             } else {
                 "Approved — she's carrying out the plan now."

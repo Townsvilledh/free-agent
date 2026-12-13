@@ -134,6 +134,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val kit = findViewById<LinearLayout>(R.id.settingsKitContainer)
+        kit.addView(buildConnectorsBlock())
         kit.addView(buildGmailBlock())
         kit.addView(buildLanBlock())
         kit.addView(buildHeartbeatBlock())
@@ -229,6 +230,219 @@ class SettingsActivity : AppCompatActivity() {
             row.addView(b, p)
         }
         return row
+    }
+
+
+    /** Connectors (v1.0.49): manifest registry with
+     *  pre-install consent, install/enable/write as
+     *  separate steps, credential via the secure box
+     *  into the per-connector vault namespace, remove
+     *  = vault wipe + named provider step. Nothing
+     *  is on by default. Telegram is first; its bot
+     *  identity is the user's BotFather step. */
+    private fun buildConnectorsBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Connectors"))
+        block.addView(blockHint(
+            "Declared capability packs. Nothing is " +
+                "on by default; read never implies " +
+                "write; sends and deletes always ask " +
+                "you first."
+        ))
+        val store = ConnectorStore(this)
+        for (manifest in Connectors.CATALOGUE) {
+            val tg = TelegramConnector(this)
+            block.addView(blockTitle(manifest.name))
+            block.addView(blockHint(
+                Connectors.consentSummary(manifest)
+            ))
+            val status = blockStatus()
+            fun refresh() {
+                val state = store.state(manifest.id)
+                status.text = "State: " +
+                    state.name.lowercase()
+                        .replace('_', '-') +
+                    if (tg.hasToken()) {
+                        " · token saved securely"
+                    } else {
+                        " · no token saved"
+                    }
+            }
+            refresh()
+            block.addView(status)
+            block.addView(blockHint(
+                Connectors.BOTFATHER_STEP
+            ))
+            val install = Button(this).apply {
+                text = "Install (consent above)"
+            }
+            val enable = Button(this).apply {
+                text = "Enable read"
+            }
+            val write = Button(this).apply {
+                text = "Enable write"
+            }
+            val disable = Button(this).apply {
+                text = "Disable"
+            }
+            val remove = Button(this).apply {
+                text = "Remove"
+            }
+            install.setOnClickListener {
+                // Manifest growth since consent needs
+                // re-consent: the summary above is the
+                // re-consent text; installing stamps it.
+                store.setState(
+                    manifest.id,
+                    Connectors.State.INSTALLED
+                )
+                store.setConsentedVersion(
+                    manifest.id, manifest.version
+                )
+                store.audit(
+                    manifest.id, "-", "-",
+                    "installed_consented"
+                )
+                refresh()
+            }
+            enable.setOnClickListener {
+                val cur = store.state(manifest.id)
+                if (cur == Connectors.State.INSTALLED ||
+                    cur == Connectors.State.DISABLED
+                ) {
+                    store.setState(
+                        manifest.id,
+                        Connectors.State.ENABLED
+                    )
+                    store.audit(
+                        manifest.id, "-", "read",
+                        "enabled"
+                    )
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Install first — the manifest " +
+                            "above is the consent.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refresh()
+            }
+            write.setOnClickListener {
+                if (store.state(manifest.id) ==
+                    Connectors.State.ENABLED
+                ) {
+                    store.setState(
+                        manifest.id,
+                        Connectors.State.WRITE_ENABLED
+                    )
+                    store.audit(
+                        manifest.id, "-", "-",
+                        "write_enabled"
+                    )
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Enable read first; write is " +
+                            "a separate opt-in.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refresh()
+            }
+            disable.setOnClickListener {
+                store.cancelQueue(manifest.id)
+                store.setState(
+                    manifest.id,
+                    Connectors.State.DISABLED
+                )
+                store.audit(
+                    manifest.id, "-", "-", "disabled"
+                )
+                refresh()
+            }
+            remove.setOnClickListener {
+                val step = tg.remove()
+                Toast.makeText(
+                    this,
+                    "Removed. Provider step: $step",
+                    Toast.LENGTH_LONG
+                ).show()
+                refresh()
+            }
+            block.addView(buttonRow(install, enable))
+            block.addView(buttonRow(write, disable, remove))
+            // Secure credential box: token goes
+            // straight to the vault namespace; chat,
+            // model and logs never see it. Receipt
+            // only, then getMe verification.
+            val cardHolder = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val connect = Button(this).apply {
+                text = "Connect bot token (secure box)"
+            }
+            connect.setOnClickListener {
+                cardHolder.removeAllViews()
+                cardHolder.addView(
+                    CredentialBox.buildCard(
+                        this, "Telegram bot",
+                        CredentialBox.KIND_API_KEY,
+                        onSubmit = { _, secret ->
+                            val receipt =
+                                tg.storeToken(secret)
+                            cardHolder.removeAllViews()
+                            if (receipt == null) {
+                                Toast.makeText(
+                                    this,
+                                    "That token could " +
+                                        "not be saved — " +
+                                        "nothing stored.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this, receipt,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                Thread {
+                                    val msg = try {
+                                        tg.connectReceipt()
+                                    } catch (e: Exception) {
+                                        "Saved, but " +
+                                            "verification " +
+                                            "did not " +
+                                            "complete: " +
+                                            (e.message
+                                                ?: "unknown")
+                                    }
+                                    runOnUiThread {
+                                        Toast.makeText(
+                                            this, msg,
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        refresh()
+                                    }
+                                }.start()
+                            }
+                            refresh()
+                        },
+                        onCancel = {
+                            cardHolder.removeAllViews()
+                            Toast.makeText(
+                                this,
+                                "Not saved — nothing " +
+                                    "was stored.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                )
+            }
+            block.addView(connect)
+            block.addView(cardHolder)
+        }
+        return block
     }
 
     /** Motion (v1.0.43): Full / Reduced / Off, default

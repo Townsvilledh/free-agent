@@ -592,6 +592,26 @@ object TaskTools {
                     "done here."
             )
         }
+        out.append(
+            " Telegram connector tools tg_get_me, " +
+                "tg_list_updates (read, standing once " +
+                "enabled), tg_send_message{chat_id,text}, " +
+                "tg_send_photo, tg_send_document, " +
+                "tg_edit_message, tg_delete_message, " +
+                "tg_channel_post exist only when the " +
+                "Telegram connector is enabled in " +
+                "Settings → Connectors; sends/deletes " +
+                "always park for the user's per-action " +
+                "approval showing exact recipient and " +
+                "content. If it is not enabled/connected " +
+                "the tools answer NOT_ENABLED / " +
+                "NOT_CONNECTED naming that one setup " +
+                "step — never substitute browser " +
+                "scraping of Telegram, and never ask " +
+                "the user to paste messages or a token " +
+                "in chat. A bot cannot read the user's " +
+                "personal chats."
+        )
         if (plan.routed.isNotEmpty()) {
             out.append(
                 " This job also names " +
@@ -612,7 +632,8 @@ object TaskTools {
     // ---------- tool dispatch ----------
 
     enum class Executor {
-        BROWSER, NOTES, CALENDAR, MAIL, MEMORY, REFUSE_X, UNKNOWN
+        BROWSER, NOTES, CALENDAR, MAIL, MEMORY, CONNECTOR,
+        REFUSE_X, UNKNOWN
     }
 
     private val BROWSER_FAMILY = setOf(
@@ -655,6 +676,9 @@ object TaskTools {
      *  runs (where a snapshot exists — notes). */
     val MUTATING_TOOLS: Set<String> = setOf(
         "write_note", "calendar_create", "gmail_send",
+        "tg_send_message", "tg_send_photo",
+        "tg_send_document", "tg_edit_message",
+        "tg_delete_message", "tg_channel_post",
         "browser_click", "browser_click_mark", "browser_type",
         "browser_type_secret", "browser_upload",
         "vault_gen_secret", "vault_record_account",
@@ -669,7 +693,7 @@ object TaskTools {
      *  shape is a written tool call, not prose. */
     val ALL_TOOL_NAMES: Set<String> =
         BROWSER_FAMILY + NOTE_FAMILY + CALENDAR_FAMILY +
-            MAIL_FAMILY + MEMORY_FAMILY +
+            MAIL_FAMILY + MEMORY_FAMILY + CONNECTOR_FAMILY +
             setOf(
                 "finish", "propose_plan", "plan_note",
                 "request_credential"
@@ -694,6 +718,7 @@ object TaskTools {
                 if (calendarActive) Executor.CALENDAR else Executor.UNKNOWN
             tool in MAIL_FAMILY ->
                 if (mailActive) Executor.MAIL else Executor.UNKNOWN
+            tool in CONNECTOR_FAMILY -> Executor.CONNECTOR
             tool in MEMORY_FAMILY -> Executor.MEMORY
             tool in NOTE_FAMILY -> Executor.NOTES
             else -> Executor.UNKNOWN

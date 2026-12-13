@@ -52,7 +52,7 @@ class DeviceVault(context: Context) {
         appContext.getSharedPreferences("lille_accounts", Context.MODE_PRIVATE)
 
     companion object {
-        private val KEY_RE = Regex("^[A-Za-z0-9_.-]{1,64}$")
+        private val KEY_RE = Regex("^[A-Za-z0-9_.:-]{1,80}$") // colon: connector:<id>:<name> namespaces (v1.0.49)
         private const val ALPHABET =
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_=+"
 
