@@ -31,6 +31,13 @@ interface HeartbeatData {
     fun heartbeatText(): String?
     fun heartbeatSignature(): String
     fun saveHeartbeatSignature(signature: String)
+
+    /** Need keys already surfaced (v1.0.48): a need
+     *  reports ONCE, then silence until its state —
+     *  and key — changes. Defaults keep test fakes
+     *  compiling; the real store persists them. */
+    fun reportedNeedKeys(): Set<String> = emptySet()
+    fun saveReportedNeedKeys(keys: Set<String>) {}
 }
 
 class ProactivePass(
@@ -84,17 +91,40 @@ class ProactivePass(
                 hb.saveHeartbeatSignature(newSignature)
             is Heartbeat.Outcome.Surface -> {
                 hb.saveHeartbeatSignature(newSignature)
-                val report = writeReport(
-                    "NEEDS YOU", "While you were away",
-                    outcome.needs.joinToString("\n") { "• ${it.text}" },
-                    t
+                // Report once, then silence (v1.0.48):
+                // only needs whose stable key has not
+                // been surfaced before earn a report +
+                // notification. The old shape wrote a
+                // fresh random-id report EVERY pass and
+                // notifyWatch deduped on that id, so
+                // the identical finished result notified
+                // four times in one morning. Resolved
+                // keys are pruned, so a genuine
+                // recurrence later reports again.
+                val reported = hb.reportedNeedKeys()
+                val fresh = outcome.needs.filter {
+                    it.key.isEmpty() || it.key !in reported
+                }
+                hb.saveReportedNeedKeys(
+                    outcome.needs.map { it.key }
+                        .filter { it.isNotEmpty() }.toSet()
                 )
-                summary.watchResults.add(
-                    report.optString("id") to
-                        outcome.needs.firstOrNull()?.text.orEmpty()
-                )
-                summary.reportsWritten++
-                summary.heartbeatNeeds = outcome.needs.size
+                if (fresh.isNotEmpty()) {
+                    writeReport(
+                        "NEEDS YOU", "While you were away",
+                        fresh.joinToString("\n") {
+                            "• ${it.text}"
+                        },
+                        t
+                    )
+                    summary.watchResults.add(
+                        fresh.first().key.ifEmpty {
+                            "heartbeat"
+                        } to fresh.first().text
+                    )
+                    summary.reportsWritten++
+                    summary.heartbeatNeeds = fresh.size
+                }
             }
         }
     }

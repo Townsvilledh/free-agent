@@ -92,7 +92,21 @@ object Heartbeat {
     /** One thing that needs the user. [kind] is one of
      *  "parked", "unreported" or "due"; [text] is the
      *  user-facing line, in plain work terms. */
-    data class Need(val kind: String, val text: String)
+    data class Need(
+        val kind: String,
+        val text: String,
+        /** Stable identity of THIS need (v1.0.48):
+         *  task + state (+ wall step) for task needs,
+         *  the item text for due items. The caller
+         *  persists reported keys and surfaces each
+         *  key ONCE — silence until the state (and
+         *  therefore the key) changes. Before this,
+         *  every pass re-surfaced the same need with
+         *  a fresh random report id, and Ethuram got
+         *  the identical watch notification four
+         *  times in one morning. */
+        val key: String = ""
+    )
 
     /** The verdict of one pass. [Skip] = nothing to look
      *  at and nothing changed; [Silent] = looked, nothing
@@ -220,7 +234,10 @@ object Heartbeat {
                 needs.add(
                     Need(
                         "parked",
-                        "One job is waiting on a step from you: " + gist(task)
+                        "One job is waiting on a step from you: " + gist(task),
+                        "parked:" + task.optString("id") +
+                            ":" + task.optString("wallStep")
+                            .hashCode()
                     )
                 )
             }
@@ -231,7 +248,9 @@ object Heartbeat {
                 needs.add(
                     Need(
                         "unreported",
-                        "Finished work to report: " + gist(task)
+                        "Finished work to report: " + gist(task),
+                        "unreported:" + task.optString("id") +
+                            ":" + task.optString("state")
                     )
                 )
             }
@@ -239,7 +258,8 @@ object Heartbeat {
         for (item in parsed) {
             val due = item.dueMs
             if (due != null && due <= nowMs) {
-                needs.add(Need("due", item.text))
+                needs.add(Need(
+                    "due", item.text, "due:" + item.text))
             }
         }
 

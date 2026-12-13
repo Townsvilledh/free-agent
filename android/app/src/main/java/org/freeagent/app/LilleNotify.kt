@@ -107,6 +107,16 @@ object LilleNotify {
     private fun dedupeKey(taskId: String, state: String) =
         "$taskId:$state"
 
+    /** Stable notification identity (v1.0.48): the
+     *  same event key always maps to the same tag +
+     *  id, so a re-post UPDATES the existing
+     *  notification in place instead of stacking a
+     *  repeat beside it. */
+    fun tagFor(key: String): String = "lille:$key"
+
+    fun notificationIdFor(key: String): Int =
+        4000 + (key.hashCode() and 0x3FF)
+
     /** Post once per task+state event. Returns true when
      *  a notification was posted (or already had been —
      *  the event is accounted for either way). */
@@ -169,7 +179,8 @@ object LilleNotify {
                 )
                 .build()
             manager.notify(
-                4000 + (key.hashCode() and 0x3FF), notification
+                tagFor(key), notificationIdFor(key),
+                notification
             )
             prefs.edit().putLong(key, updatedAt).apply()
             true
@@ -190,7 +201,15 @@ object LilleNotify {
             "lille_notify", Context.MODE_PRIVATE
         )
         val key = "watch:$resultId"
-        if (prefs.contains(key)) return true
+        // Same result, same text: already notified —
+        // silence. Same result, CHANGED text: update
+        // the one notification in place (same tag/id).
+        val textHash = text.trim().hashCode()
+        if (prefs.getInt(key, 0) == textHash &&
+            prefs.contains(key)
+        ) {
+            return true
+        }
         return try {
             val manager = context.getSystemService(
                 NotificationManager::class.java
@@ -222,11 +241,10 @@ object LilleNotify {
                 )
                 .build()
             manager.notify(
-                5000 + (key.hashCode() and 0x3FF), notification
+                tagFor(key), notificationIdFor(key),
+                notification
             )
-            prefs.edit().putLong(
-                key, System.currentTimeMillis()
-            ).apply()
+            prefs.edit().putInt(key, textHash).apply()
             true
         } catch (e: Exception) {
             false

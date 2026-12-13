@@ -256,6 +256,92 @@ class Lille148Test {
         assertNotEquals(a, b)
     }
 
+    // ---- 5. Notification dedupe (watch repeats) ----
+
+    private class FakeProactiveData : ProactiveData {
+        val cmts = mutableListOf<JSONObject>()
+        val rpts = mutableListOf<JSONObject>()
+        val pks = mutableMapOf<String, String>()
+        override fun commitments() = cmts.toMutableList()
+        override fun saveCommitments(
+            list: List<JSONObject>) {
+            cmts.clear(); cmts.addAll(list)
+        }
+        override fun reports() = rpts.toMutableList()
+        override fun saveReports(list: List<JSONObject>) {
+            rpts.clear(); rpts.addAll(list)
+        }
+        override fun pickups() = pks.toMutableMap()
+        override fun savePickups(
+            map: Map<String, String>) {
+            pks.clear(); pks.putAll(map)
+        }
+    }
+
+    private class FakeHeartbeat : HeartbeatData {
+        var signature = ""
+        var reported: Set<String> = emptySet()
+        override fun heartbeatText(): String? = null
+        override fun heartbeatSignature() = signature
+        override fun saveHeartbeatSignature(
+            signature: String) {
+            this.signature = signature
+        }
+        override fun reportedNeedKeys() = reported
+        override fun saveReportedNeedKeys(
+            keys: Set<String>) {
+            reported = keys
+        }
+    }
+
+    @Test
+    fun sameFinishedResultNotifiesOnceAcrossPasses() {
+        // Ethuram's phone: identical watch result at
+        // 7:22, 8:17, 8:36, 8:51. One report, one
+        // watch result, then silence.
+        val data = FakeProactiveData()
+        val hb = FakeHeartbeat()
+        val finished = JSONObject()
+            .put("id", "x-create")
+            .put("text", "Create your OWN X account")
+            .put("state", TaskStates.COMPLETED)
+            .put("updatedAt", 1_000L)
+        var watchTotal = 0
+        repeat(4) { pass ->
+            val summary = ProactivePass(
+                data, { listOf(finished) },
+                { 200 to "" }, { 2_000L + pass },
+                heartbeat = hb
+            ).run()
+            watchTotal += summary.watchResults.size
+        }
+        assertEquals(1, watchTotal)
+        assertEquals(1, data.rpts.size)
+        // A genuine state change notifies again.
+        finished.put("state", TaskStates.FAILED)
+        val changed = ProactivePass(
+            data, { listOf(finished) },
+            { 200 to "" }, { 9_000L }, heartbeat = hb
+        ).run()
+        assertEquals(1, changed.watchResults.size)
+        assertEquals(2, data.rpts.size)
+    }
+
+    @Test
+    fun notificationIdentityIsStableForUpdateInPlace() {
+        val key = "watch:unreported:x-create:completed"
+        assertEquals(
+            LilleNotify.tagFor(key),
+            LilleNotify.tagFor(key))
+        assertEquals(
+            LilleNotify.notificationIdFor(key),
+            LilleNotify.notificationIdFor(key))
+        assertNotEquals(
+            LilleNotify.tagFor(key),
+            LilleNotify.tagFor(
+                "watch:unreported:x-create:failed"))
+    }
+
     @Test
     fun identicalPausedCardIsNotSentTwice() {
         val task = pausedTask("a", "Fluid bug hunt", "rested")

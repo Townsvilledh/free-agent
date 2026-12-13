@@ -52,6 +52,25 @@ class ProactiveStore(private val context: Context) : ProactiveData, HeartbeatDat
     }
 
     @Synchronized
+    override fun reportedNeedKeys(): Set<String> {
+        val arr = root().optJSONArray("reportedNeedKeys")
+            ?: return emptySet()
+        return (0 until arr.length())
+            .map { arr.optString(it) }
+            .filter { it.isNotEmpty() }.toSet()
+    }
+
+    @Synchronized
+    override fun saveReportedNeedKeys(keys: Set<String>) {
+        val root = root()
+        root.put(
+            "reportedNeedKeys",
+            org.json.JSONArray(keys.toList())
+        )
+        write(root)
+    }
+
+    @Synchronized
     private fun root(): JSONObject {
         if (!file.exists()) return JSONObject()
         return try {
