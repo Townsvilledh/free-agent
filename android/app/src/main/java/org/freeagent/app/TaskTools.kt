@@ -664,6 +664,18 @@ object TaskTools {
     /** Her stored memory (v1.0.4): base kit for every
      *  general task, like notes — knowing the user is not
      *  a class a job has to name. */
+    /** Connector tools (v1.0.49): declared-manifest
+     *  tools only, always dispatched to the connector
+     *  executor which honest-fails NOT_ENABLED /
+     *  NOT_CONNECTED naming the Settings step when
+     *  off — never a silent browser substitute. */
+    val CONNECTOR_FAMILY = setOf(
+        "tg_get_me", "tg_list_updates", "tg_send_message",
+        "tg_send_photo", "tg_send_document",
+        "tg_edit_message", "tg_delete_message",
+        "tg_channel_post"
+    )
+
     private val MEMORY_FAMILY = setOf(
         "memory_read", "memory_write", "memory_search"
     )
