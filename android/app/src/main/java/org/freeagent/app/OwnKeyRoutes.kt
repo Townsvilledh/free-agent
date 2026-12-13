@@ -93,13 +93,13 @@ object OwnKeyRoutes {
         Spec(
             BrainFailure.Route.GROQ, "Groq", "apikey.groq",
             "https://api.groq.com/openai/v1", "openai/gpt-oss-120b",
-            "Free key: console.groq.com"
+            "Free key: console.groq.com — then turn on Zero Data Retention in Groq Data Controls"
         ),
         Spec(
             BrainFailure.Route.GEMINI, "Google Gemini", "apikey.gemini",
             "https://generativelanguage.googleapis.com/v1beta/openai",
             "gemini-flash-latest",
-            "Free key: Google AI Studio (aistudio.google.com)"
+            "Free key: Google AI Studio (aistudio.google.com) — WARNING: free tier may train on what you send; private content is never sent there"
         ),
         Spec(
             BrainFailure.Route.CEREBRAS, "Cerebras", "apikey.cerebras",

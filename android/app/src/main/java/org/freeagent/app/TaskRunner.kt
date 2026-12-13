@@ -2750,6 +2750,10 @@ class TaskRunner(private val context: Context) {
         url: String, model: String, key: String?, messages: JSONArray
     ): JSONObject {
         val body = JSONObject().put("model", model).put("messages", messages)
+        if (url.contains("openrouter")) {
+            body.put("provider",
+                JSONObject(Privacy.OPENROUTER_ZDR_JSON))
+        }
         val builder = Request.Builder()
             .url(url)
             .post(body.toString().toRequestBody("application/json".toMediaType()))

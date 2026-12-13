@@ -49,7 +49,7 @@ import json, time, urllib.request, urllib.error
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import chatguard, recovery
+from . import chatguard, privacy, recovery
 
 # Overall wall-clock cap for one streamed model call
 # (v1.0.49): slow-drip streams are cut and the route
@@ -458,6 +458,10 @@ class Router:
         retry_after)."""
         body = {"model": provider.models[0], "messages": messages,
                 "max_tokens": getattr(provider, "max_tokens", 2000)}
+        if provider.name.startswith("openrouter"):
+            # Zero-retention hardcoded (v1.0.50): fails closed
+            # when no ZDR endpoint matches; never send bare.
+            body["provider"] = dict(privacy.OPENROUTER_PROVIDER_PARAMS)
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -691,6 +695,32 @@ class Router:
         self.sleeper(delay + 0.05)
         return True
 
+
+    def _privacy_gate(self, messages, private, override_privacy):
+        """Privacy plumbing Slice 1 (v1.0.50): classification
+        runs BEFORE routing, automatically — private no longer
+        defaults to public for content a caller forgot to mark.
+        Secret-bearing -> trusted routes only (private=True);
+        personal -> redacted before any route sees it. Explicit
+        per-task override is the only way past, audit-logged
+        metadata-only by the walks."""
+        if override_privacy:
+            return messages, private
+        body = "\n".join(str(m.get("content", "")) for m in messages
+                         if m.get("role") != "system")
+        cls = privacy.classify(body)
+        if cls == privacy.SECRET:
+            return messages, True
+        if cls == privacy.PERSONAL and not private:
+            redacted = []
+            for m in messages:
+                m = dict(m)
+                if m.get("role") != "system":
+                    m["content"] = privacy.redact(str(m.get("content", "")))
+                redacted.append(m)
+            return redacted, private
+        return messages, private
+
     def complete(self, messages, tools=None, category="task", private=False,
                  override_privacy=False):
         """Route one raw completion (Fallback Law + privacy routing,
@@ -702,6 +732,8 @@ class Router:
         recovery is near is waited out in-run and the walk
         retried — the caller only sees the queued result when
         recovery is genuinely minutes away."""
+        messages, private = self._privacy_gate(
+            messages, private, override_privacy)
         waits, waited_for = 0, []
         self._wait_total = 0.0
         while True:
@@ -876,6 +908,8 @@ class Router:
         provider excluded); a second hit replaces the reply
         with chatguard.PLAIN_LINE and the rejected text
         stays in the audit only."""
+        messages, private = self._privacy_gate(
+            messages, private, override_privacy)
         result = self._chat_once(messages, category=category,
                                  private=private, override_privacy=override_privacy)
         text = result.get("text") or ""

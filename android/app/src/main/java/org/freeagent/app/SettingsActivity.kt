@@ -141,6 +141,7 @@ class SettingsActivity : AppCompatActivity() {
         kit.addView(buildAccountsBlock())
         kit.addView(buildMotionBlock())
         kit.addView(buildUpdateBlock())
+        kit.addView(buildPrivacyBlock())
 
         val container = findViewById<LinearLayout>(R.id.settingsKeysContainer)
         for (spec in OwnKeyRoutes.SPECS) {
@@ -454,6 +455,33 @@ class SettingsActivity : AppCompatActivity() {
      *  fresh fetch, reports honestly (available / latest
      *  / could-not-check), and a second tap with an
      *  update known opens the download. */
+
+    /** Privacy page (v1.0.50 Slice 1): read-only route
+     *  tiers + may-train warning + Groq ZDR guidance +
+     *  "What Lille learned" surface (slice A). */
+    private fun buildPrivacyBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Privacy"))
+        block.addView(blockHint(Privacy.settingsPrivacyPage()))
+        block.addView(blockTitle("What Lille learned"))
+        val learned = try {
+            val store = AgentStateStore(this)
+            val raw = store.io(AgentStateStore.SECTION_SKILLS).read()
+            val skills = mutableListOf<org.json.JSONObject>()
+            if (!raw.isNullOrBlank()) {
+                val arr = org.json.JSONObject(raw)
+                    .optJSONArray("skills")
+                if (arr != null) for (i in 0 until arr.length())
+                    arr.optJSONObject(i)?.let { skills.add(it) }
+            }
+            SelfImprove.learnedSurface(skills)
+        } catch (e: Exception) {
+            "Nothing learned yet."
+        }
+        block.addView(blockHint(learned))
+        return block
+    }
+
     private fun buildUpdateBlock(): LinearLayout {
         val block = LinearLayout(this)
         block.orientation = LinearLayout.VERTICAL

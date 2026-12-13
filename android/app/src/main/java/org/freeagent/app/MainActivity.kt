@@ -295,6 +295,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Currently picked attachment (uri + display name + mime), or null. */
     private var pendingAttachment: Triple<Uri, String, String?>? = null
+    // Media send Slice 1 (v1.0.50): multi-pick batch; send
+    // never waits on copy/process (background after bubble).
+    private val pendingAttachments =
+        mutableListOf<Triple<Uri, String, String?>>()
 
     /** True while renderChat restores a saved draft, so
      *  the restore itself is not saved as a new draft. */
@@ -380,8 +384,9 @@ class MainActivity : AppCompatActivity() {
     private var fluidIdentity: FluidIdentityStore.Identity? = null
 
     private val pickAttachment =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) onAttachmentPicked(uri)
+        registerForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            uris.forEach { onAttachmentPicked(it) }
         }
 
     private fun flightFor(chatId: String): Flight =
@@ -1245,25 +1250,48 @@ class MainActivity : AppCompatActivity() {
     private fun onAttachmentPicked(uri: Uri) {
         val name = queryDisplayName(uri) ?: uri.lastPathSegment ?: "attachment"
         val mime = contentResolver.getType(uri)
-        pendingAttachment = Triple(uri, name, mime)
+        val candidate = MediaSend.Item(name, mime, querySize(uri))
+        val (accepted, notes) = MediaSend.acceptBatch(
+            pendingAttachments.map {
+                MediaSend.Item(it.second, it.third, null)
+            } + candidate)
+        if (accepted.size <= pendingAttachments.size) {
+            // Over batch/size cap: say so plainly, batch stands.
+            attachmentName.text = notes.firstOrNull() ?: name
+            attachmentBar.visibility = View.VISIBLE
+            return
+        }
+        pendingAttachments.add(Triple(uri, name, mime))
+        pendingAttachment = pendingAttachments.first()
         // Size before send (v1.0.47): data cost is user
         // money — the bar names the size the picker
         // reports, or stays name-only when it reports
         // none. Never a guessed size.
         attachmentName.text =
-            ThreadVoices.attachmentChipLabel(
+            if (pendingAttachments.size > 1)
+                "${pendingAttachments.size} attachments: " +
+                    pendingAttachments.joinToString(", ") { it.second }
+            else ThreadVoices.attachmentChipLabel(
                 name, querySize(uri))
         attachmentThumb.setImageBitmap(null)
         attachmentThumb.visibility = View.GONE
         if (mime?.startsWith("image/") == true) {
-            try {
-                // API 29+ thumbnail of the user's own picked image.
-                val bmp: Bitmap = contentResolver.loadThumbnail(uri, Size(144, 144), null)
-                attachmentThumb.setImageBitmap(bmp)
-                attachmentThumb.visibility = View.VISIBLE
-            } catch (e: Exception) {
-                attachmentThumb.visibility = View.GONE
-            }
+            // Async thumbnail (v1.0.50): a slow decode never
+            // delays typing, captioning, or sending.
+            Thread {
+                try {
+                    val bmp: Bitmap = contentResolver
+                        .loadThumbnail(uri, Size(144, 144), null)
+                    runOnUiThread {
+                        attachmentThumb.setImageBitmap(bmp)
+                        attachmentThumb.visibility = View.VISIBLE
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        attachmentThumb.visibility = View.GONE
+                    }
+                }
+            }.start()
         }
         attachmentBar.visibility = View.VISIBLE
         // An attachment is composer content (v1.0.6): the
@@ -1299,6 +1327,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearAttachment() {
         pendingAttachment = null
+        pendingAttachments.clear()
         attachmentBar.visibility = View.GONE
         attachmentThumb.setImageBitmap(null)
         if (::sendButton.isInitialized) updateComposerState()
@@ -1577,12 +1606,14 @@ class MainActivity : AppCompatActivity() {
      */
     private fun submitMessage() {
         val raw = input.text.toString().trim()
-        if (raw.isEmpty() && pendingAttachment == null) return
+        if (!MediaSend.canSend(raw, pendingAttachments.map {
+                MediaSend.Item(it.second, it.third, null) })) return
         val chatId = activeChatId
         // Fluency intake (v0.13): captured now — the picker
         // state is cleared below, but whether this message
         // carried a file is part of what it means.
-        val hadAttachment = pendingAttachment != null
+        val hadAttachment = pendingAttachments.isNotEmpty()
+        val pickedMedia = pendingAttachments.toList()
         // v1.0.1 reply-to-message: the pending quote rides
         // this send — visibly on the bubble, in the store,
         // and as marked context in what the model (or a task
@@ -1590,13 +1621,16 @@ class MainActivity : AppCompatActivity() {
         val quote = pendingQuote
 
         var outgoing = raw
-        var display = pendingAttachment?.let { (_, name, mime) ->
-            val note = "[Attached file: $name (${mime ?: "unknown type"}). " +
-                "Note: in this version the attachment is recorded by name only — " +
-                "full file/image understanding is a next step, so do not claim to have seen its contents.]"
-            outgoing = if (outgoing.isEmpty()) note else "$outgoing\n$note"
-            (if (raw.isEmpty()) "" else "$raw ") + "[attachment: $name]"
-        } ?: raw
+        var display = raw
+        if (pickedMedia.isNotEmpty()) {
+            // WhatsApp method: bubble + caption now, local
+            // copy in background below; stored-and-noted
+            // honesty until a vision route exists.
+            val items = pickedMedia.map {
+                MediaSend.Item(it.second, it.third, null) }
+            outgoing = MediaSend.turnContent(raw, items)
+            display = MediaSend.displayText(raw, items)
+        }
         if (quote != null) {
             display = ReplyQuote.displayText(quote.first, quote.second, display)
             outgoing = ReplyQuote.markedContent(quote.first, quote.second, outgoing)
@@ -1612,6 +1646,50 @@ class MainActivity : AppCompatActivity() {
         input.text.clear()
         clearAttachment()
         clearPendingQuote()
+        // Background local copy (media Slice 1): the bubble
+        // is already sent; copy failure never blocks chat.
+        if (pickedMedia.isNotEmpty()) {
+            Thread {
+                val dir = java.io.File(filesDir, "media")
+                dir.mkdirs()
+                for ((uri, name, _) in pickedMedia) {
+                    try {
+                        val safe = name.replace(
+                            Regex("[^A-Za-z0-9._-]"), "_")
+                        val dest = java.io.File(dir,
+                            "${System.currentTimeMillis()}-$safe")
+                        contentResolver.openInputStream(uri)?.use {
+                            inputStream ->
+                            dest.outputStream().use {
+                                inputStream.copyTo(it) }
+                        }
+                    } catch (e: Exception) {
+                        // Per-item failure isolation: caption
+                        // and siblings stand; media kept note
+                        // already in the turn.
+                    }
+                }
+            }.start()
+        }
+        // Privacy plumbing Slice 1 (v1.0.50): classification
+        // before routing. Secret-bearing with no T0/T1 route
+        // in chain is blocked from public relays — stored
+        // locally only, honest line, nothing sent. Personal
+        // reaches the brain redacted; display keeps original.
+        refreshBrainChain()
+        val privacyPrep = Privacy.gateForChain(outgoing, brainChain)
+        if (privacyPrep.action == Privacy.Action.BLOCK) {
+            appendAssistantMessage(chatId,
+                "I kept that on this phone only — it looks " +
+                "secret-bearing (${privacyPrep.kinds.joinToString(", ")}) " +
+                "and no private route is set up, so I did not " +
+                "send it to a public route. Add a zero-retention " +
+                "own key in Settings, or rephrase without the secret.")
+            return
+        }
+        if (privacyPrep.action == Privacy.Action.SEND_REDACTED) {
+            outgoing = privacyPrep.payload
+        }
 
         // v0.12 — WALLET PROMPTS (WALLET.md): money moves
         // only through the deterministic parser, never
@@ -4627,6 +4705,12 @@ class MainActivity : AppCompatActivity() {
         val bodyJson = JSONObject()
             .put("model", OwnKeyRoutes.chatModel(spec, customModel))
             .put("messages", messages)
+        if (route == BrainFailure.Route.OPENROUTER) {
+            // Zero-retention hardcoded (v1.0.50): fails
+            // closed when no ZDR endpoint matches.
+            bodyJson.put("provider",
+                JSONObject(Privacy.OPENROUTER_ZDR_JSON))
+        }
         val requestBuilder = Request.Builder()
             .url(OwnKeyRoutes.chatUrl(spec, customBase))
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
