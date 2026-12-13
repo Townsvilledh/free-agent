@@ -91,7 +91,10 @@ class WalletSummaryTest {
         assertEquals(
             WalletSummary.RowState.WARNING, rows[1].state
         )
-        assertTrue(rows[1].value.contains("didn't load"))
+        // v1.0.48: the warning names the failed
+        // family + symbol, not a generic line.
+        assertTrue(rows[1].value.contains(
+            "Couldn't load Solana (USDC)"))
         // The failed token never appears with a figure.
         assertFalse(line.contains("USDC"))
     }
