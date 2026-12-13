@@ -51,6 +51,11 @@ from datetime import datetime, timedelta, timezone
 
 from . import chatguard, recovery
 
+# Overall wall-clock cap for one streamed model call
+# (v1.0.49): slow-drip streams are cut and the route
+# chain walks on instead of eating the task budget.
+STREAM_DEADLINE_SECONDS = 90
+
 FALLBACK_STATUSES = {402, 429, 503}
 # v1.0.15 (battery round 2, class 1): statuses that DEMOTE a
 # route in the health system. 402/429/503 are quota/transient.
@@ -291,9 +296,24 @@ class Router:
             return 0, "", None
         partial = ""
         saw_sse = False
+        # (v1.0.49, round-35 battery-#2 timeout class)
+        # Overall stream deadline: urlopen's timeout is
+        # socket INACTIVITY only, so a slow-drip stream
+        # could eat a whole 600s task budget across a
+        # few steps (five timeouts, gate failed by one).
+        # Past the deadline the stream is cut: partial
+        # text auto-continues, no partial walks to the
+        # next route — still-running is named by the
+        # fallback, never silently waited out.
+        deadline = time.time() + STREAM_DEADLINE_SECONDS
         try:
             with resp:
                 for raw in resp:
+                    if time.time() > deadline:
+                        if partial:
+                            raise recovery.StreamDropped(
+                                partial)
+                        return 0, "", None
                     line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue

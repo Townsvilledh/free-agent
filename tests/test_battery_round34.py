@@ -404,6 +404,14 @@ class Round34Classes(unittest.TestCase):
             ["Alpha Hack"])
 
 
+class StreamDeadline(unittest.TestCase):
+    def test_overall_stream_deadline_wired(self):
+        src = _read("free_agent/router.py")
+        self.assertIn("STREAM_DEADLINE_SECONDS = 90", src)
+        self.assertIn("slow-drip", src)
+        self.assertIn("StreamDropped", src)
+
+
 class StructuralGuards(unittest.TestCase):
     def test_version_bumped(self):
         gradle = _read("android/app/build.gradle")
