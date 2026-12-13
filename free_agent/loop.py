@@ -2070,10 +2070,27 @@ _DEPENDENCY_GRAPH_RE = re.compile(
     re.I)
 
 
+# (v1.0.48, round-33 planning-b) A table cell that is
+# a bare comma list of small integers ("| 1, 2 |") is
+# a REFERENCE list — a dependency column naming steps
+# — not a calculation answering its last number. The
+# dependency-clause strip only caught the labelled
+# form ("depends on 1, 2"); the table form read
+# "| 1, 2 |" as amount 1 answering 2 against the next
+# row's step number 4, and a correct plan parked.
+# Reference-list cells are stripped before a
+# segment's numbers are read; a cell carrying a
+# currency, decimal, operator or equation asserts as
+# before.
+_REFERENCE_CELL_RE = re.compile(
+    r"\|\s*\d{1,3}(?:\s*,\s*\d{1,3})+\s*(?=\|)")
+
+
 def _strip_reference_clauses(segment):
     if _DEPENDENCY_GRAPH_RE.match(segment or ""):
         return " "
-    return _DEPENDENCY_CLAUSE_RE.sub(" ", segment or "")
+    text = _REFERENCE_CELL_RE.sub("| ", segment or "")
+    return _DEPENDENCY_CLAUSE_RE.sub(" ", text)
 
 
 def _segment_result(segment, nums):
@@ -4736,7 +4753,23 @@ def _described_deliverable(state, summary, outputs):
     # summarise is not a home (fix 1 above).
     if _output_directed_file(task):
         return None
-    if outputs:
+    # (v1.0.48, round-33 writing-a) An outputs list
+    # does NOT stand this gate down for a SHORT-FORM
+    # carry deliverable (post/sentence/message/…):
+    # the run wrote the post to x_post_draft.txt,
+    # named it in outputs, and finished describing
+    # it — the user received the description, not
+    # the post. The carry checks below judge the
+    # summary itself; the draft candidate offer
+    # names the held text so the repair carries it.
+    # File-shaped deliverables (note/report/plan)
+    # named in outputs stand down as before — the
+    # file IS their home.
+    _SHORT_FORM = {"post", "sentence", "message",
+                   "caption", "headline", "slogan",
+                   "haiku", "announcement", "bio",
+                   "blurb", "pitch"}
+    if outputs and not (set(nouns) & _SHORT_FORM):
         return None
     # (v1.0.36, round-21 fix 1) A draft held only in a
     # reply, in tool-call code/scratch, or in an earlier
@@ -7872,6 +7905,20 @@ def _research_honest_candidate(state, earned_only=False):
                     listings.append(
                         (m.group(1).strip(),
                          _host_of(m.group(2))))
+        # (v1.0.48, round-33 research-a) The earned
+        # mid-run close must not pre-empt the second
+        # dated steer: the run closed thin at step 9
+        # while distinct listing hosts its searches
+        # returned sat unopened and that steer had
+        # never fired. Mid-run, unopened hosts + the
+        # steer unspent earn nothing here; at a stop
+        # path the honest close remains.
+        if earned_only and state.get(
+                "dated_coverage_steered") \
+                and not state.get("dated_second_steered") \
+                and len(steps) >= 6 \
+                and _unopened_listing_urls(state):
+            return None
         if len(searches) >= 3 and no_result >= 2 \
                 and blocked >= 1 and not listing_dates:
             # (v1.0.42, round-27 fix 2) Search-heavy wall
@@ -12490,6 +12537,46 @@ class TaskLoop:
                       self.PLAN_STEP_ALLOWANCE)
                 + min(verify_steps,
                       self.VERIFY_STEP_ALLOWANCE))
+            # (v1.0.48, round-33 code-a2) OWN-ARTIFACT
+            # REPAIR EXTENSION: the budget ran out with
+            # a produced code artifact whose last
+            # execution failed on its own self-test —
+            # the remaining work is one concrete repair
+            # of her own file, named by the trace. Six
+            # more steps, once, steered at that repair;
+            # a run with no artifact or no failing
+            # execution parks exactly as before.
+            if step_no > self.max_steps + free_steps \
+                    and not state.get("repair_extended"):
+                produced_code = [
+                    rel for rel in
+                    (state.get("produced") or [])
+                    if rel.endswith(".py")
+                    and not rel.rsplit("/", 1)[-1]
+                    .startswith("_lille_")]
+                last_exec_failed = any(
+                    st.kind == "tool"
+                    and st.tool in ("run_python", "run_code")
+                    and ("exit code: 1" in
+                         (st.result_summary or "")
+                         or "Traceback" in
+                         (st.result_summary or ""))
+                    for st in steps[-4:])
+                if produced_code and last_exec_failed:
+                    state["repair_extended"] = True
+                    self.max_steps += 6
+                    messages.append({
+                        "role": "user", "content":
+                        "Step budget extended once for "
+                        "one repair: your produced file "
+                        + produced_code[-1]
+                        + " fails its own check in the "
+                        "trace above. Fix that concrete "
+                        "failure, re-run the check to "
+                        "prove it, then finish carrying "
+                        "the proof. Do not re-read files "
+                        "you already hold."})
+                    self._checkpoint(state)
             if step_no > self.max_steps + free_steps:
                 done = self._try_deterministic_finish(state)
                 if done is not None:

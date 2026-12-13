@@ -394,6 +394,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BrowserSession.installResourceProbe(this)
 
         // v0.10 Fluid login gate (LOGIN.md) — the gate guards
         // the UI only: background workers (TaskWorker,
@@ -1191,35 +1192,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Specimen fix (v1.0.43): repeated identical lines
-     *  collapse at render with a count — one counted
-     *  line, never a repeated-line wall. Stored text is
-     *  untouched. */
-    private fun collapseRepeatedLines(text: String): String {
-        val lines = text.split("\n")
-        if (lines.size < 4) return text
-        val out = mutableListOf<String>()
-        var i = 0
-        while (i < lines.size) {
-            var j = i + 1
-            while (j < lines.size && lines[j] == lines[i] &&
-                lines[i].isNotBlank()
-            ) {
-                j++
-            }
-            val count = j - i
-            if (count >= 3) {
-                out.add(
-                    lines[i] + " · ×" + count +
-                        " — looks repeated, showing once"
-                )
-            } else {
-                repeat(count) { out.add(lines[i]) }
-            }
-            i = j
-        }
-        return out.joinToString("\n")
-    }
+    /** Repeated identical lines collapse at render
+     *  with a count (v1.0.43; threshold fixed v1.0.48
+     *  — see TaskTransparency.collapseRepeatedLines).
+     *  Stored text is untouched. */
+    private fun collapseRepeatedLines(text: String): String =
+        TaskTransparency.collapseRepeatedLines(text)
 
     /** Settle a credential request: receipt line into
      *  chat (never the value), request cleared, task
@@ -3133,10 +3111,14 @@ class MainActivity : AppCompatActivity() {
                 browserPanel.visibility = View.VISIBLE
                 browserPanelLabel.text = "Lille's browser"
                 browserPanelWaiting.text = BrowserPanel.waitingLine(
-                    TaskGate.shared.laneOwners().values.mapNotNull { ownerId ->
-                        TaskStore(this).get(ownerId)?.let {
-                            TaskTransparency.titleFor(it)
-                        }
+                    TaskGate.shared.drivingOwners().values
+                        .mapNotNull { ownerId ->
+                            TaskStore(this).get(ownerId)?.let {
+                                TaskTransparency.titleFor(it)
+                            }
+                        },
+                    panelTaskId?.let {
+                        TaskGate.shared.queueReason(it)
                     }
                 )
                 browserPanelWaiting.visibility = View.VISIBLE

@@ -41,6 +41,10 @@ class ChatTaskReporter(private val context: Context) {
         if (delivered) {
             taskStore.update(taskId) {
                 it.put(ChatTaskLink.REPORTED_FIELD, newState)
+                it.put(
+                    ChatTaskLink.REPORTED_SIG_FIELD,
+                    ChatTaskLink.reportSignature(it, newState)
+                )
                 if (newState == TaskStates.COMPLETED) {
                     it.put(
                         TaskPlanning.REPORT_DELIVERED_FIELD,

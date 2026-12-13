@@ -44,6 +44,7 @@ class TaskWorker(context: Context, params: WorkerParameters) :
 
     override suspend fun doWork(): Result {
         val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
+        BrowserSession.installResourceProbe(applicationContext)
         // IDENTITY RE-CHECK mode (v1.0.9): a read-only
         // pass — the record's sign-in read runs to a
         // conclusion (or an explicit unreadable) WITHOUT
@@ -62,23 +63,29 @@ class TaskWorker(context: Context, params: WorkerParameters) :
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val profile = BrowserSession.effectiveProfile(
+                rec.optString(BrowserProfiles.FIELD))
             val lane = TaskGate.shared
-                .acquireIdentityExclusive(taskId)
+                .acquireIdentityExclusive(taskId, profile)
             if (lane == null) {
                 TaskGate.shared.release(
                     taskId, reserveLane = restsOnPage(rec)
                 )
+                BrowserSession.syncPageStates()
                 return Result.retry()
             }
             BrowserSession.bindLane(lane)
+            BrowserSession.bindProfile(profile)
             try {
                 TaskRunner(applicationContext)
                     .runIdentityRecheck(taskId)
             } finally {
+                BrowserSession.bindProfile(null)
                 BrowserSession.bindLane(null)
                 TaskGate.shared.release(
                     taskId, reserveLane = restsOnPage(rec)
                 )
+                BrowserSession.syncPageStates()
             }
             return Result.success()
         }
@@ -97,15 +104,19 @@ class TaskWorker(context: Context, params: WorkerParameters) :
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val profile = BrowserSession.effectiveProfile(
+                rec.optString(BrowserProfiles.FIELD))
             val lane = TaskGate.shared
-                .acquireIdentityExclusive(taskId)
+                .acquireIdentityExclusive(taskId, profile)
             if (lane == null) {
                 TaskGate.shared.release(
                     taskId, reserveLane = restsOnPage(rec)
                 )
+                BrowserSession.syncPageStates()
                 return Result.retry()
             }
             BrowserSession.bindLane(lane)
+            BrowserSession.bindProfile(profile)
             try {
                 TaskRunner(applicationContext).runAccountSession(
                     taskId,
@@ -114,10 +125,12 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                     inputData.getString(KEY_TARGET)
                 )
             } finally {
+                BrowserSession.bindProfile(null)
                 BrowserSession.bindLane(null)
                 TaskGate.shared.release(
                     taskId, reserveLane = restsOnPage(rec)
                 )
+                BrowserSession.syncPageStates()
             }
             return Result.success()
         }
@@ -153,7 +166,10 @@ class TaskWorker(context: Context, params: WorkerParameters) :
             } else {
                 null
             }
-            TaskGate.shared.acquireLane(taskId, preferred)
+            TaskGate.shared.acquireLane(
+                taskId, preferred,
+                BrowserSession.effectiveProfile(
+                    record.optString(BrowserProfiles.FIELD)))
                 ?.let { lane ->
                     BrowserSession.bindLane(lane)
                     TaskStore(applicationContext).update(taskId) {
@@ -174,6 +190,9 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                 reserveLane = settled != null &&
                     restsOnPage(settled)
             )
+            // Parked page rests as a dormant tab; its
+            // driving slot freed at release above.
+            BrowserSession.syncPageStates()
         }
     }
 

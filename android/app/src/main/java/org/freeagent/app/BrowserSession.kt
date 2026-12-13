@@ -26,8 +26,9 @@ class BrowserException(message: String) : Exception(message)
 
 /**
  * The device-lane browser driver (v0.9; per-task lanes
- * v1.0.39): [TaskGate.MAX_LANES] WebViews, one per
- * browser lane, each driven by deterministic ops that
+ * v1.0.39; Chrome-tabs pages v1.0.48): one WebView
+ * per task page, created on demand, each driven by
+ * deterministic ops that
  * mirror the host lane's browse.mjs actions (open/read/
  * click/type/wait/screenshot/eval) with the same
  * semantics.
@@ -125,8 +126,19 @@ object BrowserSession {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val lanes: List<Lane> =
-        (0 until TaskGate.MAX_LANES).map { Lane(it) }
+    /** Pages by index, created on demand (v1.0.48
+     *  Chrome tabs): no fixed pool — TaskGate's
+     *  measured resource bound decides how many may
+     *  drive at once, dormant parked tabs rest
+     *  beyond it until evicted. */
+    private val lanes = mutableMapOf<Int, Lane>()
+
+    @Synchronized
+    private fun laneAt(index: Int): Lane =
+        lanes.getOrPut(index) { Lane(index) }
+
+    @Synchronized
+    private fun allLanes(): List<Lane> = lanes.values.toList()
 
     /** The lane this thread's run drives. Worker threads
      *  bind at run start and unbind at settle; the
@@ -163,19 +175,71 @@ object BrowserSession {
 
     fun boundLane(): Int? = bound.get()
 
-    fun lane(index: Int): Lane = lanes[index]
+    /** Install the measured-resource probe the gate
+     *  bounds driving pages by (v1.0.48): available
+     *  memory + low-memory flag + thermal status,
+     *  read fresh on every acquire. Idempotent. */
+    fun installResourceProbe(context: Context) {
+        val app = context.applicationContext
+        TaskGate.shared.capacityProvider = {
+            try {
+                val am = app.getSystemService(
+                    Context.ACTIVITY_SERVICE)
+                    as android.app.ActivityManager
+                val info =
+                    android.app.ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                val thermal = try {
+                    if (android.os.Build.VERSION.SDK_INT >=
+                        android.os.Build.VERSION_CODES.Q
+                    ) {
+                        val pm = app.getSystemService(
+                            Context.POWER_SERVICE)
+                            as android.os.PowerManager
+                        pm.currentThermalStatus
+                    } else {
+                        -1
+                    }
+                } catch (e: Exception) {
+                    -1
+                }
+                BrowserResources.capacity(
+                    info.availMem / (1024L * 1024L),
+                    info.lowMemory,
+                    thermal
+                )
+            } catch (e: Exception) {
+                BrowserResources.DEFAULT
+            }
+        }
+    }
+
+    /** The profile jar a record effectively runs in:
+     *  its stamped jar when this WebView can hold
+     *  separate jars, else the one shared jar — so
+     *  identity exclusivity is global exactly when
+     *  separation-by-storage is impossible. */
+    fun effectiveProfile(stamped: String?): String =
+        if (multiProfileSupported()) {
+            BrowserProfiles.forRecord(stamped)
+        } else {
+            BrowserProfiles.USER
+        }
+
+    fun lane(index: Int): Lane = laneAt(index)
 
     /** The lane an op acts on: the bound lane; unbound,
      *  the most recently active lane for reads. Driving
      *  ops from an unbound thread use lane 0 only when
      *  no task holds it — never another task's page. */
     private fun currentLane(): Lane {
-        bound.get()?.let { return lanes[it] }
-        return lanes.maxByOrNull { it.lastActivityAt } ?: lanes[0]
+        bound.get()?.let { return laneAt(it) }
+        return allLanes().maxByOrNull { it.lastActivityAt }
+            ?: laneAt(0)
     }
 
     private fun drivingLane(): Lane {
-        bound.get()?.let { return lanes[it] }
+        bound.get()?.let { return laneAt(it) }
         val owner = TaskGate.shared.laneOwners()[0]
         if (owner != null) {
             throw BrowserException(
@@ -183,7 +247,7 @@ object BrowserSession {
                     "this step queues for a lane"
             )
         }
-        return lanes[0]
+        return laneAt(0)
     }
 
     /** The most recently collected page state across
@@ -200,7 +264,7 @@ object BrowserSession {
      * shared cookie identity.
      */
     val lastActivityAt: Long
-        get() = lanes.maxOf { it.lastActivityAt }
+        get() = allLanes().maxOfOrNull { it.lastActivityAt } ?: 0L
 
     /** Set by BrowserActivity while it is on screen for
      *  a task: how that lane's file chooser is answered
@@ -211,14 +275,14 @@ object BrowserSession {
     ) {
         val index = taskId?.let { TaskGate.shared.laneOf(it) }
             ?: bound.get() ?: 0
-        lanes[index].fileChooserHook = hook
+        laneAt(index).fileChooserHook = hook
     }
 
     /** Legacy single-lane hook surface: lane 0's hook. */
     var fileChooserHook: ((ValueCallback<Array<Uri>>) -> Unit)?
-        get() = lanes[0].fileChooserHook
+        get() = laneAt(0).fileChooserHook
         set(value) {
-            lanes[0].fileChooserHook = value
+            laneAt(0).fileChooserHook = value
         }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -593,9 +657,45 @@ object BrowserSession {
     /** The lane a task's page lives on: its held/reserved
      *  lane, else the bound lane, else lane 0. */
     private fun laneForTask(taskId: String?): Lane {
-        val index = taskId?.let { TaskGate.shared.laneOf(it) }
-            ?: bound.get() ?: 0
-        return lanes[index]
+        // A named task shows its OWN page, never
+        // another task's: if it holds none (evicted
+        // dormant tab, fresh process), it takes a
+        // page of its own rather than falling back
+        // to lane 0's possibly foreign page.
+        val index = taskId?.let {
+            TaskGate.shared.laneOf(it)
+                ?: TaskGate.shared.acquireLane(it)
+        } ?: bound.get() ?: 0
+        return laneAt(index)
+    }
+
+    /** Apply the gate's dormant/eviction state to
+     *  the real WebViews (v1.0.48): parked pages
+     *  pause as dormant tabs, evicted tabs are
+     *  destroyed, driving pages resume. Called by
+     *  the worker after every settle. */
+    fun syncPageStates() {
+        for (index in TaskGate.shared.drainEvictions()) {
+            val lane = synchronized(this) { lanes.remove(index) }
+            lane?.webView?.let { wv ->
+                mainHandler.post {
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
+            }
+            if (lane != null) lane.webView = null
+        }
+        for (lane in allLanes()) {
+            val wv = lane.webView ?: continue
+            val dormant = TaskGate.shared.isDormant(lane.index)
+            mainHandler.post {
+                try {
+                    if (dormant) wv.onPause() else wv.onResume()
+                } catch (e: Exception) {
+                    // pause/resume is best-effort.
+                }
+            }
+        }
     }
 
     /** Move the task's own lane WebView into `container`
@@ -624,7 +724,7 @@ object BrowserSession {
         val targets = if (taskId != null) {
             listOf(laneForTask(taskId))
         } else {
-            lanes
+            allLanes()
         }
         for (lane in targets) {
             val wv = lane.webView ?: continue
@@ -638,6 +738,6 @@ object BrowserSession {
      *  when it holds no lane. */
     fun currentUrl(taskId: String): String {
         val index = TaskGate.shared.laneOf(taskId) ?: return ""
-        return lanes[index].lastState?.url ?: ""
+        return laneAt(index).lastState?.url ?: ""
     }
 }

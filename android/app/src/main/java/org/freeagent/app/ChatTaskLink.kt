@@ -50,6 +50,36 @@ object ChatTaskLink {
     const val ORIGIN_FIELD = "originChatId"
     const val REPORTED_FIELD = "chatReportState"
 
+    /** Content signature of the last report sent
+     *  (v1.0.48): a job that pauses, resumes and
+     *  pauses again with the SAME reason and SAME
+     *  remaining work does not drop a second
+     *  near-identical card into the thread — the
+     *  card already there says it. A changed reason
+     *  or remaining list reports again. */
+    const val REPORTED_SIG_FIELD = "chatReportSig"
+
+    /** The signature [reportFor] dedupes on: state +
+     *  job title + reason + remaining work. */
+    fun reportSignature(task: JSONObject, newState: String): String {
+        val note = StateCoherence.coherentNote(task, newState)
+            ?: ""
+        val remaining = if (newState == TaskStates.PAUSED ||
+            newState == TaskStates.PARKED_AT_WALL
+        ) {
+            TaskPlanning.remainingText(task)
+        } else {
+            ""
+        }
+        return listOf(
+            newState,
+            TaskTransparency.titleFor(task),
+            note,
+            remaining,
+            task.optString("wallStep").trim()
+        ).joinToString("|").hashCode().toString()
+    }
+
     const val COST_LINE = "Cost: $0 — keyless routes only."
 
     /** The acknowledgement shown in the thread when a job
@@ -104,6 +134,16 @@ object ChatTaskLink {
         if (!isChatTask(task)) return null
         if (newState !in MATERIAL) return null
         if (task.optString(REPORTED_FIELD) == newState) return null
+        // Same card again (v1.0.48): identical state,
+        // reason and remaining work as the last report
+        // sent — suppress the duplicate card.
+        if (task.optString(REPORTED_SIG_FIELD).isNotEmpty() &&
+            task.optString(REPORTED_SIG_FIELD) ==
+            reportSignature(task, newState) &&
+            newState == TaskStates.PAUSED
+        ) {
+            return null
+        }
         // REPORTS SCREENED LIKE CHAT (v1.0.6): every
         // model-written field the report would echo — the
         // finish summary, the runner's note, the wall step
@@ -266,7 +306,9 @@ object ChatTaskLink {
                 append("how you'd like it handled.")
             }
             TaskStates.PARKED_AT_WALL -> buildString {
-                append("I need you for one step on this work.")
+                append("I need you for one step on “")
+                    .append(TaskTransparency.titleFor(task))
+                    .append("”.")
                 if (stepsBlock != null) {
                     append("\n\n").append(stepsBlock)
                 }
@@ -301,12 +343,22 @@ object ChatTaskLink {
                 append("result comes back, I'll bring it here.")
             }
             TaskStates.PAUSED -> buildString {
-                append("That work paused before it finished.")
+                // Named + reasoned + remaining (v1.0.48):
+                // two paused jobs must never read as
+                // the same card twice.
+                append("“")
+                    .append(TaskTransparency.titleFor(task))
+                    .append("” paused before it finished.")
                 if (stepsBlock != null) {
                     append("\n\n").append(stepsBlock)
                 }
                 if (note != null) {
-                    append("\n\n").append(note)
+                    append("\n\nWhy: ").append(note)
+                }
+                val remaining =
+                    TaskPlanning.remainingText(task)
+                if (remaining.isNotEmpty()) {
+                    append("\n\n").append(remaining)
                 }
                 append("\n\nSay the word here and I'll pick it back up.")
             }

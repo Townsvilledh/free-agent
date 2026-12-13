@@ -414,9 +414,22 @@ object TaskTransparency {
                             "browser panel above."
                 }
             }
-            TaskStates.PAUSED ->
-                StateCoherence.coherentNote(task, state)
-                    ?: "Say the word here and she picks it back up."
+            TaskStates.PAUSED -> {
+                // Distinct per job (v1.0.48): reason
+                // and remaining work ride the card, so
+                // two paused jobs never read as the
+                // same card twice.
+                val reason = StateCoherence.coherentNote(
+                    task, state)
+                val remaining =
+                    TaskPlanning.remainingText(task)
+                listOfNotNull(
+                    reason,
+                    remaining.takeIf { it.isNotEmpty() },
+                    "Say the word here and she picks " +
+                        "it back up."
+                ).joinToString(" ")
+            }
             TaskStates.NEEDS_RUNNER ->
                 "This job needs code execution, which can't run " +
                     "on this phone — it was exported as a task " +
@@ -539,6 +552,70 @@ object TaskTransparency {
 
     // ---------- expansion + reports ----------
 
+    /**
+     * Repeated identical lines collapse at render
+     * with a count (v1.0.43 specimen fix; threshold
+     * fixed v1.0.48). The 1.0.43 claim never fired
+     * on Ethuram's phone: it demanded THREE
+     * consecutive repeats inside a message of at
+     * least four lines, and his screenshot showed
+     * pairs — "Checked the X sign-in" twice,
+     * "Opened github.com" twice. Two consecutive
+     * identical non-blank lines now collapse to one
+     * counted line, in any message. Stored text is
+     * untouched; this is render only.
+     */
+    fun collapseRepeatedLines(text: String): String {
+        val lines = text.split("\n")
+        if (lines.size < 2) return text
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            var j = i + 1
+            while (j < lines.size && lines[j] == lines[i] &&
+                lines[i].isNotBlank()
+            ) {
+                j++
+            }
+            val count = j - i
+            if (count >= 2) {
+                out.add(lines[i] + " · ×" + count)
+            } else {
+                out.add(lines[i])
+            }
+            i = j
+        }
+        return out.joinToString("\n")
+    }
+
+    /** Step lines with consecutive repeats counted
+     *  (v1.0.48): the step list is where the
+     *  duplicate progress lines actually live, and
+     *  the message-level collapse never saw them
+     *  as pairs. One counted line per run of
+     *  identical steps; order and failures kept. */
+    fun countedStepLines(steps: List<Step>): List<String> {
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < steps.size) {
+            var j = i + 1
+            while (j < steps.size &&
+                renderStep(steps[j]) == renderStep(steps[i]) &&
+                steps[j].ok == steps[i].ok
+            ) {
+                j++
+            }
+            val count = j - i
+            val mark = if (steps[i].ok) "✓ " else "✗ "
+            out.add(
+                mark + renderStep(steps[i]) +
+                    if (count >= 2) " · ×$count" else ""
+            )
+            i = j
+        }
+        return out
+    }
+
     private fun renderStep(step: Step): String =
         if (step.ok) step.name else step.name + " — didn't work"
 
@@ -580,9 +657,8 @@ object TaskTransparency {
         if (steps.isEmpty()) {
             out.append("\nNo steps recorded yet.")
         }
-        for (step in steps) {
-            out.append("\n").append(if (step.ok) "✓ " else "✗ ")
-                .append(renderStep(step))
+        for (line in countedStepLines(steps)) {
+            out.append("\n").append(line)
         }
         // The "now" line exists only for states where
         // something is genuinely pending — a finished or
@@ -661,14 +737,14 @@ object TaskTransparency {
             else -> "What she's done so far:"
         }
         val out = StringBuilder(header)
-        val shown = steps.take(MAX_REPORT_STEPS)
-        for (step in shown) {
-            out.append("\n").append(if (step.ok) "✓ " else "✗ ")
-                .append(renderStep(step))
+        val lines = countedStepLines(steps)
+        val shown = lines.take(MAX_REPORT_STEPS)
+        for (line in shown) {
+            out.append("\n").append(line)
         }
-        if (steps.size > shown.size) {
+        if (lines.size > shown.size) {
             out.append("\n…and ")
-                .append(steps.size - shown.size)
+                .append(lines.size - shown.size)
                 .append(" more steps.")
         }
         return out.toString()

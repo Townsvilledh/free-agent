@@ -348,7 +348,12 @@ object FinishChecks {
         for (raw in parts) {
             val seg = raw.trim()
             if (seg.isEmpty()) continue
-            var stripped = ISO_DATE_RE.replace(seg, " ")
+            // Reference-list table cells ("| 1, 2 |",
+            // a dependency column) assert no result
+            // (v1.0.48, round-33 planning-b mirror).
+            var stripped = REFERENCE_CELL_RE.replace(
+                seg, "| ")
+            stripped = ISO_DATE_RE.replace(stripped, " ")
             stripped = LONG_DATE_RE.replace(stripped, " ")
             stripped = LONG_DATE_US_RE.replace(stripped, " ")
             val nums = mutableListOf<String>()
@@ -437,6 +442,9 @@ object FinishChecks {
         }
         return null
     }
+
+    private val REFERENCE_CELL_RE = Regex(
+        """\|\s*\d{1,3}(?:\s*,\s*\d{1,3})+\s*(?=\|)""")
 
     private val ITEM_HEADING_RE = Regex(
         """^#{1,6}\s+(.+?)\s*#*\s*$""", RegexOption.MULTILINE)

@@ -3589,27 +3589,26 @@ class TaskRunner(private val context: Context) {
         } else {
             null
         }
-        val deadline = System.currentTimeMillis() + 45_000L
-        while (true) {
-            val lane = TaskGate.shared.acquireLane(id, preferred)
-            if (lane != null) {
-                BrowserSession.bindLane(lane)
-                store.update(id) {
-                    it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
-                }
-                return null
+        val profile = BrowserSession.effectiveProfile(
+            record?.optString(BrowserProfiles.FIELD))
+        // Chrome tabs (v1.0.48): a page is created on
+        // demand; only a genuine resource bound queues
+        // it. No polling block — the old 45s poll held
+        // the whole run (non-browser steps included)
+        // behind another job's page. Queue honestly at
+        // once, naming the resource, and steer to
+        // non-browser work.
+        val lane = TaskGate.shared.acquireLane(
+            id, preferred, profile)
+        if (lane != null) {
+            BrowserSession.bindLane(lane)
+            store.update(id) {
+                it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
             }
-            if (System.currentTimeMillis() >= deadline) {
-                return BrowserPanel.QUEUED_OBSERVATION
-            }
-            val state = store.get(id)?.optString("state")
-            if (state == TaskStates.CANCELLED ||
-                state == TaskStates.PAUSED
-            ) {
-                return BrowserPanel.QUEUED_OBSERVATION
-            }
-            Thread.sleep(500L)
+            return null
         }
+        return BrowserPanel.queuedObservation(
+            TaskGate.shared.queueReason(id, profile))
     }
 
     private fun executeBrowserTool(
@@ -5039,24 +5038,22 @@ class TaskRunner(private val context: Context) {
             } else {
                 null
             }
-            val lane = TaskGate.shared.acquireLane(id, preferred)
+            val profile = BrowserSession.effectiveProfile(
+                task.optString(BrowserProfiles.FIELD))
+            val lane = TaskGate.shared.acquireLane(
+                id, preferred, profile)
             if (lane == null) {
                 val now = System.currentTimeMillis()
+                val why = TaskGate.shared.queueReason(
+                    id, profile)
+                    ?: "no browser page is free right now"
                 store.update(id) {
-                    SessionIdentity.stampUnreadable(
-                        it,
-                        "every browser lane is busy with " +
-                            "other work",
-                        now
-                    )
+                    SessionIdentity.stampUnreadable(it, why, now)
                 }
                 messages.put(
                     JSONObject().put("role", "user").put(
                         "content",
-                        SessionIdentity.unreadableInstruction(
-                            "every browser lane is busy " +
-                                "with other work"
-                        )
+                        SessionIdentity.unreadableInstruction(why)
                     )
                 )
                 return

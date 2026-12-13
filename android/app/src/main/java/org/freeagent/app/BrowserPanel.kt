@@ -44,14 +44,44 @@ object BrowserPanel {
      * terms — never mechanics. [workTitles] are the
      * lane holders' task titles.
      */
-    fun waitingLine(workTitles: List<String>): String {
+    fun waitingLine(workTitles: List<String>): String =
+        waitingLine(workTitles, null)
+
+    /**
+     * The waiting line with its resource reason
+     * (v1.0.48 Chrome tabs): a page queues only when
+     * measured device resources bind, and the panel
+     * names that reason — never a bare "busy" while
+     * a parked job merely rests. [workTitles] are
+     * the DRIVING pages' task titles (dormant tabs
+     * are not work anyone is behind).
+     */
+    fun waitingLine(
+        workTitles: List<String>,
+        resourceReason: String?
+    ): String {
         val named = workTitles.map { it.trim() }
             .filter { it.isNotEmpty() }.distinct().take(2)
-        if (named.isEmpty()) return WAITING_OTHER_LINE
-        return "Her browser is busy with " +
-            named.joinToString(" and ") { "“$it”" } +
-            " — this job's browser steps start as soon " +
-            "as a lane frees; its other work continues " +
+        val why = resourceReason?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (named.isEmpty() && why == null) {
+            return WAITING_OTHER_LINE
+        }
+        val head = if (named.isEmpty()) {
+            "This job's browser page is queued"
+        } else {
+            "Her browser pages are driving " +
+                named.joinToString(" and ") { "“$it”" } +
+                " right now"
+        }
+        val reason = if (why != null) {
+            " — $why."
+        } else {
+            "."
+        }
+        return head + reason +
+            " This job's browser steps start as soon " +
+            "as a page frees; its other work continues " +
             "meanwhile."
     }
 
@@ -61,15 +91,29 @@ object BrowserPanel {
      *  non-browser steps — the task never sits wholly
      *  idle because another chat holds a lane. */
     const val QUEUED_OBSERVATION =
-        "BROWSER_QUEUED: every browser lane is busy " +
-            "with other work right now, so this browser " +
+        "BROWSER_QUEUED: no browser page is free " +
+            "right now, so this browser " +
             "step is queued — it has NOT run and the page " +
             "has not changed. Do your non-browser steps " +
             "meanwhile (web_search, read_note, write_note, " +
             "plan_note, memory), then retry the browser " +
-            "step; a lane frees when that work settles. " +
+            "step; a page frees when that work settles. " +
             "Do not claim anything from a page you have " +
             "not opened."
+
+    /** The queued observation naming the measured
+     *  resource reason (v1.0.48). */
+    fun queuedObservation(resourceReason: String?): String {
+        val why = resourceReason?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return QUEUED_OBSERVATION
+        return "BROWSER_QUEUED: this browser step is " +
+            "queued because $why — it has NOT run and " +
+            "the page has not changed. Do your " +
+            "non-browser steps meanwhile (web_search, " +
+            "read_note, write_note, plan_note, memory), " +
+            "then retry the browser step. Do not claim " +
+            "anything from a page you have not opened."
+    }
 
     const val WATCH_LABEL = "Lille's browser — she's driving"
     const val PARKED_LABEL = "Lille's browser — your step"

@@ -752,15 +752,40 @@ def _direct_fetch(url, timeout=20):
             w in low for w in ("licence", "license",
                                "permission is hereby")):
         return None, "HTML where licence text was owed"
-    out = [f"FETCH_OK fetched {url} (direct fetch of the "
-           f"canonical address — the browser was not "
-           f"needed)", f"URL: {final}"]
+    out = [f"FETCH_OK fetched {url} (direct fetch — "
+           f"the browser was not needed)",
+           f"URL: {final}"]
     struct = _json_structure_line(text)
     if struct:
         out.append(struct)
+    if is_html:
+        # A fetched HTML page is read as its TEXT
+        # (v1.0.48): raw markup buries the figure the
+        # page states (browser-a's Wikipedia infobox)
+        # under tags the model cannot quote.
+        text = _html_to_text(text)
     out.append(_completeness_line(text) + "\n"
                + text[:MAX_TEXT_CHARS])
     return "\n".join(out), None
+
+
+def _html_to_text(html):
+    """Visible text of an HTML body: scripts/styles
+    dropped, tags stripped, entities unescaped,
+    whitespace collapsed per line. Deterministic;
+    the fetch observation says plainly it was a
+    fetch, and only text the page carries can be
+    quoted from it."""
+    import html as _html
+    body = re.sub(
+        r"(?is)<(script|style|noscript)[^>]*>.*?</\1>",
+        " ", html or "")
+    body = re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h[1-6])>",
+                  "\n", body)
+    body = re.sub(r"(?s)<[^>]+>", " ", body)
+    body = _html.unescape(body)
+    lines = [" ".join(ln.split()) for ln in body.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
 
 
 def h_browser_open(task_dir, args):
@@ -843,6 +868,21 @@ def h_browser_open(task_dir, args):
                          settle=float(args.get("settle") or 4),
                          _timeout=int(min(480, _left())))
         except BrowserError as e2:
+            # (v1.0.48, round-33 browser-a) A driver
+            # timeout twice on the same address is a
+            # driver failure, not a page verdict: the
+            # run re-opened Wikipedia into the wall
+            # budget while a direct fetch reads the
+            # page in seconds. Fetch fallback for any
+            # allowlisted address (host-gated like the
+            # canonical path; allowlist + challenge
+            # guards inside _direct_fetch unchanged).
+            if os.environ.get(
+                    "FREEAGENT_CANONICAL_FETCH") == "1":
+                fetched, _ferr = _direct_fetch(url)
+                if fetched is not None:
+                    _charge()
+                    return fetched
             _charge()
             return f"error: {e2}{fetch_note}"
         retried = True

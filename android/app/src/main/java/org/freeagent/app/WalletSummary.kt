@@ -90,7 +90,13 @@ object WalletSummary {
         families: List<Pair<String, Family>>
     ): List<Row> {
         val out = mutableListOf<Row>()
-        var anyPartial = false
+        // Failed reads named by family + symbol
+        // (v1.0.48): the old generic warning sat under
+        // true-zero native rows and read as "these
+        // zeros are unknown". Naming exactly what
+        // failed makes the zeros that DID load read
+        // as the true zeros they are.
+        val failed = mutableListOf<String>()
         for ((label, family) in families) {
             when (family) {
                 is Family.NotSetUp -> out.add(
@@ -105,12 +111,42 @@ object WalletSummary {
                     val native = entries.firstOrNull {
                         it.token.contract == null
                     }
+                    val failedHere = entries
+                        .filter { it.raw == null }
+                        .map { it.token.symbol }
+                    if (failedHere.isNotEmpty()) {
+                        failed.add(
+                            label + " (" +
+                                failedHere.joinToString(", ") +
+                                ")"
+                        )
+                    }
                     if (entries.isEmpty() || native == null ||
                         native.raw == null
                     ) {
-                        // Unknown is "—", never 0.00.
+                        // Unknown is "—", never 0.00. Any
+                        // token that DID load still shows
+                        // beside it — a failed native read
+                        // must not hide real balances.
+                        val loadedTokens = entries
+                            .filter {
+                                it !== native &&
+                                    it.raw != null &&
+                                    it.raw != BigInteger.ZERO
+                            }
+                            .map {
+                                "${it.token.symbol} " +
+                                    Evm.formatUnits(
+                                        it.raw!!,
+                                        it.token.decimals
+                                    )
+                            }
+                        val value = listOf(
+                            "— couldn't load"
+                        ) + loadedTokens
                         out.add(
-                            Row(label, "— couldn't load",
+                            Row(label,
+                                value.joinToString(" · "),
                                 RowState.FAILED)
                         )
                     } else {
@@ -138,19 +174,20 @@ object WalletSummary {
                                 RowState.VALUE)
                         )
                     }
-                    if (entries.any {
-                            it !== native && it.raw == null
-                        } && native?.raw != null
-                    ) {
-                        anyPartial = true
-                    }
                 }
             }
         }
-        if (anyPartial) {
+        if (failed.isNotEmpty()) {
             out.add(
-                Row("", "⚠ Some balances didn't load",
-                    RowState.WARNING)
+                Row(
+                    "",
+                    "⚠ Couldn't load " +
+                        failed.joinToString("; ") +
+                        " — failed reads, not zeros. " +
+                        "Tap the card to retry those " +
+                        "families.",
+                    RowState.WARNING
+                )
             )
         }
         return out

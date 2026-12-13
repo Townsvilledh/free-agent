@@ -37,13 +37,15 @@ class TaskGateTest {
 
     @Test
     fun runSlotsAreBounded() {
+        // v1.0.48: admission bound is runaway
+        // protection (6 runs), not a browsing limit.
         val gate = TaskGate()
-        assertTrue(gate.tryAcquire("a", needsBrowser = false))
-        assertTrue(gate.tryAcquire("b", needsBrowser = false))
-        assertTrue(gate.tryAcquire("c", needsBrowser = false))
-        assertFalse(gate.tryAcquire("d", needsBrowser = false))
+        for (id in listOf("a", "b", "c", "d", "e", "f")) {
+            assertTrue(gate.tryAcquire(id, needsBrowser = false))
+        }
+        assertFalse(gate.tryAcquire("g", needsBrowser = false))
         gate.release("a")
-        assertTrue(gate.tryAcquire("d", needsBrowser = false))
+        assertTrue(gate.tryAcquire("g", needsBrowser = false))
     }
 
     @Test
@@ -67,19 +69,22 @@ class TaskGateTest {
 
     @Test
     fun thirdBrowserTaskIsAdmittedAndWorksWhileQueued() {
-        // Every lane busy: the run is still admitted —
-        // its non-browser steps proceed; only its
-        // browser step queues.
-        val gate = TaskGate()
+        // Resource bound full (tight-memory reading):
+        // the run is still admitted — its non-browser
+        // steps proceed; only its browser step queues,
+        // with the resource reason named.
+        val gate = TaskGate {
+            BrowserResources.capacity(300, true, 0)
+        }
         gate.tryAcquire("a", needsBrowser = true)
-        gate.tryAcquire("b", needsBrowser = true)
-        gate.acquireLane("a")
-        gate.acquireLane("b")
+        assertNotNull(gate.acquireLane("a"))
         assertTrue(gate.tryAcquire("c", needsBrowser = true))
         assertTrue(gate.isRunning("c"))
         assertNull(gate.acquireLane("c"))
         assertTrue(gate.allLanesBusyFor("c"))
-        // A lane freeing admits its browser step.
+        assertTrue(
+            gate.queueReason("c")!!.contains("memory"))
+        // A page freeing admits its browser step.
         gate.release("a")
         assertNotNull(gate.acquireLane("c"))
         assertFalse(gate.allLanesBusyFor("c"))

@@ -1,95 +1,130 @@
 package org.freeagent.app
 
 /**
- * Bounded task concurrency + per-task browser lanes
- * (v1.0.39, Ethuram's browser-multitasking ruling
- * 2026-12-11: "Not really multi tasking").
+ * Task admission + per-task browser pages — Chrome
+ * tabs (v1.0.48; lanes v1.0.39).
  *
- * Before this, ONE browser lane serialised every job
- * that needed the browser: a second chat's job sat
- * wholly idle — "Her browser is busy with work in
- * another chat" — while the first job held the single
- * WebView for its whole run. Now:
+ * Ethuram's phone, 2026-12-13, on 1.0.46: "The
+ * browser still doesn't multi task." The audit of
+ * what actually shipped: per-task lanes existed,
+ * but the pool was a FIXED two lanes and a
+ * parked/paused job RESERVED its lane indefinitely
+ * — the parked X-creation job plus one other
+ * resting job held both lanes, so every new job's
+ * browser steps queued behind work that was not
+ * even running. Identity-exclusive passes also
+ * blocked every lane globally, even across
+ * separate profile jars.
  *
- * - Admission and the browser are separate facts. Up
- *   to [MAX_RUNNING] task runs progress at once; a run
- *   is admitted whether or not a browser lane is free,
- *   so its non-browser steps (search, notes, planning)
- *   never wait on another chat's browser work. The
- *   lane is acquired at the browser step itself
- *   ([acquireLane]), not at the run's door.
- * - [MAX_LANES] browser lanes (bounded concurrency:
- *   two WebViews is what a low-RAM phone carries
- *   honestly), each task driving its own lane — its
- *   own page, refs, staged upload and page state
- *   (BrowserSession keeps per-lane state). A new job's
- *   browser steps start immediately on a free lane
- *   instead of queueing behind an unrelated chat.
- * - A lane is held for the run once acquired (page
- *   continuity across steps), and RESERVED across the
- *   settle when the task parks/pauses on its page —
- *   the parked page is the handoff, and no other task
- *   may navigate it away. Terminal/waiting settles
- *   release the lane.
- * - IDENTITY IS EXCLUSIVE. Android WebViews share one
- *   cookie store process-wide, so lanes cannot hold
- *   different sign-ins: the identity is one fact,
- *   however many pages are open. Account-mutating and
- *   identity-reading passes (sign-out/switch, identity
- *   re-check) therefore take [acquireIdentityExclusive]:
- *   they run only when no OTHER task holds a lane, and
- *   while they hold it no new lane is handed out — an
- *   account can never be switched under a running
- *   task, and an identity stamp is never read across
- *   another task's mid-sign-in page. Ordinary browsing
- *   on separate lanes never weakens account separation
- *   or the identity precondition; the stamp records
- *   which lane read it (SessionIdentity), and its
- *   freshness is judged against activity on ANY lane,
- *   because any lane can move the shared sign-in.
+ * The Chrome model now:
+ * - Each task drives its OWN page (its own WebView,
+ *   refs, staged upload, page state in
+ *   BrowserSession). Pages are created on demand;
+ *   there is no fixed pool to exhaust.
+ * - Concurrency is bounded ONLY by measured device
+ *   resources ([BrowserResources] via
+ *   [capacityProvider]): how many pages may DRIVE
+ *   at once on this phone right now. When that
+ *   bound bites, [queueReason] names the resource.
+ * - A parked/paused job's page is a DORMANT TAB: it
+ *   keeps its exact page for the handoff but never
+ *   counts against the driving bound and never
+ *   blocks another job — a human-check park
+ *   releases its driving slot immediately.
+ *   Dormant tabs beyond the resource bound are
+ *   evicted oldest-first (Chrome tab discarding);
+ *   the evicted task re-acquires a page on resume
+ *   and its resting URL is on its record.
+ * - Admission is separate from pages: a run is
+ *   admitted lane or no lane, so non-browser steps
+ *   never wait on another chat's browser work.
+ * - IDENTITY IS EXCLUSIVE PER PROFILE JAR. Account-
+ *   mutating / identity-reading passes
+ *   ([acquireIdentityExclusive]) run only when no
+ *   other task holds a page in the SAME profile,
+ *   and while they hold it no new page in that
+ *   profile is handed out — an account is never
+ *   switched under a running task in its jar.
+ *   Pages in a DIFFERENT jar (Lille's own profile
+ *   vs the user's) browse in parallel: separate
+ *   cookie jars cannot cross (BrowserProfiles),
+ *   so the old global block only serialised work
+ *   that was already isolated. Where the device
+ *   WebView has no multi-profile, the glue passes
+ *   the one shared profile for every task and
+ *   exclusivity is global again, exactly as
+ *   before — separation is never weakened.
  *
  * The gate is admission only — it touches no task
- * record. A worker denied admission retries later
- * (WorkManager backoff), leaving the task's state and
- * checkpoint exactly as they were.
+ * record. A worker denied admission retries later,
+ * leaving the task's state exactly as it was.
  *
- * Pinned by TaskGateTest: two browser tasks in
- * different chats both progress on their own lanes; a
- * third browser task is admitted and works while its
- * browser step queues; identity-exclusive passes wait
- * for lanes and block new ones; a parked task's lane
- * stays reserved; identity stamps stay per-lane.
+ * Pinned by TaskGateTest + Lille148Test: parallel
+ * pages, parked releases, identity per jar,
+ * resource queue reason.
  */
-class TaskGate {
+class TaskGate(
+    capacityProvider: () -> BrowserResources.Capacity =
+        { BrowserResources.DEFAULT }
+) {
 
     companion object {
-        const val MAX_RUNNING = 3
-        const val MAX_LANES = 2
+        /** Concurrent task runs. Threads are cheap
+         *  and the brain lane paces model calls; this
+         *  bounds runaway admission, not browsing. */
+        const val MAX_RUNNING = 6
+
+        /** Legacy name: the healthy-phone default
+         *  page capacity, no longer a fixed pool. */
+        const val MAX_LANES = 4
 
         /** The process-wide gate the workers admit through. */
         val shared = TaskGate()
     }
 
+    /** Measured-resource capacity probe. The glue
+     *  installs the device reading; tests inject
+     *  tight capacities to prove the queue path. */
+    @Volatile
+    var capacityProvider: () -> BrowserResources.Capacity =
+        capacityProvider
+
     private val running = mutableSetOf<String>()
 
-    /** lane index -> owning task id (running or reserved). */
+    /** page index -> owning task id (driving or dormant). */
     private val laneOwners = mutableMapOf<Int, String>()
 
-    /** Lanes reserved by a parked/paused task's page. */
-    private val reservedLanes = mutableSetOf<Int>()
+    /** Pages resting as dormant tabs (parked/paused),
+     *  oldest first — eviction order. */
+    private val reservedLanes = linkedSetOf<Int>()
 
-    /** The task holding identity exclusivity, if any. */
+    /** Page index -> profile jar it serves. */
+    private val laneProfiles = mutableMapOf<Int, String>()
+
+    /** The task holding identity exclusivity, and
+     *  the profile jar it is exclusive in. */
     private var identityOwner: String? = null
+    private var identityProfile: String? = null
+
+    /** Dormant tabs evicted since last drain; the
+     *  glue destroys their WebViews. */
+    private val evictions = mutableListOf<Int>()
+
+    private fun capacity(): BrowserResources.Capacity =
+        try {
+            capacityProvider()
+        } catch (e: Exception) {
+            BrowserResources.DEFAULT
+        }
 
     /**
-     * Try to admit one run of [taskId]. Admission never
-     * waits on a browser lane: [needsBrowser] is kept
-     * for the record of intent, but a browser task is
-     * admitted lane or no lane — its non-browser steps
-     * proceed, and [acquireLane] at its first browser
-     * step decides whether that step runs now or queues
-     * honestly. True = admitted (release when the run
-     * ends).
+     * Try to admit one run of [taskId]. Admission
+     * never waits on a browser page: a browser task
+     * is admitted page or no page — its non-browser
+     * steps proceed, and [acquireLane] at its first
+     * browser step decides whether that step runs
+     * now or queues for resources. True = admitted
+     * (release when the run ends).
      */
     @Synchronized
     fun tryAcquire(taskId: String, needsBrowser: Boolean): Boolean {
@@ -99,129 +134,235 @@ class TaskGate {
         return true
     }
 
+    private fun drivingCount(): Int =
+        laneOwners.keys.count { it !in reservedLanes }
+
     /**
-     * Acquire a browser lane for [taskId]'s run: its
-     * existing lane (running or reserved for it) if it
-     * has one, else its [preferredLane] (the lane its
-     * record was stamped with — page affinity) if free,
-     * else any free lane. Null when every lane is held
-     * by other work or an identity-exclusive pass is
-     * running: the browser step queues, the run does
-     * not stall.
+     * Acquire a browser page for [taskId]'s run in
+     * [profile]'s jar: its existing page (driving or
+     * dormant — resuming wakes its own tab) if it
+     * has one, else a fresh page while the measured
+     * resource bound allows another driving page.
+     * Null only when resources genuinely bind or an
+     * identity-exclusive pass holds this profile:
+     * the browser step queues, the run does not
+     * stall. [preferredLane] is page affinity from
+     * the record, honoured when that index is free.
      */
     @Synchronized
-    fun acquireLane(taskId: String, preferredLane: Int? = null): Int? {
+    fun acquireLane(
+        taskId: String,
+        preferredLane: Int? = null,
+        profile: String = BrowserProfiles.USER
+    ): Int? {
         laneOfLocked(taskId)?.let { lane ->
             reservedLanes.remove(lane)
+            laneProfiles[lane] = profile
             return lane
         }
-        if (identityOwner != null && identityOwner != taskId) {
+        if (identityOwner != null &&
+            identityOwner != taskId &&
+            identityProfile == profile
+        ) {
             return null
         }
-        val lane = when {
-            preferredLane != null &&
-                preferredLane in 0 until MAX_LANES &&
-                preferredLane !in laneOwners -> preferredLane
-            else -> (0 until MAX_LANES)
-                .firstOrNull { it !in laneOwners }
-        } ?: return null
+        if (drivingCount() >= capacity().pages) {
+            return null
+        }
+        val lane = allocateLocked(preferredLane)
         laneOwners[lane] = taskId
+        laneProfiles[lane] = profile
+        evictDormantLocked()
         return lane
+    }
+
+    private fun allocateLocked(preferredLane: Int?): Int {
+        if (preferredLane != null && preferredLane >= 0 &&
+            preferredLane !in laneOwners
+        ) {
+            return preferredLane
+        }
+        var index = 0
+        while (index in laneOwners) index++
+        return index
+    }
+
+    /** Chrome tab discarding: dormant tabs beyond
+     *  the resource bound are evicted oldest-first
+     *  so parked pages cannot pile up WebViews
+     *  without limit. The evicted task keeps its
+     *  record and resting URL; it re-acquires a
+     *  page when it resumes. */
+    private fun evictDormantLocked() {
+        val cap = capacity().pages
+        while (reservedLanes.size > cap) {
+            val oldest = reservedLanes.first()
+            reservedLanes.remove(oldest)
+            laneOwners.remove(oldest)
+            laneProfiles.remove(oldest)
+            evictions.add(oldest)
+        }
+    }
+
+    /** Page indices evicted since the last drain. */
+    @Synchronized
+    fun drainEvictions(): List<Int> {
+        val out = evictions.toList()
+        evictions.clear()
+        return out
     }
 
     /**
      * Identity exclusivity for account-mutating /
-     * identity-reading passes: succeeds only when no
-     * other task holds a lane (reserved lanes count —
-     * a parked page's session is not switched under
-     * it). On success the pass also holds a lane of its
-     * own to work in. While held, [acquireLane] hands
-     * out nothing to other tasks.
+     * identity-reading passes in [profile]'s jar:
+     * succeeds only when no OTHER task holds a page
+     * in that profile (dormant tabs count — a parked
+     * page's session is not switched under it).
+     * Pages in other jars are untouched and keep
+     * browsing. On success the pass also holds a
+     * page of its own to work in.
      */
     @Synchronized
-    fun acquireIdentityExclusive(taskId: String): Int? {
+    fun acquireIdentityExclusive(
+        taskId: String,
+        profile: String = BrowserProfiles.USER
+    ): Int? {
         if (identityOwner != null && identityOwner != taskId) {
             return null
         }
-        if (laneOwners.values.any { it != taskId }) return null
-        val lane = acquireLaneLocked(taskId) ?: return null
-        identityOwner = taskId
-        return lane
-    }
-
-    private fun acquireLaneLocked(taskId: String): Int? {
-        laneOfLocked(taskId)?.let { lane ->
-            reservedLanes.remove(lane)
-            return lane
+        val blocked = laneOwners.any { (lane, owner) ->
+            owner != taskId &&
+                (laneProfiles[lane] ?: BrowserProfiles.USER) ==
+                profile
         }
-        val lane = (0 until MAX_LANES)
-            .firstOrNull { it !in laneOwners } ?: return null
-        laneOwners[lane] = taskId
+        if (blocked) return null
+        val lane = laneOfLocked(taskId) ?: run {
+            if (drivingCount() >= capacity().pages) {
+                return null
+            }
+            val fresh = allocateLocked(null)
+            laneOwners[fresh] = taskId
+            fresh
+        }
+        reservedLanes.remove(lane)
+        laneProfiles[lane] = profile
+        identityOwner = taskId
+        identityProfile = profile
         return lane
     }
 
     private fun laneOfLocked(taskId: String): Int? =
         laneOwners.entries.firstOrNull { it.value == taskId }?.key
 
-    /** The lane [taskId] holds (running or reserved). */
+    /** The page [taskId] holds (driving or dormant). */
     @Synchronized
     fun laneOf(taskId: String): Int? = laneOfLocked(taskId)
 
-    /** Every lane's owner, lane index -> task id. */
+    /** Every page's owner, page index -> task id. */
     @Synchronized
     fun laneOwners(): Map<Int, String> = laneOwners.toMap()
 
-    /** True when every lane is held by work other than
-     *  [taskId] (or identity exclusivity blocks it) —
-     *  the only shape in which the waiting line shows. */
+    /** Owners of pages actively driving (dormant
+     *  tabs excluded) — the work a queued page is
+     *  actually behind. */
     @Synchronized
-    fun allLanesBusyFor(taskId: String): Boolean {
+    fun drivingOwners(): Map<Int, String> =
+        laneOwners.filterKeys { it !in reservedLanes }
+
+    /** True when [taskId]'s browser step would queue
+     *  right now: the resource bound is full of
+     *  other driving pages, or an identity pass
+     *  holds its profile. Dormant tabs never make
+     *  this true. */
+    @Synchronized
+    fun allLanesBusyFor(
+        taskId: String,
+        profile: String = BrowserProfiles.USER
+    ): Boolean {
         if (laneOfLocked(taskId) != null) return false
-        if (identityOwner != null && identityOwner != taskId) {
+        if (identityOwner != null &&
+            identityOwner != taskId &&
+            identityProfile == profile
+        ) {
             return true
         }
-        return laneOwners.size >= MAX_LANES
+        return drivingCount() >= capacity().pages
+    }
+
+    /** Why a page would queue, in plain work terms —
+     *  the measured resource reason, never a bare
+     *  "busy". Null when a page is available. */
+    @Synchronized
+    fun queueReason(
+        taskId: String,
+        profile: String = BrowserProfiles.USER
+    ): String? {
+        if (!allLanesBusyFor(taskId, profile)) return null
+        if (identityOwner != null &&
+            identityOwner != taskId &&
+            identityProfile == profile
+        ) {
+            return "an account sign-in step is " +
+                "finishing in that profile first"
+        }
+        return capacity().reason
+            ?: "the phone's memory is carrying " +
+                "${capacity().pages} browser pages " +
+                "already, so this page queues until " +
+                "one settles"
     }
 
     /**
-     * End one run: frees its admission slot. The lane
-     * is released unless [reserveLane] — the task
-     * settled parked/paused on its page, and that page
-     * stays its own until it resumes or ends.
-     * Identity exclusivity always ends with the run.
+     * End one run: frees its admission slot and its
+     * DRIVING slot immediately. With [reserveLane]
+     * the page rests as a dormant tab (parked/paused
+     * on its exact page for the handoff) without
+     * blocking anyone; without it the page is
+     * released entirely. Identity exclusivity
+     * always ends with the run — a parked identity
+     * pass never holds the profile hostage.
      */
     @Synchronized
     fun release(taskId: String, reserveLane: Boolean = false) {
         running.remove(taskId)
-        if (identityOwner == taskId) identityOwner = null
+        if (identityOwner == taskId) {
+            identityOwner = null
+            identityProfile = null
+        }
         val lane = laneOfLocked(taskId) ?: return
         if (reserveLane) {
             reservedLanes.add(lane)
+            evictDormantLocked()
         } else {
             laneOwners.remove(lane)
             reservedLanes.remove(lane)
+            laneProfiles.remove(lane)
         }
     }
 
-    /** Drop a task's lane entirely (terminal, killed,
+    /** Drop a task's page entirely (terminal, killed,
      *  or its page no longer needs holding). */
     @Synchronized
     fun releaseLane(taskId: String) {
         val lane = laneOfLocked(taskId) ?: return
         laneOwners.remove(lane)
         reservedLanes.remove(lane)
+        laneProfiles.remove(lane)
     }
+
+    /** True when [lane] rests as a dormant tab. */
+    @Synchronized
+    fun isDormant(lane: Int): Boolean = lane in reservedLanes
 
     @Synchronized
     fun runningCount(): Int = running.size
 
     /** Legacy single-owner reading for surfaces that
-     *  only need "whose browser work is driving": the
-     *  lowest lane's owner. Lane-aware callers use
-     *  [laneOf] / [laneOwners]. */
+     *  only need "whose browser work is driving":
+     *  the lowest driving page's owner. */
     @Synchronized
     fun browserOwnerTask(): String? =
-        laneOwners.entries.minByOrNull { it.key }?.value
+        drivingOwners().entries.minByOrNull { it.key }?.value
 
     @Synchronized
     fun isRunning(taskId: String): Boolean = taskId in running
