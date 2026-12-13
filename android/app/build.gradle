@@ -28,8 +28,8 @@ android {
         applicationId "org.freeagent.app"
         minSdk 29          // Android 10 — the Galaxy A12's floor
         targetSdk 34
-        versionCode 69
-        versionName "1.0.46"
+        versionCode 70
+        versionName "1.0.47"
         // The WalletConnect SDK (v0.10) takes the app past one
         // dex; minSdk 29 (ART) runs multidex natively, this just
         // lets Gradle emit it.
@@ -142,6 +142,10 @@ dependencies {
     implementation "androidx.core:core-ktx:1.13.1"
     implementation "androidx.appcompat:appcompat:1.7.0"
     implementation "com.google.android.material:material:1.12.0"
+    // RecyclerView (v1.0.47): already shipped transitively
+    // via Material; declared at Material's own version so
+    // the chat list can use it with no size change.
+    implementation "androidx.recyclerview:recyclerview:1.1.0"
     implementation "androidx.constraintlayout:constraintlayout:2.1.4"
     // Vault: Keystore-backed encrypted storage (see APP.md security map)
     implementation "androidx.security:security-crypto:1.1.0-alpha06"

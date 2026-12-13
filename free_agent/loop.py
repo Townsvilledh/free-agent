@@ -1028,12 +1028,53 @@ def _ungrounded_numbers(summary, state, demand_files):
             target = float(n)
             grounded_stated = []
             for m in _asserted_numbers(summary):
-                if m != n and m in allowed:
+                if m != n and (m in allowed
+                               or _rounded_grounding(
+                                   m, allowed)):
                     grounded_stated.append(float(m))
-            if any(abs(a * b - target) < 1e-9
-                   or abs(a + b - target) < 1e-9
-                   for a in grounded_stated
-                   for b in grounded_stated):
+            # (v1.0.47, round-32 registry-b3) Table
+            # arithmetic is stated ROUNDED: a house
+            # total of $14.2857 is half the grounded
+            # $28.5714 and 4 x the grounded $3.5714,
+            # exact only before rounding — the exact-
+            # equality test bounced the carry repair
+            # and parked a correct table. A derived
+            # value grounds when a sum, difference,
+            # product or quotient of two grounded
+            # stated figures rounds to it at its own
+            # precision. A value no such arithmetic
+            # reaches is judged like any value.
+            decimals = len(n.rsplit(".", 1)[1]) \
+                if "." in n else 0
+            tol = (0.5 * (10 ** -decimals) + 1e-9
+                   if decimals else 1e-9)
+            derived = False
+            for a in grounded_stated:
+                for b in grounded_stated:
+                    cands = [a * b, a + b]
+                    if a != b:
+                        # Identity arithmetic (a-a, a/a)
+                        # grounds 0 and 1 from anything;
+                        # only a genuine difference or
+                        # quotient of distinct figures is
+                        # derived evidence.
+                        cands.append(a - b)
+                        if b:
+                            cands.append(a / b)
+                    # Inputs are themselves rounded
+                    # statements, so a product/quotient
+                    # inherits their rounding: tolerance
+                    # scales with the operands, bounded
+                    # well under a cent-scale invention.
+                    cand_tol = tol + 1e-4 * max(
+                        abs(a), abs(b), 1.0)
+                    if any(abs(c - target) <= cand_tol
+                           for c in cands):
+                        derived = True
+                        break
+                if derived:
+                    break
+            if derived:
                 continue
         except ValueError:
             pass
@@ -5602,6 +5643,46 @@ def _carry_repair_summary(state, summary):
     return cands[0] if cands else None
 
 
+def _strip_ungrounded_sentences(summary, bad_values):
+    """(v1.0.47, round-32 registry-b3) A table-heavy
+    carry repair whose ONLY gate failure is an
+    ungrounded side-note value ("~$0.02 residue" beside
+    a correct 14-row table) parks the whole answer over
+    the note. Removing the sentence that carries the
+    unverified value — never editing the table, never
+    inventing a replacement figure — and re-judging
+    through the full gates lands the verified work
+    without the unverified claim. Lines that are table
+    rows are never stripped: a bad value inside the
+    table itself still parks, as it should."""
+    if not bad_values:
+        return None
+    pats = [re.compile(
+        r"(?<![\d.])" + re.escape(v) + r"(?![\d])")
+        for v in bad_values]
+    out_lines = []
+    stripped = False
+    for line in (summary or "").splitlines():
+        if line.lstrip().startswith("|"):
+            out_lines.append(line)
+            continue
+        # Split prose lines into sentences so one bad
+        # side-note does not take its neighbours.
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = []
+        for part in parts:
+            if any(pat.search(part) for pat in pats):
+                stripped = True
+            else:
+                kept.append(part)
+        if kept:
+            out_lines.append(" ".join(kept))
+    if not stripped:
+        return None
+    text = "\n".join(out_lines).strip()
+    return text or None
+
+
 # ---------- research fields (v1.0.17, battery fix 5) ----------
 # The 1.0.16 research-items check asks whether a listed
 # item TRACES to a fetched source. Round 4's research-a
@@ -5740,6 +5821,33 @@ def _items_missing_fields(summary, state):
             continue
         if not _item_sourced(title, obs_norm, obs_words):
             continue  # her own working, not a fetched item
+        # (v1.0.47, round-32 browser-a2) A label-value
+        # item answering a fact the task named by that
+        # label ("1. **Capital** — Abuja" on a task
+        # asking for the capital) carries its field AS
+        # its value: the proper name is the answer, and
+        # demanding a deadline/figure beside it parked
+        # a correct finish. The exemption is narrow:
+        # every title word appears in the task text,
+        # and the body is a short proper-name phrase
+        # (capitalised words, no sentence) traced to
+        # the fetched source above. A listed programme
+        # or event — title words the task never named —
+        # still owes its deadline/figure below.
+        title_words = set(_norm_words(title))
+        task_words = set(_norm_words(
+            state.get("task_text") or ""))
+        body_text = _URL_RE.sub(
+            "", seg[len(title):]).strip(" \t\n*—–-:")
+        if title_words and title_words <= task_words \
+                and body_text and len(body_text) <= 60 \
+                and "." not in body_text \
+                and all(w[:1].isupper()
+                        for w in re.findall(
+                            r"[A-Za-z][A-Za-z'-]*",
+                            body_text)
+                        if len(w) > 2):
+            continue
         # The field must be in the item's own entry, not
         # in its name: a title's year ("Summit 2026") is
         # not the item's deadline or figure — the segment
@@ -9418,6 +9526,16 @@ class TaskLoop:
     ROUTE_WAIT_SINGLE_CAP = 180.0
     ROUTE_WAIT_TOTAL_CAP = 300.0
     REPAIR_STEP_ALLOWANCE = 8
+    # (v1.0.47, round-32 battery #3) Plan recording and
+    # duplicate verify reads get their OWN allowances:
+    # planning-a3 spent 9 plan_notes and release-b3
+    # 5 plan + 3 finish-repair + 1 text against the one
+    # shared cap of 8, so machinery ate the productive
+    # budget the economy was meant to protect. Each
+    # class is hard-capped on its own; the productive
+    # budget itself is unchanged.
+    PLAN_STEP_ALLOWANCE = 16
+    VERIFY_STEP_ALLOWANCE = 6
 
     def __init__(self, config=None, model_call=None, workspace_root=None,
                  max_steps=DEFAULT_MAX_STEPS, approver=None,
@@ -10106,6 +10224,8 @@ class TaskLoop:
                 "dated_coverage_steered", False),
             "dated_items_steered": state.get(
                 "dated_items_steered", False),
+            "dated_second_steered": state.get(
+                "dated_second_steered", False),
             "notfound_steered": state.get(
                 "notfound_steered", 0),
             "notfound_steered_at": state.get(
@@ -10225,6 +10345,7 @@ class TaskLoop:
             "verify_recovery_failed_at": 0,
             "dated_coverage_steered": False,
             "dated_items_steered": False,
+            "dated_second_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
             "code_steered": False, "preserved_reply": None,
             # (v1.0.40, round-25 fix 2) Run wall start,
@@ -10352,6 +10473,8 @@ class TaskLoop:
                 "dated_coverage_steered", False),
             "dated_items_steered": snap.get(
                 "dated_items_steered", False),
+            "dated_second_steered": snap.get(
+                "dated_second_steered", False),
             "notfound_steered": snap.get(
                 "notfound_steered", 0),
             "notfound_steered_at": snap.get(
@@ -11624,6 +11747,42 @@ class TaskLoop:
                                  "content": dated})
                 self._checkpoint(state)
                 return
+        # (v1.0.47, round-32 research-a) SECOND dated
+        # steer: the first dated-coverage steer fired,
+        # the run searched again (empty) and closed
+        # deadline-free while distinct listing hosts its
+        # searches returned sat unopened. One more steer
+        # naming those hosts — open one, or search the
+        # deadline field with a future month — before
+        # the honest coverage close is the finish. The
+        # close itself is unchanged once this is spent;
+        # no deadline is invented either way.
+        if state.get("dated_coverage_steered") \
+                and not state.get("dated_second_steered") \
+                and not items_held \
+                and _date_demanded(
+                    state.get("task_text") or "") \
+                and len(state.get("steps") or []) >= 6:
+            unopened = _unopened_listing_urls(state)[:3]
+            if unopened:
+                state["dated_second_steered"] = True
+                shown = "; ".join(
+                    f"{h} — {u}" for h, u in unopened)
+                messages.append({"role": "user", "content":
+                    "Still no dated item held, and listing "
+                    "sources your searches returned remain "
+                    f"unopened ({shown}). Before finishing "
+                    "deadline-free: open ONE of those "
+                    "listing pages and read its dated "
+                    "items, or run one targeted search "
+                    "naming a future deadline month (not a "
+                    "past year) whose listing itself could "
+                    "carry the date. Finish with deadlines "
+                    "the evidence actually shows, label "
+                    "fields not shown as not shown, and "
+                    "never invent a deadline."})
+                self._checkpoint(state)
+                return
         if not state.get("coverage_steered"):
             coverage = _coverage_evidence(state)
             if coverage:
@@ -12285,15 +12444,53 @@ class TaskLoop:
         step_no = state["iterations_done"]
         while True:
             step_no += 1
+            # (v1.0.47) Per-class machinery allowances
+            # (see PLAN_STEP_ALLOWANCE): repair, plan
+            # recording, and duplicate verify reads —
+            # a read_file/list_files/browser_read whose
+            # exact call already ran is a verify cycle,
+            # not new work, and must not spend the
+            # productive budget it is checking.
             repair_steps = sum(
                 1 for st in steps
                 if st.kind in ("finish-rejected", "text",
-                               "malformed")
-                or (st.kind == "tool"
-                    and st.tool == "plan_note"))
-            if step_no > self.max_steps + min(
-                    repair_steps,
-                    self.REPAIR_STEP_ALLOWANCE):
+                               "malformed"))
+            plan_steps = sum(
+                1 for st in steps
+                if st.kind == "tool"
+                and st.tool == "plan_note")
+            seen_calls = set()
+            verify_steps = 0
+            productive_since = True
+            for st in steps:
+                if st.kind == "tool" and st.tool not in (
+                        "read_file", "list_files",
+                        "browser_read", "plan_note"):
+                    productive_since = True
+                    continue
+                if st.kind != "tool" or st.tool not in (
+                        "read_file", "list_files",
+                        "browser_read"):
+                    continue
+                key = (st.tool, st.args_summary or "")
+                # A duplicate read is a verify cycle only
+                # when productive work intervened since
+                # the last read; consecutive identical
+                # reads are a stuck loop and spend the
+                # budget exactly as before.
+                if key in seen_calls and productive_since:
+                    verify_steps += 1
+                else:
+                    seen_calls.add(key)
+                productive_since = False
+            free_steps = (
+                min(repair_steps,
+                    self.REPAIR_STEP_ALLOWANCE)
+                + min(plan_steps,
+                      self.PLAN_STEP_ALLOWANCE)
+                + min(verify_steps,
+                      self.VERIFY_STEP_ALLOWANCE))
+            if step_no > self.max_steps + free_steps:
                 done = self._try_deterministic_finish(state)
                 if done is not None:
                     result = done
@@ -12301,12 +12498,22 @@ class TaskLoop:
                     record("stop", result_summary=(
                         f"step budget ({self.max_steps}) "
                         "exhausted"))
+                    # (v1.0.47) Still-running honesty at
+                    # the budget boundary: the stopped
+                    # summary names the open plan items
+                    # itself, so a park can never read
+                    # as a completion and a resume knows
+                    # exactly what remains.
+                    remaining = planstate.remaining_text(
+                        state.get("plan") or [])
                     result = TaskResult(
                         "stopped",
                         f"Stopped after {self.max_steps} "
                         "steps without a verified finish. "
                         "The trace above shows how far the "
-                        "task got.",
+                        "task got."
+                        + (f" {remaining}" if remaining
+                           else ""),
                         task_dir, task_id, steps)
                 break
             if self.task_brief and not brief_swapped \
@@ -13392,6 +13599,40 @@ class TaskLoop:
                                         and park0 is None:
                                     repaired = cand
                                     break
+                                # (v1.0.47) Table-heavy
+                                # recovery: a candidate
+                                # failing ONLY on ungrounded
+                                # side-note values is retried
+                                # with those sentences
+                                # stripped (table rows never
+                                # stripped), then judged by
+                                # the full gates again.
+                                if rej0 and park0 is None \
+                                        and "states value(s)" \
+                                        in rej0:
+                                    bad = _ungrounded_numbers(
+                                        cand, state,
+                                        _file_demand(
+                                            state["task_text"],
+                                            state.get(
+                                                "baseline")))
+                                    clean = \
+                                        _strip_ungrounded_sentences(
+                                            cand, bad)
+                                    if clean:
+                                        rej1, _c1, park1 = \
+                                            self._check_finish(
+                                                state,
+                                                {"summary": clean,
+                                                 "outputs":
+                                                 args.get(
+                                                     "outputs",
+                                                     [])},
+                                                count_offence=False)
+                                        if rej1 is None \
+                                                and park1 is None:
+                                            repaired = clean
+                                            break
                             if repaired is not None:
                                 trial = {
                                     "summary": repaired,

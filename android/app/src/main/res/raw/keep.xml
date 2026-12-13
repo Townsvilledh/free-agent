@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- (v1.0.47 R8/shrink audit) Drawables resolved by NAME
+     at runtime (resources.getIdentifier in MainActivity,
+     names from ComposerAction.iconName and
+     MascotStates.drawableName) must never be stripped
+     by resource shrinking: a name-only reference is
+     invisible to the shrinker's reachability scan, and
+     a stripped drawable resolves to 0 — a blank send
+     button / blank mascot on the minified release only.
+     Verified present in the 1.0.46 APK's resources.arsc;
+     pinned here so they stay. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_send,@drawable/ic_stop,@drawable/mascot_idle,@drawable/mascot_thinking,@drawable/mascot_working,@drawable/mascot_waiting,@drawable/mascot_done,@drawable/mascot_stuck" />

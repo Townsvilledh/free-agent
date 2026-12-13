@@ -66,7 +66,7 @@ _DROP_CLASS_RE = re.compile(
 # Words that carry no identity for "same work" matching.
 _STOP = set(
     "the a an and or of to for in on with then this that "
-    "it its is are be will should must".split())
+    "it its is are be will should must by via per".split())
 
 
 def normalize(text):
@@ -74,16 +74,60 @@ def normalize(text):
                   (text or "").lower()).split()
 
 
+# Irregular verb forms a plan restatement swaps freely
+# ("Write PLAN.md" open, "PLAN.md written" done).
+_IRREGULAR = {
+    "written": "write", "wrote": "write",
+    "read": "read", "reading": "read",
+    "built": "build", "building": "build",
+    "sent": "send", "sending": "send",
+    "made": "make", "making": "make",
+    "done": "do", "doing": "do",
+    "ran": "run", "running": "run",
+    "got": "get", "getting": "get",
+    "set": "set", "setting": "set",
+}
+
+
+def _stem(word):
+    """Light suffix stem for same-work matching only:
+    plan items restated across notes drift in tense and
+    number ("verify"/"verified", "items"/"item"), and
+    the unstemmed token sets read as different work —
+    round-32 battery #3 planning-a3's plan grew 6 -> 32
+    sub-goals on paraphrase drift alone, its open items
+    never closing because each done restatement landed
+    as a new done item beside the still-open original."""
+    if word in _IRREGULAR:
+        return _IRREGULAR[word]
+    if word.endswith("y") and len(word) >= 4:
+        # verify/verified, identify/identified.
+        word = word[:-1] + "i"
+    for suffix in ("ing", "edly", "ed", "es", "s"):
+        if word.endswith(suffix) \
+                and len(word) - len(suffix) >= 3:
+            stem = word[:-len(suffix)]
+            # Undouble a final consonant the suffix
+            # doubled ("stopped" -> "stop").
+            if len(stem) >= 2 and stem[-1] == stem[-2] \
+                    and stem[-1] not in "aeiou":
+                stem = stem[:-1]
+            return stem
+    return word
+
+
 def _tokens(text):
-    return {w for w in normalize(text) if w not in _STOP}
+    return {_stem(w) for w in normalize(text)
+            if w not in _STOP}
 
 
 def same_work(a, b):
     """True when two sub-goal texts are the same work:
     identical once normalised, one containing the other's
-    token set, or a near-identical token set (Jaccard
-    >= 0.8). Distinct items sharing a topic word are not
-    the same work."""
+    token set, or a near-identical stemmed token set
+    (Jaccard >= 0.8, or >= 0.6 for substantive items of
+    five-plus tokens — v1.0.47 paraphrase drift). Distinct
+    items sharing a topic word are not the same work."""
     ta, tb = _tokens(a), _tokens(b)
     if not ta or not tb:
         return normalize(a) == normalize(b) and bool(ta or tb)
@@ -95,7 +139,20 @@ def same_work(a, b):
         # is the same step restated with detail.
         return min(len(ta), len(tb)) >= 2
     union = ta | tb
-    return len(ta & tb) / len(union) >= 0.8
+    jaccard = len(ta & tb) / len(union)
+    if jaccard >= 0.8:
+        return True
+    # (v1.0.47, round-32 battery #3) A substantive item
+    # restated with a clause swapped ("Define entry:
+    # Gatekeeper ... written 100% from scratch during
+    # the window" open, "... written fresh in-window"
+    # done — Jaccard 0.71 stemmed) is the same work
+    # recorded twice, not two items. Below five tokens
+    # a 0.6 overlap is a shared topic, not identity
+    # ("check www consistency" / "check apex
+    # consistency" stay distinct), so the looser bar
+    # needs substance on both sides.
+    return min(len(ta), len(tb)) >= 5 and jaccard >= 0.6
 
 
 def dedupe(plan):

@@ -295,6 +295,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Currently picked attachment (uri + display name + mime), or null. */
     private var pendingAttachment: Triple<Uri, String, String?>? = null
+
+    /** True while renderChat restores a saved draft, so
+     *  the restore itself is not saved as a new draft. */
+    private var restoringDraft = false
+    private var draftChatId = ""
     // v1.0.1 reply-to-message: the pending quote — (quoted
     // role, snippet) set from the long-press menu's Reply.
     private var pendingQuote: Pair<String, String>? = null
@@ -526,6 +531,21 @@ class MainActivity : AppCompatActivity() {
         }
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun afterTextChanged(s: android.text.Editable?) {
+                // Composer depth (v1.0.47): the draft
+                // persists per chat — process death or
+                // switching chats never loses a typed
+                // message. Sending clears it (the text
+                // change to empty saves empty).
+                if (renderedChatId.isNotEmpty() &&
+                    !restoringDraft
+                ) {
+                    getSharedPreferences(
+                        "lille_drafts", MODE_PRIVATE
+                    ).edit().putString(
+                        ThreadVoices.draftKey(renderedChatId),
+                        s?.toString() ?: ""
+                    ).apply()
+                }
                 updateComposerState()
             }
 
@@ -865,10 +885,91 @@ class MainActivity : AppCompatActivity() {
                     "\n(Tap for the step list)"
                 }
             }
+            // Five voices + attachments in-thread
+            // (v1.0.47): the task status renders as the
+            // task card voice; a user attachment renders
+            // as a file chip under the bubble (the
+            // stored marker stays in the record).
+            val attachName =
+                ThreadVoices.attachmentName(display)
+            val shownText = if (attachName != null &&
+                statusTask == null
+            ) {
+                val stripped =
+                    ThreadVoices.stripAttachmentMarker(shown)
+                if (stripped.isEmpty()) {
+                    ThreadVoices.attachmentChipLabel(
+                        attachName, null)
+                } else {
+                    stripped
+                }
+            } else {
+                shown
+            }
             val bubble = appendLine(
                 if (role == "user") "You" else "Lille",
-                collapseRepeatedLines(shown)
+                collapseRepeatedLines(shownText),
+                voice = ThreadVoices.classify(
+                    role, statusTask != null)
             )
+            if (attachName != null && statusTask == null &&
+                shownText != ThreadVoices.attachmentChipLabel(
+                    attachName, null)
+            ) {
+                appendLine(
+                    "You",
+                    ThreadVoices.attachmentChipLabel(
+                        attachName, null),
+                    voice = ThreadVoices.Voice.RECEIPT
+                )
+            }
+            // Receipt voice + ember wiring (v1.0.47): a
+            // completed task whose completion gate
+            // evidence stands (the SAME gate that
+            // authorises its notification) shows its
+            // receipt chip; embers play once, only when
+            // the job was major — never routine, never
+            // partial, never unverified.
+            if (statusTask != null &&
+                statusTask.optString("state") ==
+                TaskStates.COMPLETED
+            ) {
+                val verified = LilleNotify.shouldNotify(
+                    statusTask, TaskStates.COMPLETED)
+                val receipt = UxChips.receiptChip(
+                    verified,
+                    statusTask.optBoolean(
+                        "partialCompletion"),
+                    TaskPlanning.openItems(statusTask).size,
+                    emptyList()
+                )
+                if (receipt != null) {
+                    appendLine(
+                        "Lille", receipt.label,
+                        voice = ThreadVoices.Voice.RECEIPT
+                    )
+                    val planItems =
+                        TaskPlanning.subgoals(statusTask).size
+                    val toolSteps = statusTask
+                        .optJSONArray("messages")?.length()
+                        ?: 0
+                    if (uiAlive) {
+                        LilleMotion.playEmbersIfAllowed(
+                            this,
+                            findViewById(
+                                android.R.id.content),
+                            statusTaskId,
+                            verified,
+                            statusTask.optBoolean(
+                                "partialCompletion"),
+                            TaskPlanning.openItems(
+                                statusTask).size,
+                            ThreadVoices.isMajor(
+                                planItems, toolSteps)
+                        )
+                    }
+                }
+            }
             if (ts > 0L && ts / 60_000L != lastMinute) {
                 lastMinute = ts / 60_000L
                 appendTimestamp(
@@ -1016,6 +1117,23 @@ class MainActivity : AppCompatActivity() {
             appendEmptyState(chatId)
         }
         renderedMtime = chatStore.lastModified()
+        // Draft restore (v1.0.47): switching to a chat
+        // shows its saved draft; the current chat's
+        // in-progress typing is never clobbered by a
+        // re-render of the same chat.
+        if (::input.isInitialized &&
+            draftChatId != chatId
+        ) {
+            draftChatId = chatId
+            val saved = getSharedPreferences(
+                "lille_drafts", MODE_PRIVATE
+            ).getString(
+                ThreadVoices.draftKey(chatId), "") ?: ""
+            restoringDraft = true
+            input.setText(saved)
+            input.setSelection(saved.length)
+            restoringDraft = false
+        }
         updateComposerState()
         refreshBrowserPanel()
     }
@@ -1150,7 +1268,13 @@ class MainActivity : AppCompatActivity() {
         val name = queryDisplayName(uri) ?: uri.lastPathSegment ?: "attachment"
         val mime = contentResolver.getType(uri)
         pendingAttachment = Triple(uri, name, mime)
-        attachmentName.text = name
+        // Size before send (v1.0.47): data cost is user
+        // money — the bar names the size the picker
+        // reports, or stays name-only when it reports
+        // none. Never a guessed size.
+        attachmentName.text =
+            ThreadVoices.attachmentChipLabel(
+                name, querySize(uri))
         attachmentThumb.setImageBitmap(null)
         attachmentThumb.visibility = View.GONE
         if (mime?.startsWith("image/") == true) {
@@ -1167,6 +1291,23 @@ class MainActivity : AppCompatActivity() {
         // An attachment is composer content (v1.0.6): the
         // button face must know the composer can send.
         updateComposerState()
+    }
+
+    private fun querySize(uri: Uri): Long? {
+        return try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.SIZE),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    c.getLong(0)
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -4721,7 +4862,8 @@ class MainActivity : AppCompatActivity() {
      *  glossy Bitcoin-orange hugging the right, dark text on
      *  the orange for contrast. */
     private fun appendLine(
-        who: String, text: String, animate: Boolean = false
+        who: String, text: String, animate: Boolean = false,
+        voice: ThreadVoices.Voice? = null
     ): TextView {
         val bubble = TextView(this)
         bubble.text = styledText(text)
@@ -4755,19 +4897,64 @@ class MainActivity : AppCompatActivity() {
         )
         params.topMargin = dp(3)
         params.bottomMargin = dp(3)
-        if (who == "You") {
-            bubble.setBackgroundResource(R.drawable.bg_bubble_user)
-            // Deep-orange tint carries primary text
-            // (v1.0.43 decision); bright orange is
-            // action/state only.
-            bubble.setTextColor(Color.parseColor("#F5EFE7"))
-            params.gravity = Gravity.END
-            params.marginStart = dp(48)
+        // Five voices (v1.0.47): user bubble, Lille flat
+        // reply, task status card, system pill, receipt
+        // chip — classified from record fields by
+        // ThreadVoices, styled here. Callers that pass
+        // no voice keep the two-bubble reading.
+        val v = voice ?: if (who == "You") {
+            ThreadVoices.Voice.USER
         } else {
-            bubble.setBackgroundResource(R.drawable.bg_bubble_lille)
-            bubble.setTextColor(Color.parseColor("#F5EFE7"))
-            params.gravity = Gravity.START
-            params.marginEnd = dp(48)
+            ThreadVoices.Voice.LILLE
+        }
+        when (v) {
+            ThreadVoices.Voice.USER -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_bubble_user)
+                // Deep-orange tint carries primary text
+                // (v1.0.43 decision); bright orange is
+                // action/state only.
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.gravity = Gravity.END
+                params.marginStart = dp(48)
+            }
+            ThreadVoices.Voice.TASK -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.width =
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                params.gravity = Gravity.START
+                params.marginStart = dp(4)
+                params.marginEnd = dp(4)
+            }
+            ThreadVoices.Voice.SYSTEM -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#ADA294"))
+                bubble.textSize = 12f
+                params.gravity = Gravity.CENTER_HORIZONTAL
+            }
+            ThreadVoices.Voice.RECEIPT -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#FFB25E"))
+                bubble.textSize = 13f
+                params.gravity = Gravity.START
+                params.marginStart = dp(14)
+            }
+            ThreadVoices.Voice.LILLE -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_bubble_lille)
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.gravity = Gravity.START
+                params.marginEnd = dp(48)
+            }
         }
         bubble.layoutParams = params
         transcript.addView(bubble)

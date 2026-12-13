@@ -9,6 +9,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import java.text.DateFormat
 import java.util.Date
 
@@ -22,7 +24,7 @@ import java.util.Date
  */
 class ChatListActivity : AppCompatActivity() {
 
-    private lateinit var list: LinearLayout
+    private lateinit var list: RecyclerView
     private lateinit var chatStore: ChatStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,6 +32,7 @@ class ChatListActivity : AppCompatActivity() {
         setContentView(R.layout.activity_chats)
         chatStore = ChatStore(this)
         list = findViewById(R.id.chatList)
+        list.layoutManager = LinearLayoutManager(this)
         findViewById<Button>(R.id.newChatButton2).setOnClickListener {
             chatStore.createChat()
             openChat()
@@ -42,37 +45,71 @@ class ChatListActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        list.removeAllViews()
         val root = chatStore.root()
         val activeId = ChatData.activeId(root)
         val chats = ChatData.chatsByRecency(root)
-        if (chats.isEmpty()) {
-            val empty = TextView(this)
-            empty.text = "No chats yet — start one with New chat."
-            empty.setTextColor(Color.parseColor("#B9B0A2"))
-            empty.textSize = 15f
-            list.addView(empty)
-            return
+        list.adapter = ChatAdapter(root, activeId, chats)
+    }
+
+    /** Row holder: one block view, rebuilt per bind from
+     *  the record so a recycled row never shows stale
+     *  work state. */
+    private inner class ChatAdapter(
+        private val root: org.json.JSONObject,
+        private val activeId: String,
+        private val chats: List<org.json.JSONObject>
+    ) : RecyclerView.Adapter<ChatAdapter.Holder>() {
+
+        inner class Holder(val block: LinearLayout) :
+            RecyclerView.ViewHolder(block)
+
+        override fun getItemCount(): Int =
+            if (chats.isEmpty()) 1 else chats.size
+
+        override fun onCreateViewHolder(
+            parent: android.view.ViewGroup,
+            viewType: Int
+        ): Holder {
+            val block = LinearLayout(this@ChatListActivity)
+            block.orientation = LinearLayout.VERTICAL
+            block.layoutParams = RecyclerView.LayoutParams(
+                RecyclerView.LayoutParams.MATCH_PARENT,
+                RecyclerView.LayoutParams.WRAP_CONTENT
+            )
+            return Holder(block)
         }
-        val dateFormat = DateFormat.getDateTimeInstance(
-            DateFormat.SHORT, DateFormat.SHORT
-        )
-        for (chat in chats) {
+
+        override fun onBindViewHolder(
+            holder: Holder, position: Int
+        ) {
+            val block = holder.block
+            block.removeAllViews()
+            block.setOnClickListener(null)
+            if (chats.isEmpty()) {
+                block.setBackgroundResource(0)
+                block.setPadding(0, 0, 0, 0)
+                val empty = TextView(this@ChatListActivity)
+                empty.text =
+                    "No chats yet — start one with New chat."
+                empty.setTextColor(Color.parseColor("#B9B0A2"))
+                empty.textSize = 15f
+                block.addView(empty)
+                return
+            }
+            val dateFormat = DateFormat.getDateTimeInstance(
+                DateFormat.SHORT, DateFormat.SHORT
+            )
+            val chat = chats[position]
             val id = chat.optString("id")
             val isActive = id == activeId
-            val block = LinearLayout(this)
-            block.orientation = LinearLayout.VERTICAL
             block.setBackgroundResource(R.drawable.bg_bubble_lille)
             block.setPadding(dp(14), dp(10), dp(14), dp(10))
-            val blockParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            blockParams.bottomMargin = dp(8)
-            block.layoutParams = blockParams
+            (block.layoutParams as RecyclerView.LayoutParams)
+                .bottomMargin = dp(8)
 
-            val title = TextView(this)
-            title.text = chat.optString("title", ChatData.DEFAULT_TITLE) +
+            val title = TextView(this@ChatListActivity)
+            title.text = chat.optString(
+                "title", ChatData.DEFAULT_TITLE) +
                 if (isActive) "  ·  current" else ""
             title.setTextColor(Color.parseColor("#F5EFE7"))
             title.textSize = 16f
@@ -87,11 +124,16 @@ class ChatListActivity : AppCompatActivity() {
             // without opening it. There is no Tasks screen;
             // this list and the threads are where work shows.
             val workMark = StatusProbe.latestTaskForChat(
-                TaskStore(this).all(), id
+                TaskStore(this@ChatListActivity).all(), id
             )?.let { ChatWorkMark.markFor(it) }
-            val meta = TextView(this)
-            meta.text = "$count message${if (count == 1) "" else "s"} · " +
-                (if (updated > 0) dateFormat.format(Date(updated)) else "") +
+            val meta = TextView(this@ChatListActivity)
+            meta.text = "$count message" +
+                (if (count == 1) "" else "s") + " · " +
+                (if (updated > 0) {
+                    dateFormat.format(Date(updated))
+                } else {
+                    ""
+                }) +
                 (workMark?.let { "  $it" } ?: "")
             meta.setTextColor(Color.parseColor("#8A8378"))
             meta.textSize = 12f
@@ -102,10 +144,15 @@ class ChatListActivity : AppCompatActivity() {
             // sentence-case text row under a hairline
             // divider, not a filled button bar. Same action:
             // tap → the same delete confirm.
-            block.addView(LilleMenu.divider(this))
             block.addView(
-                LilleMenu.actionRow(this, getString(R.string.delete_chat)) {
-                    confirmDelete(id, chat.optString("title"))
+                LilleMenu.divider(this@ChatListActivity))
+            block.addView(
+                LilleMenu.actionRow(
+                    this@ChatListActivity,
+                    getString(R.string.delete_chat)
+                ) {
+                    confirmDelete(
+                        id, chat.optString("title"))
                 }
             )
 
@@ -113,7 +160,6 @@ class ChatListActivity : AppCompatActivity() {
                 chatStore.setActive(id)
                 openChat()
             }
-            list.addView(block)
         }
     }
 

@@ -52,3 +52,27 @@
 -dontwarn org.slf4j.**
 -dontwarn com.google.crypto.tink.**
 -dontwarn com.fasterxml.jackson.**
+
+# (v1.0.47 R8 runtime audit) App enums are persisted by
+# name and read back with valueOf (ToolClass.valueOf on
+# stored task records): constant names must survive
+# minification or old records stop parsing.
+-keepclassmembers enum org.freeagent.app.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep enum org.freeagent.app.** { *; }
+
+# No @JavascriptInterface exists today (FluidSheetActivity
+# bans it); pin the annotation surface so a future bridge
+# cannot be silently renamed out from under the WebView.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Manifest-declared components are kept by the manifest
+# merger's generated rules; receivers/services named in
+# code (BootReceiver, TaskWorker's foreground service)
+# get the same guarantee explicitly.
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.app.Service { *; }

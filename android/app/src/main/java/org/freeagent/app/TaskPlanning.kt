@@ -105,17 +105,64 @@ object TaskPlanning {
     private val STOP = setOf(
         "the", "a", "an", "and", "or", "of", "to", "for",
         "in", "on", "with", "then", "this", "that", "it",
-        "its", "is", "are", "be", "will", "should", "must"
+        "its", "is", "are", "be", "will", "should", "must",
+        "by", "via", "per"
     )
+
+    // (v1.0.47) Light suffix stemming, mirror of
+    // planstate.py: plan items restated across notes
+    // drift in tense/number ("verify"/"verified",
+    // "Write PLAN.md"/"PLAN.md written") and the
+    // unstemmed sets read as different work — the
+    // round-32 plan-explosion class.
+    private val IRREGULAR = mapOf(
+        "written" to "write", "wrote" to "write",
+        "reading" to "read", "built" to "build",
+        "building" to "build", "sent" to "send",
+        "sending" to "send", "made" to "make",
+        "making" to "make", "done" to "do",
+        "doing" to "do", "ran" to "run",
+        "running" to "run", "got" to "get",
+        "getting" to "get", "setting" to "set"
+    )
+
+    private fun stem(word: String): String {
+        IRREGULAR[word]?.let { return it }
+        var w = word
+        if (w.endsWith("y") && w.length >= 4) {
+            w = w.dropLast(1) + "i"
+        }
+        for (suffix in listOf("ing", "edly", "ed", "es", "s")) {
+            if (w.endsWith(suffix) &&
+                w.length - suffix.length >= 3
+            ) {
+                var stemmed = w.dropLast(suffix.length)
+                if (stemmed.length >= 2 &&
+                    stemmed.last() ==
+                    stemmed[stemmed.length - 2] &&
+                    stemmed.last() !in "aeiou"
+                ) {
+                    stemmed = stemmed.dropLast(1)
+                }
+                return stemmed
+            }
+        }
+        return w
+    }
 
     private fun tokens(text: String): Set<String> =
         text.lowercase().replace(Regex("[^a-z0-9 ]+"), " ")
             .split(Regex("\\s+"))
             .filter { it.isNotEmpty() && it !in STOP }
+            .map { stem(it) }
             .toSet()
 
     /** Same work: identical token set, substantive
-     *  containment, or near-identical (Jaccard >= 0.8).
+     *  containment, or near-identical stemmed set
+     *  (Jaccard >= 0.8, or >= 0.6 for substantive
+     *  five-plus-token items — v1.0.47 paraphrase
+     *  drift; short items keep the strict bar so a
+     *  shared topic never merges distinct work).
      *  Mirror of free_agent/planstate.py. */
     fun sameWork(a: String, b: String): Boolean {
         val ta = tokens(a)
@@ -129,8 +176,11 @@ object TaskPlanning {
             return minOf(ta.size, tb.size) >= 2
         }
         val union = ta union tb
-        return (ta intersect tb).size.toDouble() /
-            union.size >= 0.8
+        val jaccard = (ta intersect tb).size.toDouble() /
+            union.size
+        if (jaccard >= 0.8) return true
+        return minOf(ta.size, tb.size) >= 5 &&
+            jaccard >= 0.6
     }
 
     /** Collapse duplicates, keeping the most advanced
