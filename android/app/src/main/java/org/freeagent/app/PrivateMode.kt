@@ -70,12 +70,28 @@ object PrivateMode {
             "approve the exact text to escalate."
     }
 
+    /** Native-engine lane evaluation (v1.0.53):
+     *  chosen lane + banned/rejected alternatives.
+     *  Unproven until the pinned-NDK job runs green
+     *  inside the 10-minute Forgejo cap. */
+    fun nativeLaneLine(): String =
+        "Native lane: separate pinned-NDK " +
+        "(ndk;26.3.11579264) Forgejo job building " +
+        ".so from pinned llama.cpp/whisper.cpp " +
+        "source — chosen, unproven until it runs " +
+        "green inside the 10-minute cap. Vendored " +
+        "prebuilt .so banned; pinned Maven AAR " +
+        "rejected (APK bloat, one engine only). " +
+        "Meanwhile: own-key Groq Whisper/vision " +
+        "and Private T0 routing."
+
     fun statusLine(ramGb: Int, freeBytes: Long): String {
         val names = offered(ramGb, freeBytes)
             .joinToString(", ") {
                 "${it.label} (${it.bytes / (1024 * 1024)} MB)" }
             .ifEmpty { "none fit this phone yet" }
         return "Private mode: $ENGINE_NOTE Models that " +
-            "fit this phone when the engine lands: $names."
+            "fit this phone when the engine lands: " +
+            "$names. " + nativeLaneLine()
     }
 }

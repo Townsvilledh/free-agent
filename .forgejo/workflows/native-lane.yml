@@ -1,0 +1,47 @@
+# Native-engine lane probe (v1.0.53 evaluation).
+# workflow_dispatch ONLY: measures whether a separate
+# pinned-NDK job fits the 10-minute codeberg-medium
+# cap. Builds native-probe/probe.c for both phone ABIs
+# and uploads the .so files as a CI artifact. Nothing
+# here enters the APK; vendored prebuilt .so stays
+# banned. Only after this runs green in cap do we pin
+# llama.cpp/whisper.cpp source commits into this job.
+name: native-lane-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-probe:
+    runs-on: codeberg-medium
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+      - name: Install pinned NDK
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd "$ANDROID_HOME/cmdline-tools"
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d tmp
+          mv tmp/cmdline-tools latest
+          rm -rf tmp cmdline-tools.zip
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '8933bad161af4178b1185d1a37fbf41ea5269\n' > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf 'y\n%.0s' {1..30} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          time "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+      - name: Build probe for both ABIs
+        run: |
+          NDK="$ANDROID_HOME/ndk/26.3.11579264"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p out/arm64-v8a out/armeabi-v7a
+          time "$TC/aarch64-linux-android29-clang" -shared -fPIC -O2 native-probe/probe.c -o out/arm64-v8a/liblille_probe.so
+          time "$TC/armv7a-linux-androideabi29-clang" -shared -fPIC -O2 native-probe/probe.c -o out/armeabi-v7a/liblille_probe.so
+          ls -la out/arm64-v8a out/armeabi-v7a
+      - name: Upload probe artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: native-probe-so
+          path: out/
+          if-no-files-found: error

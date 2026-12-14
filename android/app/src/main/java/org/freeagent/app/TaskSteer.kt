@@ -186,6 +186,22 @@ object TaskSteer {
         return Regex("\\binstead\\b").containsMatchIn(low)
     }
 
+    /** Canonical steering description (v1.0.53
+     *  grounding; mirrors steering.description()). */
+    fun description(): String =
+        "Steering: a conduct-directing message sent " +
+        "while a task is running in that chat (for " +
+        "example 'use the mirror instead') is a steer, " +
+        "not a new task and not a kill. It is recorded " +
+        "on the running task's record (pendingSteers), " +
+        "acknowledged from that record with the task's " +
+        "title, state and steps done, and applied at " +
+        "the task's next step boundary. The run keeps " +
+        "going; nothing is restarted and no intake " +
+        "interview starts. A message with no task " +
+        "running, or a plain question, is not a steer " +
+        "and flows as ordinary chat/new work."
+
     fun steerAck(title: String, state: String,
         steps: Int): String =
         "Noted — steering “$title” ($state, $steps " +

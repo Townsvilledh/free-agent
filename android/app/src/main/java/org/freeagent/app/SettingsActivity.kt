@@ -666,6 +666,38 @@ class SettingsActivity : AppCompatActivity() {
             "route you opt into — media stays private " +
             "by default. Long-press an attachment " +
             "message to open it in the viewer."))
+        // Live vision opt-in (v1.0.53): default off;
+        // own Groq key required; route named exactly.
+        val visionBtn = Button(this)
+        fun visionLabel() {
+            visionBtn.text = if (VisionEngine.optedIn(this))
+                "Vision: ON — " +
+                    AttachmentSense.VISION_ROUTE_LABEL +
+                    " (tap to turn off)"
+            else "Vision: OFF — pictures not seen, " +
+                "never uploaded (tap to opt in)"
+        }
+        visionLabel()
+        visionBtn.setOnClickListener {
+            val turningOn = !VisionEngine.optedIn(this)
+            if (turningOn && !VisionEngine.hasOwnKey(this)) {
+                Toast.makeText(this,
+                    "Add your own Groq key first — " +
+                    "vision uses your key, never a " +
+                    "shared route.",
+                    Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            VisionEngine.setOptedIn(this, turningOn)
+            visionLabel()
+            Toast.makeText(this,
+                AttachmentSense.visionRouteGate(
+                    turningOn,
+                    VisionEngine.hasOwnKey(this)).second,
+                Toast.LENGTH_LONG).show()
+        }
+        block.addView(visionBtn)
+        block.addView(blockHint(TaskSteer.description()))
         block.addView(blockTitle("How Lille learns"))
         block.addView(blockHint(SelfImprove.description()))
         return block

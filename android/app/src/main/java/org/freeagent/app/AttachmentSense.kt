@@ -76,6 +76,36 @@ object AttachmentSense {
             (routeLabel.ifEmpty { "the opted-in route" }) +
             " so Lille can see them."
 
+    const val VISION_ROUTE_LABEL =
+        "Groq vision (your key, " +
+        "meta-llama/llama-4-scout-17b-16e-instruct)"
+    const val VISION_MODEL =
+        "meta-llama/llama-4-scout-17b-16e-instruct"
+
+    /** Live vision opt-in gate (v1.0.53): explicit
+     *  Settings opt-in + own Groq key + not private. */
+    fun visionRouteGate(optedIn: Boolean,
+        hasOwnKey: Boolean,
+        privateContent: Boolean = false
+    ): Pair<Boolean, String> = when {
+        privateContent -> false to
+            "Private content is never sent to a " +
+            "vision route; the picture stays on " +
+            "this phone, not seen."
+        !optedIn -> visionGate(false)
+        !hasOwnKey -> false to
+            "Vision is opted in but no own Groq " +
+            "key is set, so the picture stays on " +
+            "this phone, not seen. Add your Groq " +
+            "key in Settings."
+        else -> true to
+            "Opted in: a downscaled copy goes to " +
+            VISION_ROUTE_LABEL + " in the " +
+            "background after your bubble sends; " +
+            "the description lands as a follow-up " +
+            "naming that route."
+    }
+
     data class Item(val name: String, val kind: String,
         val text: String = "", val visionDescription: String = "")
 

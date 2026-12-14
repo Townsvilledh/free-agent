@@ -31,7 +31,8 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -196,8 +197,11 @@ class MainActivity : AppCompatActivity() {
         var pendingLiveReaction: String? = null
     }
 
-    private lateinit var transcript: LinearLayout
-    private lateinit var scrollView: ScrollView
+    // Transcript RecyclerView (v1.0.53): recycled rows,
+    // only visible bubbles attach (TranscriptAdapter).
+    private lateinit var transcript: RecyclerView
+    private val transcriptAdapter = TranscriptAdapter()
+    private lateinit var transcriptLayout: LinearLayoutManager
     private lateinit var input: EditText
     private lateinit var sendButton: ImageButton
     private lateinit var attachButton: ImageButton
@@ -436,7 +440,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         transcript = findViewById(R.id.transcript)
-        scrollView = findViewById(R.id.scrollView)
+        transcriptLayout = LinearLayoutManager(this)
+        transcript.layoutManager = transcriptLayout
+        transcript.adapter = transcriptAdapter
+        transcript.itemAnimator = null
         input = findViewById(R.id.messageInput)
         sendButton = findViewById(R.id.sendButton)
         attachButton = findViewById(R.id.attachButton)
@@ -445,8 +452,11 @@ class MainActivity : AppCompatActivity() {
         latestPill = findViewById(R.id.latestPill)
         latestPill.setOnClickListener {
             latestPill.visibility = View.GONE
-            scrollView.post {
-                scrollView.fullScroll(View.FOCUS_DOWN)
+            transcript.post {
+                val target = TranscriptMath.scrollTarget(
+                    transcriptAdapter.rowCount())
+                if (target >= 0)
+                    transcript.scrollToPosition(target)
             }
         }
         // Mascot tap: small playful response (decided).
@@ -787,7 +797,7 @@ class MainActivity : AppCompatActivity() {
         auditFinishGate()
         activeChatId = chatId
         renderedChatId = chatId
-        transcript.removeAllViews()
+        transcriptAdapter.clear()
         liveBubble = null
         queuedBubbles.clear()
 
@@ -860,7 +870,7 @@ class MainActivity : AppCompatActivity() {
                     pp.topMargin = dp(8)
                     pp.bottomMargin = dp(4)
                     pill.layoutParams = pp
-                    transcript.addView(pill)
+                    transcriptAdapter.add(pill)
                 }
             }
             val role = m.optString("role")
@@ -1010,7 +1020,7 @@ class MainActivity : AppCompatActivity() {
                 if (expandedTaskIds.contains(statusTaskId) &&
                     TaskWatchdog.runNowOffered(statusTask.optString("state"))
                 ) {
-                    transcript.addView(
+                    transcriptAdapter.add(
                         LilleMenu.actionRow(this, "Run now") {
                             TaskWorker.enqueueForced(this, statusTaskId)
                             Toast.makeText(
@@ -1085,7 +1095,7 @@ class MainActivity : AppCompatActivity() {
                 ?: continue
             val (service, kind) = req
             val taskId = task.optString("id")
-            transcript.addView(
+            transcriptAdapter.add(
                 CredentialBox.buildCard(
                     this, service, kind,
                     onSubmit = { username, secret ->
@@ -1194,7 +1204,7 @@ class MainActivity : AppCompatActivity() {
                 updateComposerState()
             }
             LilleMotion.pressScale(card, 0.99f)
-            transcript.addView(card)
+            transcriptAdapter.add(card)
         }
     }
 
@@ -1854,6 +1864,30 @@ class MainActivity : AppCompatActivity() {
                             .putString(name, dest.absolutePath)
                             .putString("$name:kind", kind)
                             .apply()
+                        // Live vision opt-in (v1.0.53):
+                        // background after send; only
+                        // opted-in + own Groq key; the
+                        // description lands as a follow-
+                        // up naming the route, failure
+                        // keeps the not-seen marker.
+                        if (kind == "image" &&
+                            VisionEngine.optedIn(this)) {
+                            VisionEngine.describe(
+                                this, dest, raw) { desc, err ->
+                                runOnUiThread {
+                                    if (desc != null)
+                                        appendAssistantMessage(
+                                            chatId,
+                                            "Seen via " +
+                                            AttachmentSense
+                                                .VISION_ROUTE_LABEL +
+                                            ": " + desc)
+                                    else if (err != null)
+                                        appendAssistantMessage(
+                                            chatId, err)
+                                }
+                            }
+                        }
                     } catch (e: Exception) {
                         // Per-item failure isolation: caption
                         // and siblings stand; media kept note
@@ -3484,7 +3518,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             BrowserPanel.EXPAND_LABEL
         }
-        scrollView.visibility = if (expanded) View.GONE else View.VISIBLE
+        transcript.visibility = if (expanded) View.GONE else View.VISIBLE
         val plp = browserPanel.layoutParams as LinearLayout.LayoutParams
         if (expanded) {
             plp.height = 0
@@ -5103,7 +5137,7 @@ class MainActivity : AppCompatActivity() {
         flight.statusText = text
         if (!uiAlive || chatId != renderedChatId) return
         val bubble = liveBubble
-        if (bubble != null && bubble.parent === transcript) {
+        if (bubble != null && transcriptAdapter.contains(bubble)) {
             bubble.text = styledText(text)
             scrollToBottom()
         } else {
@@ -5252,7 +5286,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         bubble.layoutParams = params
-        transcript.addView(bubble)
+        transcriptAdapter.add(bubble)
         if (animate) LilleMotion.enter(this, bubble)
         scrollToBottom()
         return bubble
@@ -5265,12 +5299,15 @@ class MainActivity : AppCompatActivity() {
      *  when already near the bottom; scrolled up, show
      *  the Latest pill instead of yanking the reader. */
     private fun scrollToBottom() {
-        scrollView.post {
-            val child = scrollView.getChildAt(0)
-            val bottom = (child?.height ?: 0) -
-                scrollView.height - scrollView.scrollY
-            if (bottom <= dp(240)) {
-                scrollView.fullScroll(View.FOCUS_DOWN)
+        transcript.post {
+            val near = TranscriptMath.isNearBottom(
+                transcriptLayout.findLastVisibleItemPosition(),
+                transcriptAdapter.rowCount())
+            if (near) {
+                val target = TranscriptMath.scrollTarget(
+                    transcriptAdapter.rowCount())
+                if (target >= 0)
+                    transcript.scrollToPosition(target)
                 if (::latestPill.isInitialized) {
                     latestPill.visibility = View.GONE
                 }
@@ -5305,6 +5342,6 @@ class MainActivity : AppCompatActivity() {
         params.marginEnd = dp(14)
         meta.layoutParams = params
         meta.contentDescription = "Sent at ${meta.text}"
-        transcript.addView(meta)
+        transcriptAdapter.add(meta)
     }
 }

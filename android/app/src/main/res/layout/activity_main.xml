@@ -151,21 +151,16 @@
             android:text="@string/update_later" />
     </LinearLayout>
 
-    <ScrollView
-        android:id="@+id/scrollView"
+    <!-- Transcript RecyclerView (v1.0.53): recycled
+         rows; only visible bubbles attach. -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/transcript"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
-        <!-- Bubbles are added here by MainActivity.appendLine —
-             one rounded bubble view per message. -->
-        <LinearLayout
-            android:id="@+id/transcript"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp" />
-    </ScrollView>
+        android:layout_weight="1"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:clipToPadding="false" />
 
     <!-- The in-chat live browser panel (v1.0.1): her real
          WebView session in the conversation while this

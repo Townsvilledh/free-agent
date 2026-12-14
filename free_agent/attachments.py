@@ -87,6 +87,33 @@ def vision_gate(opted_in, route_label=""):
                   "so Lille can see them.")
 
 
+VISION_ROUTE_LABEL = ("Groq vision (your key, "
+                      "meta-llama/llama-4-scout-"
+                      "17b-16e-instruct)")
+
+def vision_route_gate(opted_in, has_own_key,
+                      private_content=False):
+    """Live vision opt-in gate (v1.0.53). All three must
+    hold: explicit Settings opt-in, user's own Groq key,
+    and content not private-classified. Returns
+    (allowed, line naming the exact route or blocker)."""
+    if private_content:
+        return False, ("Private content is never sent to "
+                       "a vision route; the picture stays "
+                       "on this phone, not seen.")
+    if not opted_in:
+        return vision_gate(False)
+    if not has_own_key:
+        return False, ("Vision is opted in but no own "
+                       "Groq key is set, so the picture "
+                       "stays on this phone, not seen. Add "
+                       "your Groq key in Settings.")
+    return True, (f"Opted in: a downscaled copy goes to "
+                  f"{VISION_ROUTE_LABEL} in the background "
+                  "after your bubble sends; the "
+                  "description lands as a follow-up "
+                  "naming that route.")
+
 def turn_content(caption, items):
     """items: [{name, kind, text?, meta?}]. Text content
     rides in (it was really read); images carry the

@@ -425,6 +425,10 @@ TOOL_SCHEMAS = [
         "description": "Report Private mode / on-device mini-agent status honestly: engine not shipped yet, model catalogue fit, routing rules. Never claims a local model answered.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "steering_status",
+        "description": "Report mid-task steering sends honestly: conduct message while a task runs = steer recorded on the record, acked from the record, applied at next step boundary, run keeps going, nothing restarted, never a new task.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -962,7 +966,7 @@ def _h_voice_status(task_dir, args):
 
 def _h_attachment_status(task_dir, args):
     from . import attachments
-    ok, line = attachments.vision_gate(False)
+    ok, line = attachments.vision_route_gate(False, False)
     return ("ATTACHMENT_STATUS: text files are read on "
             "the phone (bounded, labelled); images/video/"
             "audio get metadata derivatives and a media "
@@ -973,6 +977,10 @@ def _h_private_mode_status(task_dir, args):
     from . import miniagent
     return ("PRIVATE_MODE_STATUS: " +
             miniagent.status_line(4, 2 * 1024**3))
+
+def _h_steering_status(task_dir, args):
+    from . import steering
+    return "STEERING_STATUS: " + steering.description()
 
 # Tool groups for per-task schema subsetting. The keyless
 # anonymous endpoint rejects oversized request bodies (HTTP 413,
@@ -1004,6 +1012,7 @@ SCOUT_TOOLS = ("scout_registry",)
 VOICE_TOOLS = ("voice_status",)
 ATTACH_TOOLS = ("attachment_status",)
 PRIVATE_TOOLS = ("private_mode_status",)
+STEER_TOOLS = ("steering_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -1039,6 +1048,7 @@ _TASK_VOICE_SIGNAL = _re.compile(r"\bvoice\b|\bdictat\w*\b|\bwhisper\b|\btranscr
 _TASK_ATTACH_SIGNAL = _re.compile(r"\battachment\b|\bvision\b|\bsee (the )?(image|picture|photo)\b|\bmedia viewer\b")
 _TASK_PRIVATE_SIGNAL = _re.compile(r"\bprivate mode\b|\bon-device\b|\bmini-agent\b|\blocal model\b")
 _TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
+_TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is running")
 
 
 def task_tool_names(task_text):
@@ -1078,6 +1088,8 @@ def task_tool_names(task_text):
         names += ATTACH_TOOLS
     if _TASK_PRIVATE_SIGNAL.search(hay):
         names += PRIVATE_TOOLS
+    if _TASK_STEER_SIGNAL.search(hay):
+        names += STEER_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1173,6 +1185,7 @@ HANDLERS = {
     "voice_status": _h_voice_status,
     "attachment_status": _h_attachment_status,
     "private_mode_status": _h_private_mode_status,
+    "steering_status": _h_steering_status,
 }
 
 def execute(name, args, task_dir):

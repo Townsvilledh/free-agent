@@ -87,6 +87,50 @@ def private_route(has_t0_route, escalation_consent,
         "approve the exact text to escalate.")
 
 
+def native_lane_evaluation():
+    """Native-engine lane evaluation (v1.0.53): options,
+    verdict, alternative. Evidence, not a claim: no
+    engine ships until a lane runs green and the .so is
+    built from pinned source in CI."""
+    return {
+        "engine_shipped": ENGINE_SHIPPED,
+        "options": [
+            {"lane": "separate pinned-NDK Forgejo job",
+             "shape": "workflow_dispatch/split job: "
+                      "sdkmanager ndk;26.3.11579264 "
+                      "(pinned), cmake build of pinned "
+                      "llama.cpp/whisper.cpp commits for "
+                      "arm64-v8a+armeabi-v7a, .so as CI "
+                      "artifact, android job consumes it",
+             "risk": "NDK download ~1-2 GB + two-ABI "
+                     "native compile vs 10-min hosted "
+                     "cap; cache may not persist",
+             "verdict": "chosen lane, UNPROVEN until "
+                        "the job runs green in cap"},
+            {"lane": "vendored prebuilt .so in repo",
+             "verdict": "banned: breaks pinned/"
+                        "no-remote-code law, provenance "
+                        "unverifiable"},
+            {"lane": "pinned Maven AAR (ONNX Runtime / "
+                     "MediaPipe GenAI)",
+             "verdict": "rejected this build: ships "
+                        "native libs for all ABIs "
+                        "(APK bloat on 4 GB phones), "
+                        "covers only one of Whisper/"
+                        "mini-agent, engine glue still "
+                        "unproven on A12"},
+            {"lane": "own-key cloud (Groq Whisper / "
+                     "vision) + Private T0 routing",
+             "verdict": "shipped alternative meanwhile; "
+                        "honest, opt-in, no bundled "
+                        "models"},
+        ],
+        "next_step": "run the pinned-NDK job alone "
+                     "(workflow_dispatch) and measure "
+                     "wall time before wiring any .so "
+                     "into the APK",
+    }
+
 def status_line(ram_gb, free_bytes):
     off = offered(ram_gb, free_bytes)
     names = ", ".join(
@@ -94,4 +138,7 @@ def status_line(ram_gb, free_bytes):
         for m in off) or "none fit this phone yet"
     return (f"Private mode: {ENGINE_NOTE} Models that "
             f"fit this phone when the engine lands: "
-            f"{names}.")
+            f"{names}. Native lane: separate pinned-NDK "
+            "Forgejo job (unproven until it runs green "
+            "inside the 10-minute cap); vendored .so "
+            "banned.")
