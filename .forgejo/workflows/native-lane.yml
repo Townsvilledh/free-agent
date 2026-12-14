@@ -17,6 +17,11 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Install pinned NDK
         shell: bash
         run: |
@@ -32,7 +37,7 @@ jobs:
           mkdir -p "$ANDROID_HOME/licenses"
           printf '8933bad161af4178b1185d1a37fbf41ea5269\n' > "$ANDROID_HOME/licenses/android-sdk-license"
           printf 'd56f5187479451eabf01fb78af6dfcb131a\n' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
-          printf 'y\n%.0s' {1..30} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          printf 'y\n%.0s' {1..30} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
       - name: Build probe for both ABIs
