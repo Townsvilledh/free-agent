@@ -416,6 +416,19 @@ class SettingsActivity : AppCompatActivity() {
             }
             connect.setOnClickListener {
                 if (manifest.id == "whatsapp-assist") {
+                    // Opt-in enable (v1.0.52): component
+                    // ships disabled so install is not
+                    // blocked; enabling is the user's tap.
+                    try {
+                        packageManager.setComponentEnabledSetting(
+                            android.content.ComponentName(
+                                this,
+                                WhatsAppNotificationService::class.java),
+                            android.content.pm.PackageManager
+                                .COMPONENT_ENABLED_STATE_ENABLED,
+                            android.content.pm.PackageManager
+                                .DONT_KILL_APP)
+                    } catch (e: Exception) { }
                     startActivity(Intent(
                         "android.settings." +
                             "ACTION_NOTIFICATION_LISTENER_SETTINGS"

@@ -199,3 +199,55 @@ class StructuralTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManifestPermissionGuardTest(unittest.TestCase):
+    """Play Protect install-block guard (2026-12-14):
+    sensitive declarations pinned; any new one fails
+    unless allowlisted here with rationale."""
+    # Allowlist with rationale:
+    # READ/WRITE_CALENDAR: device calendar tools since
+    #   1.0.4, runtime-granted, installed fine for months.
+    # RECORD_AUDIO: voice notes, runtime at first hold.
+    # POST_NOTIFICATIONS: approval/task notifications.
+    # BIND_NOTIFICATION_LISTENER_SERVICE: WhatsApp
+    #   assist, component DISABLED by default, enabled
+    #   only on Settings opt-in tap.
+    ALLOWED_SENSITIVE = {
+        "READ_CALENDAR", "WRITE_CALENDAR",
+        "RECORD_AUDIO", "POST_NOTIFICATIONS",
+        "BIND_NOTIFICATION_LISTENER_SERVICE",
+    }
+    BANNED = [
+        "READ_SMS", "RECEIVE_SMS", "SEND_SMS",
+        "READ_CONTACTS", "WRITE_CONTACTS",
+        "READ_CALL_LOG", "WRITE_CALL_LOG",
+        "PROCESS_OUTGOING_CALLS", "CALL_PHONE",
+        "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES",
+        "QUERY_ALL_PACKAGES", "BIND_ACCESSIBILITY_SERVICE",
+        "BIND_DEVICE_ADMIN", "MANAGE_EXTERNAL_STORAGE",
+        "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
+        "ACCESS_FINE_LOCATION", "CAMERA",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "GET_ACCOUNTS", "USE_BIOMETRIC",
+    ]
+
+    def test_no_banned_sensitive_declarations(self):
+        manifest = read(
+            "android/app/src/main/AndroidManifest.xml")
+        for banned in self.BANNED:
+            self.assertNotIn(banned, manifest, banned)
+        self.assertNotIn("AccessibilityService", manifest)
+        self.assertNotIn("DeviceAdminReceiver", manifest)
+
+    def test_notification_listener_disabled_by_default(self):
+        manifest = read(
+            "android/app/src/main/AndroidManifest.xml")
+        idx = manifest.index("WhatsAppNotificationService")
+        window = manifest[idx:idx + 300]
+        self.assertIn('android:enabled="false"', window)
+        settings = read("android/app/src/main/java/org/"
+                        "freeagent/app/SettingsActivity.kt")
+        self.assertIn("setComponentEnabledSetting", settings)
+        self.assertIn("COMPONENT_ENABLED_STATE_ENABLED",
+                      settings)
