@@ -429,6 +429,10 @@ TOOL_SCHEMAS = [
         "description": "Report mid-task steering sends honestly: conduct message while a task runs = steer recorded on the record, acked from the record, applied at next step boundary, run keeps going, nothing restarted, never a new task.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "manifest_status",
+        "description": "Report Android manifest sensitive declarations honestly: notification listener disabled by default, calendar/mic/notifications rationale, banned list absent, Play Protect verdict only on phone install, never guaranteed.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -978,6 +982,10 @@ def _h_private_mode_status(task_dir, args):
     return ("PRIVATE_MODE_STATUS: " +
             miniagent.status_line(4, 2 * 1024**3))
 
+def _h_manifest_status(task_dir, args):
+    from . import manifestfacts
+    return "MANIFEST_STATUS: " + manifestfacts.description()
+
 def _h_steering_status(task_dir, args):
     from . import steering
     return "STEERING_STATUS: " + steering.description()
@@ -1013,6 +1021,7 @@ VOICE_TOOLS = ("voice_status",)
 ATTACH_TOOLS = ("attachment_status",)
 PRIVATE_TOOLS = ("private_mode_status",)
 STEER_TOOLS = ("steering_status",)
+MANIFEST_TOOLS = ("manifest_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -1049,6 +1058,7 @@ _TASK_ATTACH_SIGNAL = _re.compile(r"\battachment\b|\bvision\b|\bsee (the )?(imag
 _TASK_PRIVATE_SIGNAL = _re.compile(r"\bprivate mode\b|\bon-device\b|\bmini-agent\b|\blocal model\b")
 _TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
 _TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is running")
+_TASK_MANIFEST_SIGNAL = _re.compile(r"manifest|play protect|notification listener|sensitive declaration")
 
 
 def task_tool_names(task_text):
@@ -1090,6 +1100,8 @@ def task_tool_names(task_text):
         names += PRIVATE_TOOLS
     if _TASK_STEER_SIGNAL.search(hay):
         names += STEER_TOOLS
+    if _TASK_MANIFEST_SIGNAL.search(hay):
+        names += MANIFEST_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1186,6 +1198,7 @@ HANDLERS = {
     "attachment_status": _h_attachment_status,
     "private_mode_status": _h_private_mode_status,
     "steering_status": _h_steering_status,
+    "manifest_status": _h_manifest_status,
 }
 
 def execute(name, args, task_dir):

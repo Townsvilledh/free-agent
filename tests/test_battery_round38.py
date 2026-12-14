@@ -6,7 +6,8 @@ only; manifest guard keep-list; no bundled models."""
 import os
 import unittest
 
-from free_agent import (attachments, miniagent, selffacts,
+from free_agent import (attachments, manifestfacts,
+                        miniagent, selffacts,
                         steering, tasktools)
 
 ROOT = os.path.dirname(os.path.dirname(
@@ -140,6 +141,20 @@ class FrontierAndGuardTest(unittest.TestCase):
                 self.assertFalse(f.endswith(
                     (".gguf", ".bin", ".onnx", ".tflite",
                      ".so")), f)
+
+    def test_manifest_status_grounding(self):
+        d = manifestfacts.description()
+        self.assertIn("enabled=false", d)
+        self.assertIn("cannot be guaranteed", d)
+        names = tasktools.task_tool_names(
+            "Explain your manifest and Play Protect")
+        self.assertIn("manifest_status", names)
+        out = tasktools.execute(
+            "manifest_status", {}, "/tmp")
+        self.assertIn("disabled by default", out)
+        kt = read("android/app/src/main/java/org/"
+                  "freeagent/app/ManifestFacts.kt")
+        self.assertIn("enabled=false", kt)
 
     def test_manifest_guard_keep_list(self):
         manifest = read(
