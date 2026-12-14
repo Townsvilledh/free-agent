@@ -33,7 +33,7 @@ object VoiceEngine {
     fun voiceDir(ctx: Context): File =
         File(ctx.filesDir, "voice").apply { mkdirs() }
 
-    class Recorder(ctx: Context) {
+    class Recorder(private val ctx: Context) {
         private var rec: MediaRecorder? = null
         val file: File = File(voiceDir(ctx),
             "note-${System.currentTimeMillis()}.ogg")
