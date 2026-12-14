@@ -79,20 +79,20 @@ object WhatsAppAssist {
             approved, draft.recipient
         )
         if (!allowed) return reason
-        if (!record.replyable) return
+        if (!record.replyable) return (
             "WHATSAPP_NOT_REPLYABLE: this notification " +
                 "has no reply action, so Lille cannot " +
                 "send into that chat. The draft is yours " +
-                "to send in WhatsApp. Nothing was sent."
-        if (remoteInput == null) return
+                "to send in WhatsApp. Nothing was sent.")
+        if (remoteInput == null) return (
             "WHATSAPP_NOT_CONNECTED: notification access " +
                 "is not granted on this phone yet " +
                 "(Android Settings → Notifications → " +
                 "Device & app notifications → Lille). " +
-                "Nothing was sent."
-        if (!remoteInput(record, draft.content)) return
+                "Nothing was sent.")
+        if (!remoteInput(record, draft.content)) return (
             "WHATSAPP_SEND_FAILED: WhatsApp's reply " +
-                "action refused; nothing was sent."
+                "action refused; nothing was sent.")
         return "WHATSAPP_REPLY_SENT to ${draft.recipient} " +
             "via the notification reply action."
     }
