@@ -19,15 +19,15 @@ built for free by GitHub Actions and installed from a direct APK download
 
 ## Install (Android)
 
-One tap, on your phone:
+One tap, on your phone — the invite page carries the current
+free APK download:
 
-**https://drive.google.com/uc?id=1lvCDpL2BblBep5X61dJHV_Hk-9YWfrBJ&export=download**
+**https://bitcoin-or-nothing.pages.dev/invite**
 
 Allow "install unknown apps" for your browser/Files when Android
 asks. No Play Store, no fee, no account, **no API key — ever**.
 
-Prefer a page over a bare file link? The invite page carries the
-same Download button: https://bitcoin-or-nothing.pages.dev/invite
+<a href="https://www.openapk.net"><img src="https://www.openapk.net/images/openapk-badge.png" height="82" alt="OpenAPK.net"></a>
 
 **One requirement, up front: a Fluid name.** From v0.10 Lille
 opens with a login — your **Fluid username** (LOGIN.md). You
