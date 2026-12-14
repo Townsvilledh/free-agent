@@ -433,6 +433,10 @@ TOOL_SCHEMAS = [
         "description": "Report Android manifest sensitive declarations honestly: notification listener disabled by default, calendar/mic/notifications rationale, banned list absent, Play Protect verdict only on phone install, never guaranteed.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "transcript_status",
+        "description": "Report chat transcript rendering honestly: RecyclerView recycled rows, only visible bubbles attach, near-bottom scroll honesty. Never invent a database/storage class.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -986,6 +990,10 @@ def _h_manifest_status(task_dir, args):
     from . import manifestfacts
     return "MANIFEST_STATUS: " + manifestfacts.description()
 
+def _h_transcript_status(task_dir, args):
+    from . import transcriptfacts
+    return "TRANSCRIPT_STATUS: " + transcriptfacts.description()
+
 def _h_steering_status(task_dir, args):
     from . import steering
     return "STEERING_STATUS: " + steering.description()
@@ -1022,6 +1030,7 @@ ATTACH_TOOLS = ("attachment_status",)
 PRIVATE_TOOLS = ("private_mode_status",)
 STEER_TOOLS = ("steering_status",)
 MANIFEST_TOOLS = ("manifest_status",)
+TRANSCRIPT_TOOLS = ("transcript_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -1059,6 +1068,7 @@ _TASK_PRIVATE_SIGNAL = _re.compile(r"\bprivate mode\b|\bon-device\b|\bmini-agent
 _TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
 _TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is running")
 _TASK_MANIFEST_SIGNAL = _re.compile(r"manifest|play protect|notification listener|sensitive declaration")
+_TASK_TRANSCRIPT_SIGNAL = _re.compile(r"transcript|recyclerview|long chat|chat scroll|scroll.*chat")
 
 
 def task_tool_names(task_text):
@@ -1102,6 +1112,8 @@ def task_tool_names(task_text):
         names += STEER_TOOLS
     if _TASK_MANIFEST_SIGNAL.search(hay):
         names += MANIFEST_TOOLS
+    if _TASK_TRANSCRIPT_SIGNAL.search(hay):
+        names += TRANSCRIPT_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1199,6 +1211,7 @@ HANDLERS = {
     "private_mode_status": _h_private_mode_status,
     "steering_status": _h_steering_status,
     "manifest_status": _h_manifest_status,
+    "transcript_status": _h_transcript_status,
 }
 
 def execute(name, args, task_dir):

@@ -128,13 +128,13 @@ class FrontierAndGuardTest(unittest.TestCase):
     def test_research_planning_frontier_in_prompt(self):
         loop = read("free_agent/loop.py")
         self.assertIn("individual item pages", loop)
-        self.assertIn("report each deadline", loop)
+        self.assertIn("deadline not shown", loop)
         self.assertIn("open named page directly", loop)
 
     def test_version_and_no_bundled_models(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn('versionName "1.0.53"', gradle)
-        self.assertIn("versionCode 76", gradle)
+        self.assertIn('versionName "1.0.54"', gradle)
+        self.assertIn("versionCode 77", gradle)
         for base, _d, files in os.walk(os.path.join(
                 ROOT, "android/app/src/main")):
             for f in files:

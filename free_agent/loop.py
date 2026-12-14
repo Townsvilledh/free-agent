@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy (research/planning): decide the finish criterion first, fetch the fewest sources that can satisfy it, and finish the moment it is met — do not open more sources to decorate a complete answer. If sources block or lack the figure, finish honestly with what was checked named instead of burning the whole step budget hunting; a parked-honest finish beats a timeout. Planning tasks need no browsing unless a fact in the plan depends on it. Research deadlines: open individual item pages for best matches, report each deadline or name it not shown, then finish. Planning: plan first, finish when complete. Page-fact: open named page directly.
+- Timeout economy (research/planning): fewest sources that meet the finish criterion, then finish. Research deadlines: search the CURRENT year/month (today below, never past), open listing then individual item pages; a wall means item page, alternate official mirror, or labelled snippet date. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Deadline-free finish over unopened listings bounces once. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -6353,7 +6353,8 @@ def _dated_listing_items(state):
             page_title = re.split(
                 r"\s*[:|]\s*", tm.group(1))[0].strip()
         for i, line in enumerate(lines):
-            dm = re.match(
+            dm = re.search(
+                r"(?:submission |registration |application )?"
                 r"deadline[\t:]\s*(.+)$", line, re.I)
             if dm and page_title:
                 dates = _DATE_TEXT_RE.findall(dm.group(1))
@@ -6656,7 +6657,10 @@ def _dated_listing_candidate(state, earned_only=False):
             + ", the items with deadlines still ahead "
               "that the listings show:\n"
             + "\n".join(lines)
-            + "\nOnly deadlines the listings actually "
+            + "\nEnumeration: only the items the "
+              "opened listings show — completeness "
+              "beyond those listings is not claimed. "
+              "Only deadlines the listings actually "
               "show are claimed; any eligibility detail "
               "a listing does not show is not claimed.",
             [])
@@ -10227,6 +10231,8 @@ class TaskLoop:
                 "format_bounces", 0),
             "plan": state.get("plan", []),
             "plan_bounces": state.get("plan_bounces", 0),
+            "research_bounces": state.get(
+                "research_bounces", 0),
             "report_write_failed": state.get(
                 "report_write_failed", False),
             "enumeration_steered": state.get(
@@ -10356,7 +10362,11 @@ class TaskLoop:
         state = {
             "task_id": task_id, "task_text": task_text, "task_dir": task_dir,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": SYSTEM_PROMPT
+                 + "\nToday is "
+                 + time.strftime("%d %B %Y",
+                                 time.gmtime(self.clock()))
+                 + " (UTC); 'open now' = after today."},
                 {"role": "user", "content": task_text},
             ],
             "steps": [], "iterations_done": 0, "total_chars": 0,
@@ -10377,6 +10387,7 @@ class TaskLoop:
             # v1.0.43 false-completion gate: recorded plan,
             # its bounce ledger, and the report-write flag.
             "plan": [], "plan_bounces": 0,
+            "research_bounces": 0,
             "report_write_failed": False,
             "enumeration_steered": False,
             # v1.0.18 ledgers (classes 1 + 2 + 5 + 7).
@@ -10424,7 +10435,8 @@ class TaskLoop:
         if block:
             state["messages"][0] = {
                 "role": "system",
-                "content": SYSTEM_PROMPT + "\n\n" + block}
+                "content": state["messages"][0]["content"]
+                + "\n\n" + block}
         self._derive_browser_domains(state)
         try:
             result = self._execute(state)
@@ -10485,6 +10497,8 @@ class TaskLoop:
             "plan": planstate.dedupe(
                 snap.get("plan") or [])[0],
             "plan_bounces": snap.get("plan_bounces", 0),
+            "research_bounces": snap.get(
+                "research_bounces", 0),
             "report_write_failed": snap.get(
                 "report_write_failed", False),
             "enumeration_steered": snap.get(
@@ -10659,11 +10673,78 @@ class TaskLoop:
                 state["plan_bounces"] = state.get(
                     "plan_bounces", 0) + 1
             return ("this finish claims completion, but "
-                    + detail + ". Continue the open items, "
-                    "or drop an item only as a true "
-                    "duplicate, destructive or unsafe with "
-                    "the reason stated in a plan_note, then "
-                    "finish with the final report itself.",
+                    + detail + ". Continue the open items; "
+                    "if an open item is deliverable content "
+                    "already written in your summary or a "
+                    "produced file (a plan's own sections), "
+                    "mark it done with plan_note "
+                    "done=[that item] — do not re-plan and "
+                    "do not drop it; drop an item only as "
+                    "a true duplicate, destructive or "
+                    "unsafe with the reason stated in a "
+                    "plan_note. Then finish with the "
+                    "final report itself at zero open "
+                    "items, or park honestly naming what "
+                    "remains.",
+                    None, None)
+        # (v1.0.54, round-39 research-a) DEADLINE-FREE
+        # FINISH BOUNCE: a date-demanded finish claiming
+        # no deadline shown, while listing sources its
+        # own searches returned sit unopened (or dated
+        # items are already held), bounces ONCE naming
+        # the unopened hosts and the item-page / mirror
+        # / snippet routes. Round-39 #2 finished at
+        # step 5 off one stale-year listing; #3 closed
+        # deadline-free over unopened listings. After
+        # the bounce the honest coverage finish lands;
+        # no date is ever invented either way.
+        if count_offence and not deterministic \
+                and state.get("research_bounces", 0) < 1 \
+                and _date_demanded(
+                    state.get("task_text") or "") \
+                and not _DATE_TEXT_RE.search(summary) \
+                and re.search(
+                    r"not shown|no deadline|none was shown|"
+                    r"does not show|blocked|timed out",
+                    summary, re.I):
+            held = _dated_listing_items(state)
+            unopened = _unopened_listing_urls(state)[:3]
+            if held or unopened:
+                state["research_bounces"] = state.get(
+                    "research_bounces", 0) + 1
+                bits = []
+                if held:
+                    bits.append(
+                        "dated items already held: "
+                        + "; ".join(
+                            f"{t} — deadline {d or 'not shown'}"
+                            for t, d, _n, _h in held[:4]))
+                if unopened:
+                    bits.append(
+                        "listing sources your searches "
+                        "returned still unopened: "
+                        + "; ".join(
+                            f"{h} — {u}"
+                            for h, u in unopened))
+                return (
+                    "this deadline research finish claims "
+                    "no deadline shown, but "
+                    + "; ".join(bits)
+                    + ". Before a deadline-free finish: "
+                    "open an unopened listing, then the "
+                    "individual item pages for the best "
+                    "matches; if a listing walls, try "
+                    "the item's own page, an alternate "
+                    "official mirror, or one targeted "
+                    "search naming the current/future "
+                    "deadline month whose snippet "
+                    "carries the date (label "
+                    "snippet-sourced dates). Report each "
+                    "item with its deadline or 'deadline "
+                    "not shown', state whether the "
+                    "enumeration is complete or only "
+                    "what opened listings show, and "
+                    "never invent a date.",
                     None, None)
         # (v1.0.42, round-27 fixes 1+4) MECHANICAL GATES,
         # ahead of the degenerate verdict so the bounce

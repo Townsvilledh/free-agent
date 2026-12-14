@@ -121,6 +121,7 @@ class TaskRunner(private val context: Context) {
             "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat and the value goes to secure storage; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "All files are notes inside the app sandbox; use relative paths. " +
             "When fully done, call finish and list produced notes in outputs. Never invent tool results. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. " +
             SelfFacts.promptLine()
         private const val BROWSER_SYSTEM_PROMPT =
             "You are Lille, an autonomous agent completing a task in your OWN browser on the user's phone by calling tools. " +
@@ -167,6 +168,7 @@ class TaskRunner(private val context: Context) {
             "browser to the user for a step the TASK ITSELF names (e.g. signing in with their OWN " +
             "account): it is honoured only on tasks that carry a user step — the task text will say " +
             "so. Never invent tool results. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. " +
             SelfFacts.promptLine()
         private val CHALLENGE_RE =
             Regex("^CHALLENGE kind=(\\S+) detail=(.*?) — ", RegexOption.DOT_MATCHES_ALL)

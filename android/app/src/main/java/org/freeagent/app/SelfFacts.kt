@@ -59,7 +59,10 @@ object SelfFacts {
             "is " + NAMES_REGISTRY_URL + "; your code lives " +
             "at " + REPO_URL + ". Use these sources for " +
             "questions about your own product — never invent " +
-            "an address for it."
+            "an address for it. Transcript: RecyclerView " +
+            "recycled rows, only visible bubbles attach, " +
+            "near-bottom scroll honesty; no database/storage " +
+            "class named — never invent one."
 
     // ---- v1.0.17 (battery round 4, classes 3 + 4):
     // the device mirror of the core's selffacts

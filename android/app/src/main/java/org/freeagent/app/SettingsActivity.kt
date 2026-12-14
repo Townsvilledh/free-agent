@@ -698,6 +698,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         block.addView(visionBtn)
         block.addView(blockHint(TaskSteer.description()))
+        block.addView(blockHint(TranscriptFacts.description()))
         block.addView(blockTitle("How Lille learns"))
         block.addView(blockHint(SelfImprove.description()))
         return block
