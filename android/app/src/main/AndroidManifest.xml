@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- Approval notifications with Approve/Reject actions -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice notes + dictation (v1.0.52): runtime-granted at
+         first mic hold; recording is local-file only. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Opt-in foreground service for long tasks (user-started only) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -82,6 +85,11 @@
             android:exported="false" />
 
         <!-- v0.12: Lille's agentic wallet (WALLET.md) -->
+        <!-- Media viewer/player (v1.0.52): local copies only -->
+        <activity
+            android:name=".MediaViewerActivity"
+            android:exported="false" />
+
         <activity
             android:name=".WalletActivity"
             android:exported="false" />

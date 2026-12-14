@@ -32,7 +32,7 @@ class MessageActionsTest {
     @Test
     fun menuItemsAreReplyCopyShare() {
         assertEquals(
-            listOf("Reply", "Copy", "Share"),
+            listOf("Reply", "Copy", "Speak", "Share"),
             MessageActions.ITEMS.map { it.title }
         )
     }

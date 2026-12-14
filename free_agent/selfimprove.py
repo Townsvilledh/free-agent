@@ -359,3 +359,26 @@ def failure_candidates(records, at=0):
         if c is not None:
             out.append(c)
     return out
+
+def description():
+    """Grounded self-description (v1.0.52, round-37 drift
+    fix): the ONLY accurate account of slice B. Older
+    lesson text described a human-curated prompt gate;
+    that is retired. Surfaces (prompt, Settings, probes)
+    quote this, never paraphrase from memory."""
+    return (
+        "How I learn from a failed task: failure shapes "
+        "from my own task record distil locally and "
+        "deterministically into candidate anti-skills. "
+        "Fetched content, secret-bearing records and "
+        "evidence-free records distil nothing, and "
+        "personal content is redacted first. A candidate "
+        "affects future tasks only after the held-out "
+        "gate: it must pass held-out cases to promote; "
+        "a poisoned candidate quarantines; money and "
+        "security anti-skills freeze advisory-only until "
+        "explicit maintainer approval — they never "
+        "auto-promote. Duplicates dedupe by slug, and "
+        "only active anti-skills render into future "
+        "tasks. I do not retrain myself and I am not "
+        "self-taught beyond this record.")

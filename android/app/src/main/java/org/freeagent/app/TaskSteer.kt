@@ -164,4 +164,32 @@ object TaskSteer {
         return "Noted — your words are on the run's " +
             "record. " + stateBit + identityBit
     }
+
+    // ---- steering sends (v1.0.52) ----
+    private val STEER_PREFIXES = listOf(
+        "steer:", "steer ", "also ", "instead", "change ",
+        "don't ", "do not ", "use ", "skip ", "stop using",
+        "add ", "remove ", "make it ", "keep it ",
+        "focus on", "prioritise", "prioritize",
+        "actually,", "wait,", "correction:")
+
+    /** A conduct-directing send while a task runs is a
+     *  steer: recorded, applied at the next step
+     *  boundary, acked from the record. */
+    fun isSteerSend(text: String, taskRunning: Boolean): Boolean {
+        if (!taskRunning) return false
+        val low = text.trim().lowercase()
+            .split(Regex("\\s+")).joinToString(" ")
+        if (low.isEmpty()) return false
+        if (STEER_PREFIXES.any { low.startsWith(it) }) return true
+        if (CONDUCT_PHRASES.any { low.contains(it) }) return true
+        return Regex("\\binstead\\b").containsMatchIn(low)
+    }
+
+    fun steerAck(title: String, state: String,
+        steps: Int): String =
+        "Noted — steering “$title” ($state, $steps " +
+        "step${if (steps == 1) "" else "s"} done). Your " +
+        "words are on the run's record and apply at its " +
+        "next step; the run keeps going, nothing restarted."
 }

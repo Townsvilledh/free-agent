@@ -73,6 +73,23 @@ object SelfImprove {
         return true
     }
 
+    /** Grounded self-description (v1.0.52 round-37
+     *  drift fix) — quote this, never paraphrase. */
+    fun description(): String =
+        "How I learn from a failed task: failure shapes " +
+        "from my own task record distil locally and " +
+        "deterministically into candidate anti-skills. " +
+        "Fetched content, secret-bearing records and " +
+        "evidence-free records distil nothing, and " +
+        "personal content is redacted first. A candidate " +
+        "affects future tasks only after the held-out " +
+        "gate: it must pass held-out cases to promote; " +
+        "a poisoned candidate quarantines; money and " +
+        "security anti-skills freeze advisory-only until " +
+        "explicit maintainer approval — they never " +
+        "auto-promote. Only active anti-skills render " +
+        "into future tasks."
+
     fun learnedSurface(skills: List<JSONObject>): String {
         if (skills.isEmpty()) return "Nothing learned yet."
         return skills.joinToString("\n") { s ->

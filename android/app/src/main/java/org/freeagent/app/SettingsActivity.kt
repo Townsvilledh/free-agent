@@ -142,6 +142,7 @@ class SettingsActivity : AppCompatActivity() {
         kit.addView(buildMotionBlock())
         kit.addView(buildUpdateBlock())
         kit.addView(buildPrivacyBlock())
+        kit.addView(buildVoicePrivateBlock())
 
         val container = findViewById<LinearLayout>(R.id.settingsKeysContainer)
         for (spec in OwnKeyRoutes.SPECS) {
@@ -523,6 +524,137 @@ class SettingsActivity : AppCompatActivity() {
             "Nothing learned yet."
         }
         block.addView(blockHint(learned))
+        return block
+    }
+
+
+    /** Voice + Private mode (v1.0.52): instant-send
+     *  voice notes, dictation, voice-out, optional
+     *  deletable model downloads behind consent gates,
+     *  Private routing status. Engine remainder named. */
+    private fun buildVoicePrivateBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Voice & Private mode"))
+        block.addView(blockHint(
+            "Voice notes send instantly — hold the mic, " +
+            "release to send; transcription happens in " +
+            "the background and Lille acts on the " +
+            "transcript. Tap the mic to dictate into " +
+            "the composer. Long-press any message and " +
+            "choose Speak for voice-out. " +
+            VoiceNotes.recognizerNote(
+                android.os.Build.VERSION.SDK_INT)))
+        val status = blockHint("")
+        block.addView(status)
+        fun refresh() {
+            val ramGb = try {
+                val am = getSystemService(
+                    android.app.ActivityManager::class.java)
+                val mi = android.app.ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                (mi.totalMem / (1024L * 1024 * 1024)).toInt()
+            } catch (e: Exception) { 4 }
+            status.text = PrivateMode.statusLine(
+                ramGb, ModelStore.freeBytes(this)) +
+                "\nDownloaded models on this phone: " +
+                "${ModelStore.installedBytes(this) / (1024 * 1024)} MB" +
+                " (deletable below; none bundled)."
+        }
+        refresh()
+        // Whisper + mini-agent model rows: download is
+        // consent-gated (space + metered), delete frees.
+        val rows = mutableListOf<Triple<String, String, Long>>()
+        VoiceNotes.WHISPER_MODELS.forEach {
+            rows.add(Triple(it.id, it.label, it.bytes)) }
+        PrivateMode.MODELS.forEach {
+            rows.add(Triple(it.id, it.label, it.bytes)) }
+        for ((id, label, bytes) in rows) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            val btn = Button(this)
+            fun labelBtn() {
+                btn.text = if (ModelStore.installed(this, id))
+                    "Delete $label (${bytes / (1024 * 1024)} MB)"
+                else
+                    "Download $label (${bytes / (1024 * 1024)} MB)"
+            }
+            labelBtn()
+            btn.setOnClickListener {
+                if (ModelStore.installed(this, id)) {
+                    val freed = ModelStore.delete(this, id)
+                    Toast.makeText(this,
+                        "Deleted $label, freed " +
+                        "${freed / (1024 * 1024)} MB.",
+                        Toast.LENGTH_SHORT).show()
+                    labelBtn(); refresh()
+                    return@setOnClickListener
+                }
+                val metered = ModelStore.isMetered(this)
+                val model = VoiceNotes.Model(id, label, bytes, 0)
+                val (ok, line) = VoiceNotes.downloadGate(
+                    model, ModelStore.freeBytes(this),
+                    metered, meteredConsent = false)
+                if (!ok && !metered) {
+                    Toast.makeText(this, line,
+                        Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Download $label?")
+                    .setMessage(
+                        "${bytes / (1024 * 1024)} MB" +
+                        (if (metered)
+                            " on a metered connection" else "") +
+                        ". Optional and deletable. The " +
+                        "on-device engine is not in this " +
+                        "build yet, so the model waits " +
+                        "until it lands — downloading now " +
+                        "is your choice, never required.")
+                    .setNegativeButton("Not now", null)
+                    .setPositiveButton("Download") { _, _ ->
+                        val (ok2, line2) =
+                            VoiceNotes.downloadGate(model,
+                                ModelStore.freeBytes(this),
+                                metered, meteredConsent = true)
+                        if (!ok2) {
+                            Toast.makeText(this, line2,
+                                Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        btn.isEnabled = false
+                        btn.text = "Downloading $label…"
+                        ModelStore.download(this, id,
+                            "https://huggingface.co/" +
+                            "ggerganov/whisper.cpp/resolve/" +
+                            "main/ggml-" +
+                            id.removePrefix("whisper-") +
+                            ".bin",
+                            bytes,
+                            progress = { pct ->
+                                runOnUiThread {
+                                    btn.text = "Downloading " +
+                                        "$label… $pct%" } },
+                            done = { err ->
+                                runOnUiThread {
+                                    btn.isEnabled = true
+                                    labelBtn(); refresh()
+                                    Toast.makeText(this,
+                                        err ?: "$label saved.",
+                                        Toast.LENGTH_LONG).show()
+                                } })
+                    }.show()
+            }
+            row.addView(btn)
+            block.addView(row)
+        }
+        block.addView(blockHint(
+            "Attachments: text files are read on this " +
+            "phone; pictures are seen only via a vision " +
+            "route you opt into — media stays private " +
+            "by default. Long-press an attachment " +
+            "message to open it in the viewer."))
+        block.addView(blockTitle("How Lille learns"))
+        block.addView(blockHint(SelfImprove.description()))
         return block
     }
 

@@ -413,6 +413,18 @@ TOOL_SCHEMAS = [
         "description": "Show the scout registry proposal: keyless/public routes with verified limits and evidence. Propose-only; installs and merges nothing.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "voice_status",
+        "description": "Report voice notes/dictation/voice-out status honestly: instant-send, background transcription, Android 12 limits, optional Whisper downloads. Never claims a note was heard without a transcript.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "attachment_status",
+        "description": "Report attachment understanding honestly: text read on phone, image/video metadata+viewer, vision only via opted-in route, media private by default.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "private_mode_status",
+        "description": "Report Private mode / on-device mini-agent status honestly: engine not shipped yet, model catalogue fit, routing rules. Never claims a local model answered.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -931,6 +943,37 @@ def _h_scout_registry(task_dir, args):
     return ("SCOUT_PROPOSAL (propose-only; installs/merges "
             "nothing):\n" + proposal["proposal_text"])
 
+def _h_voice_status(task_dir, args):
+    from . import voice
+    lim = voice.recognizer_limits(31)
+    models = ", ".join(
+        f"{m['label']} {m['bytes'] // (1024*1024)} MB"
+        for m in voice.WHISPER_MODELS)
+    return ("VOICE_STATUS: voice notes send instantly "
+            "(bubble first, upload/transcribe in the "
+            "background, act on the transcript; never "
+            "transcribe-before-send). Dictation fills the "
+            "composer; voice-out reads replies aloud. "
+            + lim["note"] + " Optional Whisper downloads: "
+            + models + " — consent + free-space + metered "
+            "checks, deletable, never bundled. Phone "
+            "recording/recognition on the Galaxy A12 is "
+            "unproven until tested there.")
+
+def _h_attachment_status(task_dir, args):
+    from . import attachments
+    ok, line = attachments.vision_gate(False)
+    return ("ATTACHMENT_STATUS: text files are read on "
+            "the phone (bounded, labelled); images/video/"
+            "audio get metadata derivatives and a media "
+            "viewer/player; derivatives delete with the "
+            "local copy. " + line)
+
+def _h_private_mode_status(task_dir, args):
+    from . import miniagent
+    return ("PRIVATE_MODE_STATUS: " +
+            miniagent.status_line(4, 2 * 1024**3))
+
 # Tool groups for per-task schema subsetting. The keyless
 # anonymous endpoint rejects oversized request bodies (HTTP 413,
 # measured live in the v0.8 proof: the full 32-tool schema set is
@@ -958,6 +1001,9 @@ MAIL_TOOLS = ("gmail_search", "gmail_read", "gmail_send", "gmail_delete")
 CALENDAR_TOOLS = ("calendar_list", "calendar_get", "calendar_create", "calendar_delete")
 WA_TOOLS = ("wa_send_reply",)
 SCOUT_TOOLS = ("scout_registry",)
+VOICE_TOOLS = ("voice_status",)
+ATTACH_TOOLS = ("attachment_status",)
+PRIVATE_TOOLS = ("private_mode_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -989,6 +1035,9 @@ _TASK_GIT_SIGNAL = _re.compile(
 _TASK_TG_SIGNAL = _re.compile(r"\btelegram\b|\btg_send\b|\bbotfather\b")
 _TASK_WA_SIGNAL = _re.compile(r"\bwhatsapp\b|\bwa_send\b")
 _TASK_SCOUT_SIGNAL = _re.compile(r"\bscout\b|\bregistry\b|keyless route")
+_TASK_VOICE_SIGNAL = _re.compile(r"\bvoice\b|\bdictat\w*\b|\bwhisper\b|\btranscri\w*\b")
+_TASK_ATTACH_SIGNAL = _re.compile(r"\battachment\b|\bvision\b|\bsee (the )?(image|picture|photo)\b|\bmedia viewer\b")
+_TASK_PRIVATE_SIGNAL = _re.compile(r"\bprivate mode\b|\bon-device\b|\bmini-agent\b|\blocal model\b")
 _TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
 
 
@@ -1023,6 +1072,12 @@ def task_tool_names(task_text):
         names += WA_TOOLS
     if _TASK_SCOUT_SIGNAL.search(hay):
         names += SCOUT_TOOLS
+    if _TASK_VOICE_SIGNAL.search(hay):
+        names += VOICE_TOOLS
+    if _TASK_ATTACH_SIGNAL.search(hay):
+        names += ATTACH_TOOLS
+    if _TASK_PRIVATE_SIGNAL.search(hay):
+        names += PRIVATE_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1115,6 +1170,9 @@ HANDLERS = {
     "calendar_delete": _h_calendar_delete,
     "wa_send_reply": _h_wa_not_connected,
     "scout_registry": _h_scout_registry,
+    "voice_status": _h_voice_status,
+    "attachment_status": _h_attachment_status,
+    "private_mode_status": _h_private_mode_status,
 }
 
 def execute(name, args, task_dir):

@@ -576,6 +576,7 @@ class MainActivity : AppCompatActivity() {
             // was attached. */* keeps the picker open to any document.
             pickAttachment.launch(arrayOf("image/*", "*/*"))
         }
+        wireMicButton()
         findViewById<Button>(R.id.clearAttachmentButton).setOnClickListener { clearAttachment() }
         findViewById<Button>(R.id.clearQuoteButton).setOnClickListener { clearPendingQuote() }
 
@@ -1403,6 +1404,8 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                    MessageActions.Item.SPEAK ->
+                        VoiceEngine.speak(this@MainActivity, display)
                     MessageActions.Item.SHARE -> {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -1413,6 +1416,17 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+            })
+        }
+        // Media viewer (v1.0.52): attachment bubbles open
+        // the local copy.
+        val attachName = ThreadVoices.attachmentName(display)
+        if (attachName != null) {
+            card.addView(LilleMenu.divider(this))
+            card.addView(LilleMenu.actionRow(
+                this, "Open attachment") {
+                dialog?.dismiss()
+                openAttachmentViewer(attachName)
             })
         }
         // (v1.0.44 UX queue) Address/hash copy: selection
@@ -1590,6 +1604,138 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- chat ----------
 
+
+    // ---------- voice (v1.0.52, WhatsApp method) ----------
+    private var voiceRecorder: VoiceEngine.Recorder? = null
+    private var micDownAt = 0L
+
+    private fun wireMicButton() {
+        val mic = findViewById<ImageButton>(R.id.micButton)
+        mic.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    micDownAt = System.currentTimeMillis()
+                    if (checkSelfPermission(
+                            android.Manifest.permission
+                                .RECORD_AUDIO) !=
+                        android.content.pm.PackageManager
+                            .PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(
+                            android.Manifest.permission
+                                .RECORD_AUDIO), 77)
+                    } else {
+                        val r = VoiceEngine.Recorder(this)
+                        if (r.start()) {
+                            voiceRecorder = r
+                            input.hint = "Recording… release to send"
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    input.hint = defaultHint
+                    val held = System.currentTimeMillis() - micDownAt
+                    val r = voiceRecorder; voiceRecorder = null
+                    if (r == null) {
+                        // No recorder (permission just asked):
+                        // a tap dictating is next press.
+                    } else if (held < 400) {
+                        r.cancel(); startDictation()
+                    } else {
+                        val secs = r.stop()
+                        if (secs >= VoiceNotes.MIN_SECONDS)
+                            sendVoiceNote(r.file, secs)
+                        else {
+                            r.file.delete()
+                            Toast.makeText(this,
+                                "Too short — hold to record, " +
+                                "release to send.",
+                                Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    input.hint = defaultHint
+                    voiceRecorder?.cancel(); voiceRecorder = null
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startDictation() {
+        val base = input.text.toString()
+        VoiceEngine.dictate(this,
+            onPartial = { t ->
+                input.setText(VoiceNotes.dictationMerge(base, t))
+                input.setSelection(input.text.length)
+            },
+            onFinal = { t ->
+                if (t.isNotBlank()) {
+                    input.setText(
+                        VoiceNotes.dictationMerge(base, t))
+                    input.setSelection(input.text.length)
+                }
+            },
+            onError = { e ->
+                Toast.makeText(this, e, Toast.LENGTH_LONG).show()
+            })
+    }
+
+    /**
+     * Instant send: bubble + store FIRST, transcription
+     * after. She acts on the transcript when it lands;
+     * failure keeps the note saved with an honest label.
+     */
+    private fun sendVoiceNote(file: File, seconds: Int) {
+        val chatId = activeChatId
+        val label = VoiceNotes.noteLabel("sent", seconds)
+        appendLine("You", label)
+        chatStore.appendMessage(chatId, "user",
+            VoiceNotes.turnContent(""), label)
+        renderedMtime = chatStore.lastModified()
+        VoiceEngine.transcribe(this, file) { transcript, error ->
+            runOnUiThread {
+                if (transcript != null) {
+                    appendAssistantMessage(chatId,
+                        VoiceNotes.noteLabel(
+                            "transcribed", seconds, transcript))
+                    // Act on the transcript through the
+                    // ordinary send path (queue, privacy,
+                    // steering all apply).
+                    input.setText(transcript)
+                    submitMessage()
+                } else {
+                    appendAssistantMessage(chatId,
+                        VoiceNotes.noteLabel("failed", seconds) +
+                        " (" + (error ?: "unknown") + ")")
+                }
+            }
+        }
+    }
+
+    /** Tap an attachment bubble: open the local copy in
+     *  the media viewer/player (v1.0.52). */
+    private fun openAttachmentViewer(name: String) {
+        val prefs = getSharedPreferences("lille_media",
+            MODE_PRIVATE)
+        val path = prefs.getString(name, null)
+        if (path == null) {
+            Toast.makeText(this,
+                "No local copy saved for $name yet.",
+                Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(Intent(this,
+            MediaViewerActivity::class.java)
+            .putExtra("path", path)
+            .putExtra("name", name)
+            .putExtra("kind",
+                prefs.getString("$name:kind", "file")))
+    }
+
     /**
      * Submit whatever is in the composer. Before v0.10, sending
      * during a reply was refused with a "still waiting" line and
@@ -1628,7 +1774,23 @@ class MainActivity : AppCompatActivity() {
             // honesty until a vision route exists.
             val items = pickedMedia.map {
                 MediaSend.Item(it.second, it.third, null) }
-            outgoing = MediaSend.turnContent(raw, items)
+            // Attachment understanding (v1.0.52): text
+            // files are really read on this phone
+            // (bounded); images carry metadata + the
+            // honest not-seen marker (vision opt-in only).
+            outgoing = AttachmentSense.turnContent(raw,
+                pickedMedia.map { (uri, name, mime) ->
+                    val kind = AttachmentSense.kindOf(mime, name)
+                    val text = if (kind == "text") try {
+                        val bytes = contentResolver
+                            .openInputStream(uri)?.use {
+                                it.readBytes().take(262144)
+                                    .toByteArray() }
+                            ?: ByteArray(0)
+                        AttachmentSense.extractText(bytes).first
+                    } catch (e: Exception) { "" } else ""
+                    AttachmentSense.Item(name, kind, text)
+                })
             display = MediaSend.displayText(raw, items)
         }
         if (quote != null) {
@@ -1663,6 +1825,35 @@ class MainActivity : AppCompatActivity() {
                             dest.outputStream().use {
                                 inputStream.copyTo(it) }
                         }
+                        // Derivative metadata beside the
+                        // copy (deleted with it); viewer
+                        // index by display name.
+                        val kind = AttachmentSense.kindOf(
+                            pickedMedia.firstOrNull {
+                                it.second == name }?.third, name)
+                        var w = 0; var h = 0
+                        if (kind == "image") {
+                            val opts = android.graphics
+                                .BitmapFactory.Options().apply {
+                                    inJustDecodeBounds = true }
+                            android.graphics.BitmapFactory
+                                .decodeFile(dest.absolutePath, opts)
+                            w = opts.outWidth; h = opts.outHeight
+                        }
+                        java.io.File(dir, dest.name +
+                            ".lille-derivative.json").writeText(
+                            JSONObject().put("name", name)
+                                .put("kind", kind)
+                                .put("width", w).put("height", h)
+                                .put("label", AttachmentSense
+                                    .understandingLabel(kind,
+                                        width = w, height = h))
+                                .toString())
+                        getSharedPreferences("lille_media",
+                            MODE_PRIVATE).edit()
+                            .putString(name, dest.absolutePath)
+                            .putString("$name:kind", kind)
+                            .apply()
                     } catch (e: Exception) {
                         // Per-item failure isolation: caption
                         // and siblings stand; media kept note
@@ -2210,6 +2401,37 @@ class MainActivity : AppCompatActivity() {
                     chatId,
                     TaskSteer.steerAnswerFor(task, identityRef)
                 )
+                return
+            }
+        }
+
+        // STEERING SENDS (v1.0.52): a conduct-directing
+        // message while a task runs in this chat is a
+        // steer — recorded, applied at the next step
+        // boundary, acknowledged from the record. Never
+        // a new task, never a brain intake, never a kill.
+        if (!hadAttachment) {
+            val active = TaskStore(this).all().filter {
+                it.optString(ChatTaskLink.ORIGIN_FIELD) == chatId &&
+                    TaskStates.isResumable(it.optString("state"))
+            }.maxByOrNull { it.optLong("updatedAt", 0L) }
+            if (active != null &&
+                TaskSteer.isSteerSend(raw, true)) {
+                val taskId = active.optString("id")
+                TaskStore(this).update(taskId) {
+                    val steers = it.optJSONArray("pendingSteers")
+                        ?: JSONArray()
+                    steers.put(raw)
+                    it.put("pendingSteers", steers)
+                    EventLog.append(it, "steer",
+                        System.currentTimeMillis(),
+                        JSONObject().put("text", raw.take(120)))
+                }
+                appendAssistantMessage(chatId,
+                    TaskSteer.steerAck(
+                        TaskTransparency.titleFor(active),
+                        active.optString("state"),
+                        active.optInt("steps", 0)))
                 return
             }
         }

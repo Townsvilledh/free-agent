@@ -374,6 +374,16 @@
             android:textColor="@color/lille_text_primary"
             android:textColorHint="@color/lille_text_muted" />
         <ImageButton
+            android:id="@+id/micButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_icon_button"
+            android:contentDescription="Voice note: hold to record, release to send. Tap to dictate."
+            android:padding="12dp"
+            android:src="@drawable/ic_mic"
+            android:tint="#E8E2D9" />
+        <ImageButton
             android:id="@+id/sendButton"
             android:layout_width="48dp"
             android:layout_height="48dp"
