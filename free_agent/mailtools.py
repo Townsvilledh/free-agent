@@ -59,6 +59,7 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 READ_SCOPES = [GMAIL_READONLY_SCOPE, CALENDAR_READONLY_SCOPE]
 
 _LIBS_HINT = ("google client libraries are not installed — run: "
@@ -464,6 +465,44 @@ def calendar_create(task_dir, args, ctx=None):
         body["location"] = str(args["location"])
     ev = svc.events().insert(calendarId="primary", body=body).execute()
     return f"CALENDAR_CREATE_OK id={ev.get('id', '?')}"
+
+
+def gmail_delete(task_dir, args, ctx=None):
+    """Trash one message (v1.0.51 connector fold). Delete
+    class: config flag + per-action approval + the
+    gmail.modify scope, all three — readonly/send tokens
+    refuse honestly naming the re-consent step."""
+    err = _write_gate(ctx, "gmail_send_enabled",
+                      GMAIL_MODIFY_SCOPE, "delete_email")
+    if err:
+        return err
+    mid = str(args.get("message_id", "")).strip()
+    if not mid:
+        return "error: gmail_delete needs a message_id"
+    svc, reason = _service("gmail")
+    if svc is None:
+        return _not_connected(GMAIL_NOT_CONNECTED, reason)
+    svc.users().messages().trash(userId="me", id=mid).execute()
+    return f"GMAIL_DELETE_OK id={mid} (moved to trash)"
+
+
+def calendar_delete(task_dir, args, ctx=None):
+    """Delete one event (v1.0.51). Same triple gate as
+    create; the calendar.events scope covers delete."""
+    err = _write_gate(ctx, "calendar_write_enabled",
+                      CALENDAR_WRITE_SCOPE,
+                      "delete_calendar_event")
+    if err:
+        return err
+    eid = str(args.get("event_id", "")).strip()
+    if not eid:
+        return "error: calendar_delete needs an event_id"
+    svc, reason = _service("calendar")
+    if svc is None:
+        return _not_connected(CALENDAR_NOT_CONNECTED, reason)
+    svc.events().delete(calendarId="primary",
+                        eventId=eid).execute()
+    return f"CALENDAR_DELETE_OK id={eid}"
 
 
 # ---------- one-time host setup ----------

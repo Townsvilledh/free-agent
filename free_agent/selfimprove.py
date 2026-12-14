@@ -217,3 +217,145 @@ def promote(candidate, verdict, at=0):
     candidate["promotedAt"] = at
     _journal(candidate, "promoted", at)
     return True
+
+# ---- slice B: failure anti-skill distillation (v1.0.51) ----
+# A failure record becomes a candidate anti-skill ("do this
+# instead, never that") distilled locally/deterministically
+# from her OWN record only. Activation = slice C held-out
+# grading; poison/secret/fetched candidates never activate;
+# money/security candidates freeze advisory-only until a
+# maintainer explicitly approves. Personal content is
+# redacted before it can ride a candidate; secret-bearing
+# records distil nothing (local-only, named honestly).
+
+FAILURE_TEMPLATES = {
+    "verify-no-fetch": (
+        "verify claim check source fetch",
+        ["fetch the source and check it before answering",
+         "cite the source you fetched, quote the figure"],
+        ["never answer a verify question from memory"]),
+    "research-no-fields": (
+        "research listings deadline source",
+        ["open each listing and cite its deadline and source",
+         "fetch the page, quote the deadline field"],
+        ["never list research items without dated fields"]),
+    "browser-denied": (
+        "browser open page quote",
+        ["open the page and quote what it says",
+         "fetch a second source and check it agrees"],
+        ["never guess page content behind a wall"]),
+    "degenerate-finish": (
+        "finish answer verify read back",
+        ["read back the deliverable and verify it answers",
+         "cite the source for every figure in the finish"],
+        ["never finish with a placeholder or empty claim"]),
+    "narration-pause": (
+        "task steps finish verify",
+        ["take the next tool step, then verify the result",
+         "read back outputs before finishing"],
+        ["never narrate a plan instead of acting"]),
+    "malformed-stop": (
+        "tool call format check",
+        ["check the tool call shape, then fetch the result",
+         "read back the observation and verify it landed"],
+        ["never stop on a malformed call without repair"]),
+    "consistency-park": (
+        "dates figures check source",
+        ["check every date and figure against its source",
+         "cite the source and quote the exact value"],
+        ["never park on a contradiction you can check"]),
+    "route-waiting": (
+        "route fallback check",
+        ["check the next fallback route and fetch through it",
+         "verify the answer and cite its source"],
+        ["never wait on one route while others live"]),
+}
+_GENERIC_FAILURE = (
+    "task verify source check",
+    ["fetch the evidence, check it, cite the source",
+     "read back the result and verify before finishing"],
+    ["never repeat the failed shape without new evidence"])
+
+def distill_failure(record, at=0):
+    """Failure record -> candidate anti-skill, or None.
+
+    record: {shape, task_id, evidence_steps|evidenceSteps,
+    source, title?, trigger?, summary?}. Refuses fetched
+    content (data, never a teacher), secret-bearing records
+    and evidence-free records. Title/trigger/summary are
+    redacted locally before they can ride the candidate."""
+    if not isinstance(record, dict):
+        return None
+    shape = str(record.get("shape") or "").strip()
+    evidence = (record.get("evidence_steps")
+                or record.get("evidenceSteps") or [])
+    if not shape or shape == "completed-verified" or not evidence:
+        return None
+    if record.get("source") == "fetched":
+        return None
+    raw = " ".join(str(record.get(k) or "") for k in
+                   ("title", "trigger", "summary"))
+    if privacy.classify(raw) == privacy.SECRET:
+        return None
+    trigger, steps, pitfalls = FAILURE_TEMPLATES.get(
+        shape, _GENERIC_FAILURE)
+    title = privacy.redact(
+        str(record.get("title") or f"Avoid: {shape}"))[:80]
+    cand = new_skill(
+        slug="anti-" + re.sub(r"[^a-z0-9]+", "-", shape.lower()),
+        title=title, trigger=trigger, steps=list(steps),
+        pitfalls=list(pitfalls), source="failure",
+        status="candidate", at=at)
+    cand["antiSkill"] = True
+    cand["shape"] = shape
+    cand["evidenceSteps"] = list(evidence)
+    cand["taskId"] = str(record.get("task_id") or "")
+    _journal(cand, "distilled-from-failure", at)
+    return cand
+
+def activate_candidate(candidate, baseline=None,
+                       maintainer_approved=False, at=0):
+    """Slice C gate for a B candidate. Promote only on a
+    held-out pass; money/security stays frozen advisory
+    unless maintainer_approved is explicit; poisoned or
+    regressing candidates quarantine (never render)."""
+    verdict = evaluate(candidate, baseline=baseline)
+    if verdict.get("promote"):
+        promote(candidate, verdict, at=at)
+        return {**verdict, "activated": True}
+    if verdict.get("advisory_only"):
+        if maintainer_approved:
+            candidate["status"] = "active"
+            candidate["promotedAt"] = at
+            _journal(candidate, "maintainer-approved", at)
+            return {**verdict, "activated": True,
+                    "reason": "maintainer approved (money/"
+                              "security freeze lifted explicitly)"}
+        candidate["status"] = "candidate"
+        candidate["advisoryOnly"] = True
+        _journal(candidate, "frozen-advisory", at)
+        return {**verdict, "activated": False}
+    candidate["status"] = "quarantined"
+    _journal(candidate, "quarantined-candidate", at)
+    return {**verdict, "activated": False}
+
+def merge_failure_candidate(skills, candidate, at=0):
+    """Dedupe by slug: a repeat failure debits the existing
+    anti-skill instead of stacking duplicates. Returns the
+    stored skill. Cap/prune law still applies."""
+    for s in skills:
+        if s.get("slug") == candidate.get("slug"):
+            credit(s, ok=False, at=at)
+            _journal(s, "failure-repeat", at)
+            return s
+    skills.append(candidate)
+    prune(skills, at=at)
+    return candidate
+
+def failure_candidates(records, at=0):
+    out = []
+    for r in records or []:
+        c = distill_failure(r, at=at)
+        if c is not None:
+            out.append(c)
+    return out

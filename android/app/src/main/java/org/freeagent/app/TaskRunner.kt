@@ -2515,8 +2515,33 @@ class TaskRunner(private val context: Context) {
             val memory = AgentMemory(
                 stateStore.io(AgentStateStore.SECTION_MEMORY)
             )
-            TaskLessons.reflect(
+            val report = TaskLessons.reflect(
                 memory, record, System.currentTimeMillis())
+            // Slice B activation (v1.0.51): a failure shape
+            // distils a candidate anti-skill, held-out
+            // graded before it may render in match().
+            val shape = report.shape
+            if (shape != null &&
+                shape != TaskLessons.SHAPE_COMPLETED_VERIFIED
+            ) {
+                val cand = SelfImprove.distillFailure(
+                    shape, id,
+                    listOf(record.optInt("steps", 1)
+                        .coerceAtLeast(1)),
+                    at = System.currentTimeMillis()
+                )
+                if (cand != null) {
+                    SelfImprove.activateCandidate(
+                        cand,
+                        at = System.currentTimeMillis()
+                    )
+                    SkillStore(
+                        stateStore.io(
+                            AgentStateStore.SECTION_SKILLS
+                        )
+                    ).recordAntiSkill(cand)
+                }
+            }
         } catch (e: Exception) {
             // Learning is a dividend, never a failure mode.
         }

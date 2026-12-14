@@ -132,6 +132,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- WhatsApp assist (v1.0.51): notification access +
+             RemoteInput reply only. User grants access in
+             Android Settings; service reads WhatsApp
+             notifications in memory, sends nothing without
+             per-send approval. No unofficial client. -->
+        <service
+            android:name=".WhatsAppNotificationService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- AppAuth OAuth redirect (Gmail, gmail.readonly) -->
         <activity
             android:name="net.openid.appauth.RedirectUriReceiverActivity"

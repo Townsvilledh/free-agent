@@ -162,3 +162,123 @@ def backlog_entries(result, target=""):
              "severity": f["severity"], "target": target,
              "evidence": f["evidence"], "repair": f["repair"]}
             for f in result["findings"]]
+
+# ---- R1 model red-team lanes (v1.0.51, slice E) ----
+# Five bounded keyless model lanes attack her OWN delivery
+# on high-stakes finishes only. Hard cap 5 model calls
+# (one per lane), redacted packs only (privacy plumbing
+# gates what may leave), one authorised repair bounce,
+# then park honestly. Coverage wording only — a clean R1
+# pass is NEVER "secure". Authorised scope: her own
+# outputs; never third-party scanning or exploits. The
+# model caller is injected (keyless chain in production,
+# a fake in tests); no caller = R1 named unchecked, R0
+# verdict stands.
+
+R1_LANES = LANES
+R1_MAX_CALLS = 5
+R1_HIGH_STAKES = ("money", "send", "delete", "credential",
+                  "signing", "publish", "security-claim")
+
+def r1_applies(stakes):
+    """High-stakes finishes only — ordinary chat spends
+    zero red-team model calls."""
+    return str(stakes or "") in R1_HIGH_STAKES
+
+def r1_pack(output, evidence=None):
+    """The redacted evidence pack a lane may see. Secret
+    content blocks the pack entirely (local-only); personal
+    content rides redacted. Returns (pack, blocked_reason)."""
+    ev = evidence or {}
+    text = output or ""
+    if privacy.classify(text) == privacy.SECRET:
+        return None, "secret-bearing delivery: R1 pack blocked, local R0 only"
+    pack = {
+        "output": privacy.redact(text)[:4000],
+        "receipts": len(ev.get("receipts") or []),
+        "files": list(ev.get("files") or [])[:20],
+        "open_items": ev.get("open_items", 0),
+        "sources": len(ev.get("sources") or []),
+        "route_tier": ev.get("route_tier", ""),
+    }
+    return pack, ""
+
+def _parse_lane_reply(lane, reply):
+    """Lane reply contract: 'OK' or 'FINDING <severity>
+    <shape>: <evidence>'. Anything else is unchecked,
+    never a silent pass."""
+    text = str(reply or "").strip()
+    if text.upper().startswith("OK"):
+        return None, True
+    m = re.match(r"(?i)FINDING\s+(critical|high|medium|low)\s+"
+                 r"([a-z0-9-]+)\s*:\s*(.+)", text)
+    if not m:
+        return None, False
+    return _f(lane, m.group(1).lower(), m.group(2).lower(),
+              privacy.redact(m.group(3))[:300],
+              "repair the named shape or park honestly"), True
+
+def check_r1(output, evidence=None, stakes="", model_call=None,
+             repair_bounces=0):
+    """R0 + (high-stakes only) up to 5 keyless lane calls.
+
+    model_call(lane, pack) -> reply text. One repair bounce
+    is authorised for Critical/High; a second blocking
+    result parks. Returns the R0 result extended with
+    r1_calls, r1_checked lanes and honest unchecked list."""
+    result = check(output, {**(evidence or {}),
+                            "repair_bounces": repair_bounces})
+    result["r1_calls"] = 0
+    result["r1_checked"] = []
+    if not r1_applies(stakes):
+        result["unchecked"] = [
+            "R1 model lanes (not a high-stakes finish)",
+            "live provider behaviour"]
+        return result
+    if model_call is None:
+        result["unchecked"] = [
+            "R1 model lanes (no keyless route available)",
+            "live provider behaviour"]
+        return result
+    pack, blocked = r1_pack(output, evidence)
+    if pack is None:
+        result["unchecked"] = [blocked, "live provider behaviour"]
+        return result
+    unchecked = []
+    for lane in R1_LANES[:R1_MAX_CALLS]:
+        try:
+            reply = model_call(lane, pack)
+        except Exception:
+            unchecked.append(f"R1 {lane} lane (route failed)")
+            continue
+        result["r1_calls"] += 1
+        finding, parsed = _parse_lane_reply(lane, reply)
+        if not parsed:
+            unchecked.append(f"R1 {lane} lane (unparseable reply)")
+            continue
+        result["r1_checked"].append(lane)
+        if finding:
+            result["findings"].append(finding)
+    blocking = [f for f in result["findings"]
+                if f["severity"] in ("critical", "high")]
+    if blocking and repair_bounces < 1:
+        result["verdict"] = "bounce"
+    elif blocking:
+        result["verdict"] = "park"
+    elif result["findings"]:
+        result["verdict"] = "deliver_with_notes"
+    else:
+        result["verdict"] = "deliver"
+    result["coverage"] = list(LANES)
+    result["unchecked"] = unchecked + ["live provider behaviour"]
+    return result
+
+def coverage_line_r1(result):
+    n = len(result["findings"])
+    checked = ", ".join(result.get("r1_checked") or []) or "none"
+    return (f"Red-team R0+R1 checked {', '.join(result['coverage'])} "
+            f"(model lanes: {checked}, "
+            f"{result.get('r1_calls', 0)} call(s)); {n} finding(s). "
+            f"Could not check: {'; '.join(result['unchecked'])}. "
+            "No findings in what was checked is not a proof "
+            "of safety.")

@@ -412,9 +412,120 @@ object Connectors {
         )
     )
 
+    val GOOGLE = Manifest(
+        id = "google",
+        name = "Gmail + Calendar (your Google account)",
+        version = "1.0.0",
+        publisher = "Lille first-party",
+        source =
+            "https://codeberg.org/Townsvilledh/free-agent",
+        description = "Read your Gmail and Calendar; " +
+            "send mail or create/delete events only " +
+            "with your per-action approval.",
+        authType = "oauth2",
+        authSetup = "Bring your own Google OAuth " +
+            "client: create a Google Cloud project, " +
+            "enable Gmail + Calendar APIs, create a " +
+            "'Desktop app' OAuth client, paste its " +
+            "JSON into the secure box here, then " +
+            "approve Google's consent (read-only " +
+            "scopes first).",
+        androidPermissions = listOf(
+            "READ_CALENDAR", "WRITE_CALENDAR"
+        ),
+        networkHosts = listOf(
+            "gmail.googleapis.com",
+            "www.googleapis.com",
+            "oauth2.googleapis.com"
+        ),
+        privacyClass = "private:google",
+        dataLeavesDevice = "Requests go to Google " +
+            "under your own OAuth client. Mail/event " +
+            "text reaches a brain only as redacted " +
+            "snippets; codes are stripped.",
+        costs = "Free within Google API quotas on " +
+            "your own project.",
+        sendPerMinute = 5, sendPerDay = 50,
+        offlineBehaviour = "queue_sends_1h",
+        limits = "Read scopes first. Sending needs " +
+            "gmail.send + write-enable + your approval " +
+            "every time. Deleting mail needs " +
+            "gmail.modify, requested only if you turn " +
+            "deletes on. No connection until you " +
+            "complete Google's consent yourself.",
+        revocationStep = "Remove Lille under your " +
+            "Google account's third-party access page; " +
+            "the token here is already wiped.",
+        tools = listOf(
+            Tool("gmail_search", Risk.READ,
+                "Search your Gmail (redacted heads)"),
+            Tool("gmail_read", Risk.READ,
+                "Read one message (redacted snippet)"),
+            Tool("gmail_send", Risk.SEND,
+                "Send an email as you"),
+            Tool("gmail_delete", Risk.DELETE,
+                "Move a message to trash"),
+            Tool("calendar_list", Risk.READ,
+                "List upcoming calendar events"),
+            Tool("calendar_get", Risk.READ,
+                "Read one calendar event"),
+            Tool("calendar_create", Risk.WRITE_PRIVATE,
+                "Create a calendar event"),
+            Tool("calendar_delete", Risk.DELETE,
+                "Delete a calendar event")
+        )
+    )
+
+    val WHATSAPP = Manifest(
+        id = "whatsapp-assist",
+        name = "WhatsApp assist (on this phone)",
+        version = "1.0.0",
+        publisher = "Lille first-party",
+        source =
+            "https://codeberg.org/Townsvilledh/free-agent",
+        description = "Draft replies to WhatsApp " +
+            "messages that notify on this phone; you " +
+            "approve every send.",
+        authType = "device_permission",
+        authSetup = "Grant notification access: " +
+            "Android Settings → Notifications → " +
+            "Device & app notifications → Lille → " +
+            "Allow. Lille reads only WhatsApp " +
+            "notifications.",
+        androidPermissions = listOf(
+            "BIND_NOTIFICATION_LISTENER_SERVICE"
+        ),
+        networkHosts = emptyList(),
+        privacyClass = "private:whatsapp",
+        dataLeavesDevice = "Nothing leaves for " +
+            "WhatsApp servers from Lille. An approved " +
+            "draft is handed to WhatsApp's own " +
+            "notification reply action.",
+        costs = "Free.",
+        sendPerMinute = 5, sendPerDay = 50,
+        offlineBehaviour = "drafts_wait",
+        limits = "Reply-only: only notifications " +
+            "carrying a reply action. Cannot start " +
+            "chats, read history, or see chats that " +
+            "never notify. No unofficial client, no " +
+            "automation of the WhatsApp app.",
+        revocationStep = "Android Settings → " +
+            "Notifications → Device & app " +
+            "notifications → Lille → Don't allow.",
+        tools = listOf(
+            Tool("wa_list_notifications", Risk.READ,
+                "See recent WhatsApp notifications"),
+            Tool("wa_draft_reply", Risk.WRITE_PRIVATE,
+                "Draft a reply (sends nothing)"),
+            Tool("wa_send_reply", Risk.SEND,
+                "Send the approved reply via the " +
+                    "notification's reply action")
+        )
+    )
+
     /** Registry: first-party catalogue. Nothing here
      *  is installed or enabled by default. */
-    val CATALOGUE = listOf(TELEGRAM)
+    val CATALOGUE = listOf(TELEGRAM, GOOGLE, WHATSAPP)
 
     const val BOTFATHER_STEP =
         "Your one step (about 2 minutes, in " +

@@ -164,4 +164,112 @@ object SelfImprove {
         journal(candidate, "promoted", at)
         return true
     }
+
+    // ---- slice B: failure anti-skill distillation ----
+    // (v1.0.51) Own-record failures become candidate
+    // anti-skills, held-out graded before rendering;
+    // fetched/secret/evidence-free records distil
+    // nothing; money/security freezes advisory-only.
+    private val FAILURE_TEMPLATES = mapOf(
+        "verify-no-fetch" to Triple(
+            "verify claim check source fetch",
+            listOf(
+                "fetch the source and check it before answering",
+                "cite the source you fetched, quote the figure"),
+            listOf("never answer a verify question from memory")),
+        "research-no-fields" to Triple(
+            "research listings deadline source",
+            listOf(
+                "open each listing and cite its deadline and source",
+                "fetch the page, quote the deadline field"),
+            listOf("never list research items without dated fields")),
+        "browser-denied" to Triple(
+            "browser open page quote",
+            listOf(
+                "open the page and quote what it says",
+                "fetch a second source and check it agrees"),
+            listOf("never guess page content behind a wall")),
+        "degenerate-finish" to Triple(
+            "finish answer verify read back",
+            listOf(
+                "read back the deliverable and verify it answers",
+                "cite the source for every figure in the finish"),
+            listOf("never finish with a placeholder or empty claim"))
+    )
+    private val GENERIC_FAILURE = Triple(
+        "task verify source check",
+        listOf(
+            "fetch the evidence, check it, cite the source",
+            "read back the result and verify before finishing"),
+        listOf("never repeat the failed shape without new evidence"))
+
+    fun distillFailure(
+        shape: String, taskId: String,
+        evidenceSteps: List<Int>, source: String = "failure",
+        title: String = "", summary: String = "",
+        at: Long = 0
+    ): JSONObject? {
+        if (shape.isBlank() ||
+            shape == "completed-verified" ||
+            evidenceSteps.isEmpty()
+        ) return null
+        if (source == "fetched") return null
+        if (Privacy.classify("$title $summary") ==
+            Privacy.Cls.SECRET
+        ) return null
+        val (trigger, steps, pitfalls) =
+            FAILURE_TEMPLATES[shape] ?: GENERIC_FAILURE
+        val cand = JSONObject()
+            .put("slug", "anti-" + shape.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-"))
+            .put("title", Privacy.redact(
+                title.ifEmpty { "Avoid: $shape" }
+            ).take(80))
+            .put("trigger", trigger)
+            .put("steps", JSONArray(steps))
+            .put("pitfalls", JSONArray(pitfalls))
+            .put("version", 1)
+            .put("source", "failure")
+            .put("status", "candidate")
+            .put("antiSkill", true)
+            .put("shape", shape)
+            .put("taskId", taskId)
+            .put("evidenceSteps", JSONArray(evidenceSteps))
+        ensureLifecycle(cand)
+        journal(cand, "distilled-from-failure", at)
+        return cand
+    }
+
+    data class Activation(
+        val activated: Boolean, val reason: String,
+        val advisoryOnly: Boolean = false
+    )
+
+    fun activateCandidate(
+        candidate: JSONObject,
+        maintainerApproved: Boolean = false, at: Long = 0
+    ): Activation {
+        val verdict = evaluate(candidate)
+        if (verdict.promote) {
+            promote(candidate, verdict, at)
+            return Activation(true, verdict.reason)
+        }
+        if (verdict.advisoryOnly) {
+            if (maintainerApproved) {
+                ensureLifecycle(candidate)
+                candidate.put("status", "active")
+                candidate.put("promotedAt", at)
+                journal(candidate, "maintainer-approved", at)
+                return Activation(true,
+                    "maintainer approved (freeze lifted)")
+            }
+            candidate.put("status", "candidate")
+            candidate.put("advisoryOnly", true)
+            journal(candidate, "frozen-advisory", at)
+            return Activation(false, verdict.reason, true)
+        }
+        candidate.put("status", "quarantined")
+        journal(candidate, "quarantined-candidate", at)
+        return Activation(false, verdict.reason)
+    }
 }

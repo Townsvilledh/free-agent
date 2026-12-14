@@ -268,6 +268,25 @@ class SkillStore(private val io: TextIO) {
 
     /** Skills whose trigger tokens overlap [jobText]'s
      *  tokens, best overlap first; at most [limit]. */
+    /** Slice B (v1.0.51): store a distilled failure
+     *  anti-skill, deduped by slug (repeat debits the
+     *  existing record). Only active ones render (match
+     *  gate); candidate/quarantined never do. */
+    fun recordAntiSkill(candidate: JSONObject): JSONObject {
+        val doc = load()
+        val existing = findSkill(
+            doc, candidate.optString("slug")
+        )
+        if (existing != null) {
+            SelfImprove.credit(existing, ok = false)
+            save(doc)
+            return existing
+        }
+        skillsArray(doc).put(candidate)
+        save(doc)
+        return candidate
+    }
+
     fun match(jobText: String, limit: Int = 2): List<JSONObject> {
         if (limit <= 0) return emptyList()
         val jobTokens = tokens(jobText).toSet()

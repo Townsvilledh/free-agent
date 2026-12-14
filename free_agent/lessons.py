@@ -603,7 +603,9 @@ class LessonStore:
         out: the newest learning must ride, not only the
         oldest."""
         lessons = self.active()
-        if not lessons:
+        if not lessons and not any(
+                s.get("status") == "active"
+                for s in self.anti_skills()):
             return ""
         tier = {"escalated": 0, "unproven": 1, "proven": 2}
         lessons = sorted(
@@ -627,7 +629,38 @@ class LessonStore:
                 break
             lines.append(line)
             total += len(line)
+        # Slice B (v1.0.51): activated failure anti-skills
+        # ride the same snapshot; candidate/quarantined/
+        # advisory-frozen ones never render.
+        for skill in self.anti_skills():
+            if skill.get("status") != "active":
+                continue
+            line = (f"- [anti-skill {skill.get('shape')}] "
+                    + "; ".join(skill.get("steps") or [])
+                    + " | never: "
+                    + "; ".join(skill.get("pitfalls") or []))
+            if total + len(line) > SNAPSHOT_MAX_CHARS:
+                break
+            lines.append(line)
+            total += len(line)
         return "\n".join(lines)
+
+    def anti_skills(self):
+        return self.load().get("antiSkills", [])
+
+    def record_anti_skill(self, candidate):
+        """Merge a distilled B candidate into the store
+        (dedupe by slug, journalled). Returns stored."""
+        from . import selfimprove
+        doc = self.load()
+        skills = doc.setdefault("antiSkills", [])
+        stored = selfimprove.merge_failure_candidate(
+            skills, candidate, at=int(time.time()))
+        self._journal(doc, "anti-skill",
+                      f"{stored.get('slug')} "
+                      f"{stored.get('status')}")
+        self.save(doc)
+        return stored
 
     def add(self, lesson, trace_steps, trace_text):
         """Validated write: the cited steps must exist in
@@ -767,6 +800,23 @@ def reflect(store, task_id, task_text, steps, status, summary="",
             if added:
                 result["written"].append(lesson["id"])
                 existing_shapes.add(shape)
+            # Slice B activation (v1.0.51): the same failure
+            # distils a candidate anti-skill, held-out graded
+            # (slice C) before it may render. Money/security
+            # freezes advisory; poison quarantines.
+            try:
+                from . import selfimprove
+                cand = selfimprove.distill_failure({
+                    "shape": shape, "task_id": task_id,
+                    "evidence_steps": ev_steps,
+                    "source": "failure"})
+                if cand is not None:
+                    selfimprove.activate_candidate(cand)
+                    store.record_anti_skill(cand)
+                    result.setdefault("anti_skills", []).append(
+                        cand["slug"] + ":" + cand["status"])
+            except Exception:
+                pass
         verify(store, task_id, steps, status, summary,
                route_events, result, task_text=task_text,
                exclude_ids=set(result["written"]))

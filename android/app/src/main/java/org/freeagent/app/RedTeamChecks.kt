@@ -160,4 +160,111 @@ object RedTeamChecks {
         r.findings.map {
             "${it.shape}|$target|${it.lane}|${it.severity}|" +
             "${it.evidence}|${it.repair}" }
+
+    // ---- R1 model lanes (v1.0.51, slice E) ----
+    // Five bounded keyless lanes, high-stakes only,
+    // redacted packs, one authorised repair bounce,
+    // coverage never "secure". No caller = unchecked.
+    val R1_HIGH_STAKES = setOf(
+        "money", "send", "delete", "credential",
+        "signing", "publish", "security-claim"
+    )
+    const val R1_MAX_CALLS = 5
+
+    data class R1Result(
+        val result: Result, val calls: Int,
+        val checkedLanes: List<String>
+    )
+
+    fun r1Applies(stakes: String): Boolean =
+        stakes in R1_HIGH_STAKES
+
+    fun checkR1(
+        output: String, ev: Evidence = Evidence(),
+        stakes: String = "",
+        modelCall: ((String, String) -> String)? = null
+    ): R1Result {
+        val base = check(output, ev)
+        if (!r1Applies(stakes)) return R1Result(
+            base.copy(unchecked = listOf(
+                "R1 model lanes (not high-stakes)",
+                "live provider behaviour")), 0, emptyList()
+        )
+        if (modelCall == null) return R1Result(
+            base.copy(unchecked = listOf(
+                "R1 model lanes (no keyless route)",
+                "live provider behaviour")), 0, emptyList()
+        )
+        if (Privacy.classify(output) == Privacy.Cls.SECRET)
+            return R1Result(
+                base.copy(unchecked = listOf(
+                    "secret-bearing: R1 pack blocked, " +
+                        "local R0 only",
+                    "live provider behaviour")),
+                0, emptyList()
+            )
+        val pack = Privacy.redact(output).take(4000)
+        val findings = base.findings.toMutableList()
+        val checked = mutableListOf<String>()
+        val unchecked = mutableListOf<String>()
+        var calls = 0
+        for (lane in LANES.take(R1_MAX_CALLS)) {
+            val reply = try {
+                modelCall(lane, pack)
+            } catch (e: Exception) {
+                unchecked.add("R1 $lane lane (route failed)")
+                continue
+            }
+            calls++
+            val text = reply.trim()
+            when {
+                text.uppercase().startsWith("OK") ->
+                    checked.add(lane)
+                else -> {
+                    val m = Regex(
+                        """(?i)FINDING\s+(critical|high|medium|low)\s+([a-z0-9-]+)\s*:\s*(.+)"""
+                    ).find(text)
+                    if (m == null) unchecked.add(
+                        "R1 $lane lane (unparseable reply)"
+                    ) else {
+                        checked.add(lane)
+                        findings.add(Finding(
+                            lane,
+                            m.groupValues[1].lowercase(),
+                            m.groupValues[2].lowercase(),
+                            Privacy.redact(m.groupValues[3])
+                                .take(300),
+                            "repair or park honestly"
+                        ))
+                    }
+                }
+            }
+        }
+        val blocking = findings.any {
+            it.severity == "critical" || it.severity == "high"
+        }
+        val verdict = when {
+            blocking && ev.repairBounces < 1 -> "bounce"
+            blocking -> "park"
+            findings.isNotEmpty() -> "deliver_with_notes"
+            else -> "deliver"
+        }
+        return R1Result(
+            Result(findings, verdict, LANES,
+                unchecked + "live provider behaviour"),
+            calls, checked
+        )
+    }
+
+    fun coverageLineR1(r: R1Result): String =
+        "Red-team R0+R1 checked " +
+            "${r.result.coverage.joinToString(", ")} " +
+            "(model lanes: " +
+            "${r.checkedLanes.joinToString(", ")
+                .ifEmpty { "none" }}, ${r.calls} call(s)); " +
+            "${r.result.findings.size} finding(s). " +
+            "Could not check: " +
+            "${r.result.unchecked.joinToString("; ")}. " +
+            "No findings in what was checked is not a " +
+            "proof of safety."
 }

@@ -253,6 +253,7 @@ class SettingsActivity : AppCompatActivity() {
         val store = ConnectorStore(this)
         for (manifest in Connectors.CATALOGUE) {
             val tg = TelegramConnector(this)
+            val google = GoogleConnector(this)
             block.addView(blockTitle(manifest.name))
             block.addView(blockHint(
                 Connectors.consentSummary(manifest)
@@ -263,16 +264,32 @@ class SettingsActivity : AppCompatActivity() {
                 status.text = "State: " +
                     state.name.lowercase()
                         .replace('_', '-') +
-                    if (tg.hasToken()) {
-                        " · token saved securely"
-                    } else {
-                        " · no token saved"
+                    when (manifest.id) {
+                        "telegram" -> if (tg.hasToken()) {
+                            " · token saved securely"
+                        } else {
+                            " · no token saved"
+                        }
+                        "google" ->
+                            if (google.hasClientSecrets()) {
+                                " · OAuth client saved securely" +
+                                    if (google.isConnected())
+                                        " · connected"
+                                    else " · consent pending"
+                            } else {
+                                " · no OAuth client saved"
+                            }
+                        else -> " · reply-only, per-send approval"
                     }
             }
             refresh()
             block.addView(status)
             block.addView(blockHint(
-                Connectors.BOTFATHER_STEP
+                when (manifest.id) {
+                    "telegram" -> Connectors.BOTFATHER_STEP
+                    "google" -> GoogleConnector.SETUP_STEP
+                    else -> WhatsAppAssist.SETUP_STEP
+                }
             ))
             val install = Button(this).apply {
                 text = "Install (consent above)"
@@ -363,7 +380,14 @@ class SettingsActivity : AppCompatActivity() {
                 refresh()
             }
             remove.setOnClickListener {
-                val step = tg.remove()
+                val step = when (manifest.id) {
+                    "telegram" -> tg.remove()
+                    "google" -> google.remove()
+                    else -> {
+                        store.removeLocal(manifest.id)
+                        manifest.revocationStep
+                    }
+                }
                 Toast.makeText(
                     this,
                     "Removed. Provider step: $step",
@@ -381,17 +405,37 @@ class SettingsActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
             }
             val connect = Button(this).apply {
-                text = "Connect bot token (secure box)"
+                text = when (manifest.id) {
+                    "telegram" ->
+                        "Connect bot token (secure box)"
+                    "google" ->
+                        "Paste OAuth client JSON (secure box)"
+                    else -> "Grant notification access"
+                }
             }
             connect.setOnClickListener {
+                if (manifest.id == "whatsapp-assist") {
+                    startActivity(Intent(
+                        "android.settings." +
+                            "ACTION_NOTIFICATION_LISTENER_SETTINGS"
+                    ))
+                    return@setOnClickListener
+                }
                 cardHolder.removeAllViews()
                 cardHolder.addView(
                     CredentialBox.buildCard(
-                        this, "Telegram bot",
+                        this,
+                        if (manifest.id == "google")
+                            "Google OAuth client"
+                        else "Telegram bot",
                         CredentialBox.KIND_API_KEY,
                         onSubmit = { _, secret ->
                             val receipt =
-                                tg.storeToken(secret)
+                                if (manifest.id == "google")
+                                    google.storeClientSecrets(
+                                        secret
+                                    )
+                                else tg.storeToken(secret)
                             cardHolder.removeAllViews()
                             if (receipt == null) {
                                 Toast.makeText(
@@ -406,7 +450,7 @@ class SettingsActivity : AppCompatActivity() {
                                     this, receipt,
                                     Toast.LENGTH_SHORT
                                 ).show()
-                                Thread {
+                                if (manifest.id != "google") Thread {
                                     val msg = try {
                                         tg.connectReceipt()
                                     } catch (e: Exception) {
