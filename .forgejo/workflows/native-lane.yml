@@ -91,7 +91,14 @@ jobs:
               -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF \
               -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF \
               -DGGML_NATIVE=OFF
-            "$CMAKE" --build "build-$src" -j"$(nproc)"
+            # Library targets only: the llama app
+            # target fails on build-info.h (run
+            # 9700940) and no executable is wanted.
+            if [ "$src" = "llama.cpp" ]; then
+              "$CMAKE" --build "build-$src" -j"$(nproc)" --target llama ggml
+            else
+              "$CMAKE" --build "build-$src" -j"$(nproc)" --target whisper ggml
+            fi
             find "build-$src" -name "*.so" -exec cp -v {} "out/$ABI/" \;
           done
           end=$(date +%s)
