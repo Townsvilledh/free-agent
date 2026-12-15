@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,10 +50,25 @@ object ModelStore {
 
     /** Background download; progress 0..100, then done
      *  with error or null. Caller ran the consent gate. */
+    fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") {
+            "%02x".format(it) }
+    }
+
     fun download(ctx: Context, id: String, url: String,
         expectedBytes: Long,
         progress: (Int) -> Unit,
-        done: (String?) -> Unit) {
+        done: (String?) -> Unit,
+        expectedSha256: String = "") {
         Thread {
             val part = File(dir(ctx), "$id.bin.part")
             try {
@@ -87,6 +103,16 @@ object ModelStore {
                         got < expectedBytes / 2) {
                         part.delete()
                         done("download incomplete ($got bytes)")
+                        return@Thread
+                    }
+                    // v1.0.58: pinned checksum verified
+                    // before install; mismatch deletes.
+                    if (expectedSha256.length == 64 &&
+                        sha256(part) !=
+                        expectedSha256.lowercase()) {
+                        part.delete()
+                        done("model checksum mismatch — " +
+                            "not installed")
                         return@Thread
                     }
                     val dest = fileFor(ctx, id)

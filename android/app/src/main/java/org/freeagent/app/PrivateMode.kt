@@ -19,13 +19,34 @@ object PrivateMode {
         val bytes: Long, val ramMb: Int, val minRamGb: Int,
         val url: String = "", val sha256: String = "")
 
+    // v1.0.58: official HF GGUF at pinned revisions,
+    // SHA-256 verified by streamed download hash on
+    // host 2026-12-15; unpinned = not offered.
     val MODELS = listOf(
-        Model("smollm2-360m-q4", "SmolLM2 360M",
-            270L * 1024 * 1024, 520, 3),
+        Model("smollm2-360m-q8", "SmolLM2 360M",
+            386404992L, 650, 3,
+            "https://huggingface.co/HuggingFaceTB/" +
+            "SmolLM2-360M-Instruct-GGUF/resolve/" +
+            "593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/" +
+            "smollm2-360m-instruct-q8_0.gguf",
+            "48ab3034d0dd401fbc721eb1df3217902" +
+            "fee7dab9078992d66431f09b7750201"),
         Model("qwen2.5-0.5b-q4", "Qwen2.5 0.5B",
-            400L * 1024 * 1024, 700, 4),
+            491400032L, 800, 4,
+            "https://huggingface.co/Qwen/" +
+            "Qwen2.5-0.5B-Instruct-GGUF/resolve/" +
+            "9217f5db79a29953eb74d5343926648285ec7e67/" +
+            "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            "74a4da8c9fdbcd15bd1f6d01d621410d31" +
+            "c6fc00986f5eb687824e7b93d7a9db"),
         Model("qwen2.5-1.5b-q4", "Qwen2.5 1.5B",
-            1100L * 1024 * 1024, 1700, 6))
+            1117320736L, 1700, 6,
+            "https://huggingface.co/Qwen/" +
+            "Qwen2.5-1.5B-Instruct-GGUF/resolve/" +
+            "91cad51170dc346986eccefdc2dd33a9da36ead9/" +
+            "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            "6a1a2eb6d15622bf3c96857206351ba97e1" +
+            "af16c30d7a74ee38970e434e9407e"))
 
     const val ENGINE_SHIPPED = false
     const val LLAMA_COMMIT =
@@ -141,7 +162,11 @@ object PrivateMode {
     fun statusLine(ramGb: Int, freeBytes: Long): String {
         val names = offered(ramGb, freeBytes)
             .joinToString(", ") {
-                "${it.label} (${it.bytes / (1024 * 1024)} MB)" }
+                "${it.label} (${it.bytes / (1024 * 1024)} MB" +
+                if (it.sha256.length == 64)
+                    ", checksum-pinned download, " +
+                    "consent/metered gated, deletable)"
+                else ", checksum not pinned, not offered)" }
             .ifEmpty { "none fit this phone yet" }
         return "Private mode: $ENGINE_NOTE Models that " +
             "fit this phone when the engine lands: " +

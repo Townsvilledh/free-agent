@@ -609,13 +609,67 @@ class SettingsActivity : AppCompatActivity() {
                 val mini = PrivateMode.MODELS
                     .firstOrNull { it.id == id }
                 if (mini != null) {
-                    val (mok, mline) =
-                        PrivateMode.modelGate(mini, 4,
-                            ModelStore.freeBytes(this),
-                            metered,
-                            downloadConsent = false)
-                    Toast.makeText(this, mline,
-                        Toast.LENGTH_LONG).show()
+                    // v1.0.58: pinned catalogue entry —
+                    // consent dialog, then gate with
+                    // consent+metered, SHA-256 verified
+                    // download, deletable. Unpinned
+                    // entries stay not offered.
+                    if (mini.url.isEmpty() ||
+                        mini.sha256.length != 64) {
+                        val (_, mline) =
+                            PrivateMode.modelGate(mini, 4,
+                                ModelStore.freeBytes(this),
+                                metered,
+                                downloadConsent = false)
+                        Toast.makeText(this, mline,
+                            Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Download $label?")
+                        .setMessage(
+                            "${bytes / (1024 * 1024)} MB" +
+                            (if (metered)
+                                " on a metered connection"
+                             else "") +
+                            ". Optional and deletable; " +
+                            "SHA-256 verified before " +
+                            "install. No local answer is " +
+                            "claimed until this phone " +
+                            "proves inference.")
+                        .setNegativeButton("Not now", null)
+                        .setPositiveButton("Download") { _, _ ->
+                            val (mok, mline) =
+                                PrivateMode.modelGate(mini, 4,
+                                    ModelStore.freeBytes(this),
+                                    metered,
+                                    downloadConsent = true,
+                                    meteredConsent = true)
+                            if (!mok) {
+                                Toast.makeText(this, mline,
+                                    Toast.LENGTH_LONG).show()
+                                return@setPositiveButton
+                            }
+                            btn.isEnabled = false
+                            btn.text = "Downloading $label…"
+                            ModelStore.download(this, id,
+                                mini.url, bytes,
+                                progress = { pct ->
+                                    runOnUiThread {
+                                        btn.text =
+                                            "Downloading " +
+                                            "$label… $pct%" } },
+                                done = { err ->
+                                    runOnUiThread {
+                                        btn.isEnabled = true
+                                        labelBtn(); refresh()
+                                        Toast.makeText(this,
+                                            err ?: "$label saved.",
+                                            Toast.LENGTH_LONG)
+                                            .show()
+                                    } },
+                                expectedSha256 = mini.sha256)
+                        }.show()
                     return@setOnClickListener
                 }
                 val model = VoiceNotes.Model(id, label, bytes, 0)

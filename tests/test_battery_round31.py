@@ -159,8 +159,8 @@ class LightweightGuards(unittest.TestCase):
         self.assertIn("minifyEnabled true", gradle)
         self.assertIn("shrinkResources true", gradle)
         self.assertIn("verifyNoBundledModels", gradle)
-        self.assertIn('versionName "1.0.57"', gradle)
-        self.assertIn("versionCode 80", gradle)
+        self.assertIn('versionName "1.0.58"', gradle)
+        self.assertIn("versionCode 81", gradle)
 
     def test_no_bundled_model_weights(self):
         model_exts = {".gguf", ".ggml", ".onnx",

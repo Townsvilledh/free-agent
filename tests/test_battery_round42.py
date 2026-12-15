@@ -175,7 +175,7 @@ class SelfImproveProbeTest(unittest.TestCase):
 
 class EngineInferenceTest(unittest.TestCase):
     def test_model_catalogue_gate(self):
-        model = miniagent.MODELS[1]
+        model = dict(miniagent.MODELS[1], url="", sha256="")
         ok, line = miniagent.model_gate(
             model, 4, 10**10, False, True)
         self.assertFalse(ok)
@@ -302,8 +302,8 @@ class EngineInferenceTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v157(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 80", gradle)
-        self.assertIn('versionName "1.0.57"', gradle)
+        self.assertIn("versionCode 81", gradle)
+        self.assertIn('versionName "1.0.58"', gradle)
 
 
 if __name__ == "__main__":

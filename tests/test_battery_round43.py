@@ -1,0 +1,195 @@
+"""Round-43 classes + v1.0.58: research-a deadline
+delivery (alternate official mirrors, snippet-labelled
+deadlines, parallel item-open budget, honest not-shown
+enumeration before the wall), model checksum pinning
+(real URL+SHA-256 verified by download hash, consent/
+space/metered, deletable), browser/planning pause
+classes, writing label grounding. Dummy secrets only.
+"""
+import os
+import time
+import unittest
+
+from free_agent import loop, miniagent
+
+ROOT = os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts),
+              encoding="utf-8") as f:
+        return f.read()
+
+
+def tool_obs(name, content, cid):
+    return [{"role": "assistant", "content": None,
+             "tool_calls": [{"id": cid, "function": {
+                 "name": name}}]},
+            {"role": "tool", "tool_call_id": cid,
+             "content": content}]
+
+
+SNIPPETS = (
+    "1. Harbour Lights Grant — "
+    "https://harbour.example/grant\n"
+    "Deadline: April 12, 2027. Solo online entry.\n"
+    "2. Pier Workshop Fund — "
+    "https://pier.example/fund\n"
+    "Applications close February 20, 2027.\n")
+
+
+class ResearchDeadlineTest(unittest.TestCase):
+    def test_snippet_labelled_early_close(self):
+        steps = [{"n": 1, "kind": "tool",
+                  "tool": "web_search",
+                  "result_full": SNIPPETS}]
+        state = {
+            "task_text": "Find hackathons open right "
+                         "now; give deadlines still ahead.",
+            "steps": steps,
+            "messages": tool_obs("web_search",
+                                 SNIPPETS, "s"),
+            "started_at": time.time() - 100}
+        cand = loop._research_honest_candidate(
+            state, earned_only=True)
+        self.assertIsNotNone(cand)
+        self.assertIn("Harbour Lights Grant", cand[0])
+        self.assertIn("search snippet", cand[0])
+        self.assertIn("not an opened page", cand[0])
+        self.assertIn("April 12, 2027", cand[0])
+
+    def test_parallel_mirror_steer(self):
+        listing = ("1. Open grants directory — "
+                   "https://a.example/grants\n"
+                   "2. All hackathons list — "
+                   "https://b.example/hackathons\n")
+        steps = [
+            {"n": i + 1, "kind": "tool",
+             "tool": "web_search",
+             "result_full": listing} for i in range(2)]
+        state = {
+            "task_text": "Find grants; give deadlines.",
+            "steps": steps,
+            "messages": tool_obs("web_search",
+                                 listing, "s")}
+        steer = loop._dated_coverage_evidence(state)
+        self.assertIsNotNone(steer)
+        self.assertIn("parallel", steer)
+        self.assertIn("alternate official mirror", steer)
+        self.assertIn("alternate official mirror",
+                      loop.SYSTEM_PROMPT)
+
+    def test_not_shown_enumeration_before_wall(self):
+        listing = ("1. Alpha Grants — "
+                   "https://alpha.example/grants\n"
+                   "2. Beta Fund — "
+                   "https://beta.example/fund\n")
+        steps = [
+            {"n": 1, "kind": "tool",
+             "tool": "web_search",
+             "result_full": listing},
+            {"n": 2, "kind": "tool",
+             "tool": "web_search",
+             "result_full": listing},
+            {"n": 3, "kind": "tool",
+             "tool": "browser_open",
+             "args_summary":
+                 "url='https://alpha.example/grants'",
+             "result_full": "CHALLENGE wall"},
+            {"n": 4, "kind": "tool",
+             "tool": "browser_open",
+             "args_summary":
+                 "url='https://beta.example/fund'",
+             "result_full": "CHALLENGE wall"}]
+        state = {
+            "task_text": "Find grants; give deadlines "
+                         "still ahead for each.",
+            "steps": steps,
+            "messages": tool_obs("web_search",
+                                 listing, "s"),
+            "started_at": time.time() - 310}
+        cand = loop._research_honest_candidate(
+            state, earned_only=True)
+        self.assertIsNotNone(cand)
+        self.assertIn("deadline not shown", cand[0])
+        self.assertIn("Enumeration", cand[0])
+
+
+class ModelPinningTest(unittest.TestCase):
+    def test_pinned_catalogue(self):
+        pinned = [m for m in miniagent.MODELS
+                  if len(m["sha256"]) == 64]
+        self.assertGreaterEqual(len(pinned), 2)
+        for m in pinned:
+            self.assertTrue(m["url"].startswith(
+                "https://huggingface.co/"))
+            self.assertIn("/resolve/", m["url"])
+            ok, line = miniagent.model_gate(
+                m, 8, 10**11, False, True)
+            self.assertTrue(ok, line)
+            self.assertFalse(miniagent.model_gate(
+                m, 8, 10**11, False, False)[0])
+            self.assertFalse(miniagent.model_gate(
+                m, 8, 10**11, True, True)[0])
+            self.assertTrue(miniagent.model_verify(
+                m, m["sha256"].upper()))
+        # Exact verified sizes/hashes (host download).
+        by_id = {m["id"]: m for m in miniagent.MODELS}
+        self.assertEqual(
+            by_id["smollm2-360m-q8"]["bytes"], 386404992)
+        self.assertEqual(
+            by_id["qwen2.5-0.5b-q4"]["bytes"], 491400032)
+        kt = read("android/app/src/main/java/org/"
+                  "freeagent/app/PrivateMode.kt")
+        for m in pinned:
+            self.assertIn(m["sha256"][:32], kt)
+        store = read("android/app/src/main/java/org/"
+                     "freeagent/app/ModelStore.kt")
+        self.assertIn("expectedSha256", store)
+        self.assertIn("checksum mismatch", store)
+        settings = read(
+            "android/app/src/main/java/org/freeagent/"
+            "app/SettingsActivity.kt")
+        self.assertIn("expectedSha256 = mini.sha256",
+                      settings)
+
+
+class PauseAndLabelTest(unittest.TestCase):
+    def test_version_label_grounding(self):
+        state = {"task_text": "Draft one X post "
+                              "announcing Lightning sends.",
+                 "steps": [], "messages": []}
+        bad = loop._version_label_defect(
+            state, "Now live in v2.4: send Bitcoin "
+                   "over Lightning.")
+        self.assertIsNotNone(bad)
+        self.assertEqual(bad[0], "v2.4")
+        self.assertNotIn("v2.4", bad[1])
+        self.assertIn("Lightning", bad[1])
+        grounded = {"task_text": "Announce v2.4",
+                    "steps": [], "messages": []}
+        self.assertIsNone(loop._version_label_defect(
+            grounded, "v2.4 is live"))
+        self.assertIn("no invented version labels",
+                      loop.SYSTEM_PROMPT)
+
+    def test_browser_planning_pause_sources(self):
+        src = read("free_agent/loop.py")
+        self.assertIn("field_earned = field_complete",
+                      src)
+        self.assertIn("tool_steps >= 2 or elapsed >= 60",
+                      src)
+        self.assertIn("planning deliverable reply", src)
+
+
+class VersionTest(unittest.TestCase):
+    def test_v158(self):
+        gradle = read("android/app/build.gradle")
+        self.assertIn("versionCode 81", gradle)
+        self.assertIn('versionName "1.0.58"', gradle)
+        self.assertIn("| 100 |", read("PARITY.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

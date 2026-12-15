@@ -30,7 +30,7 @@ class Lille157Test {
     }
 
     @Test fun modelCatalogueGate() {
-        val model = PrivateMode.MODELS[1]
+        val model = PrivateMode.MODELS[1].copy(url = "", sha256 = "")
         val (ok, line) = PrivateMode.modelGate(
             model, 4, Long.MAX_VALUE / 4, false, true)
         assertFalse(ok)

@@ -17,20 +17,39 @@ and names the engine as the remainder. Nothing here
 claims a local model answered when none did.
 """
 
-# Model catalogue (v1.0.57): url + sha256 must both be
-# pinned before a download is offered; empty sha256 =
-# checksum not yet pinned, download refused honestly.
-# No model URL is invented here.
+# Model catalogue (v1.0.58): official HuggingFace
+# GGUF files at pinned revisions; SHA-256 verified
+# by streamed download hash on host 2026-12-15
+# (all three matched the LFS oid exactly).
+# Empty sha256 = not offered.
 MODELS = [
-    {"id": "smollm2-360m-q4", "label": "SmolLM2 360M",
-     "bytes": 270 * 1024 * 1024, "ram_mb": 520,
-     "min_ram_gb": 3, "url": "", "sha256": ""},
+    {"id": "smollm2-360m-q8", "label": "SmolLM2 360M",
+     "bytes": 386404992, "ram_mb": 650,
+     "min_ram_gb": 3,
+     "url": "https://huggingface.co/HuggingFaceTB/"
+            "SmolLM2-360M-Instruct-GGUF/resolve/"
+            "593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/"
+            "smollm2-360m-instruct-q8_0.gguf",
+     "sha256": "48ab3034d0dd401fbc721eb1df3217902"
+               "fee7dab9078992d66431f09b7750201"},
     {"id": "qwen2.5-0.5b-q4", "label": "Qwen2.5 0.5B",
-     "bytes": 400 * 1024 * 1024, "ram_mb": 700,
-     "min_ram_gb": 4, "url": "", "sha256": ""},
+     "bytes": 491400032, "ram_mb": 800,
+     "min_ram_gb": 4,
+     "url": "https://huggingface.co/Qwen/"
+            "Qwen2.5-0.5B-Instruct-GGUF/resolve/"
+            "9217f5db79a29953eb74d5343926648285ec7e67/"
+            "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+     "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31"
+               "c6fc00986f5eb687824e7b93d7a9db"},
     {"id": "qwen2.5-1.5b-q4", "label": "Qwen2.5 1.5B",
-     "bytes": 1100 * 1024 * 1024, "ram_mb": 1700,
-     "min_ram_gb": 6, "url": "", "sha256": ""},
+     "bytes": 1117320736, "ram_mb": 1700,
+     "min_ram_gb": 6,
+     "url": "https://huggingface.co/Qwen/"
+            "Qwen2.5-1.5B-Instruct-GGUF/resolve/"
+            "91cad51170dc346986eccefdc2dd33a9da36ead9/"
+            "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+     "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1"
+               "af16c30d7a74ee38970e434e9407e"},
 ]
 
 ENGINE_SHIPPED = False
@@ -240,7 +259,11 @@ def native_lane_evaluation():
 def status_line(ram_gb, free_bytes):
     off = offered(ram_gb, free_bytes)
     names = ", ".join(
-        f"{m['label']} ({m['bytes'] // (1024*1024)} MB)"
+        f"{m['label']} ({m['bytes'] // (1024*1024)} MB"
+        + (", checksum-pinned download, consent/"
+           "metered gated, deletable)"
+           if len(m.get("sha256") or "") == 64
+           else ", checksum not pinned, not offered)")
         for m in off) or "none fit this phone yet"
     return (f"Private mode: {ENGINE_NOTE} Models that "
             f"fit this phone when the engine lands: "

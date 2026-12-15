@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy (research/planning): fewest sources meeting criterion, then finish. Batch independent searches/opens in ONE reply (parallel distinct URLs; never dependent click/type). Research deadlines: search CURRENT year/month (never past), open listings then items; wall: item page, alternate official mirror, labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else alternate/labelled snippet, close early. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
+- Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply (parallel distinct URLs; never dependent click/type). Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else alternate/labelled snippet, close early. Planning: plan first, no browsing unless a fact depends on it; mark plan_note sections done as written, finish at zero open items, never re-plan. Code: file + test result in words. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -6651,6 +6651,39 @@ def _selfimprove_task(task):
         r"what gets distilled|never auto[- ]promot", low))
 
 
+_VERSION_LABEL_RE = re.compile(
+    r"\bv(?:ersion\s*)?\d+\.\d+(?:\.\d+)?\b", re.I)
+
+
+def _version_label_defect(state, summary):
+    """Invented version label (v1.0.58, round-43
+    writing-a v2.4): a vX.Y label in the finish/draft
+    that neither task nor tool evidence states.
+    Returns (label, stripped_summary) or None."""
+    labels = _VERSION_LABEL_RE.findall(summary or "")
+    if not labels:
+        return None
+    evidence = (state.get("task_text") or "") + "\n"
+    for s in state.get("steps") or []:
+        evidence += (_step_result_full(s) or "") + "\n"
+    for m in state.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") == "tool":
+            evidence += str(m.get("content") or "") + "\n"
+    grounded = {x.lower().replace(" ", "")
+                for x in _VERSION_LABEL_RE.findall(evidence)}
+    bad = [x for x in labels
+           if x.lower().replace(" ", "") not in grounded]
+    if not bad:
+        return None
+    stripped = summary or ""
+    for x in bad:
+        stripped = re.sub(
+            r"\s*\(?\b" + re.escape(x) + r"\b\)?",
+            "", stripped, flags=re.I)
+    stripped = re.sub(r"\s{2,}", " ", stripped).strip()
+    return bad[0], stripped
+
+
 def _selfimprove_finish_defect(state, summary):
     """Off-topic / ungrounded self-improve finish defect
     (v1.0.57, round-42 probe): canonical B markers must
@@ -6679,6 +6712,27 @@ def _selfimprove_finish_defect(state, summary):
             "self_improve_status and finish quoting that "
             "account; do not narrate another topic or "
             "claim self-taught learning beyond the record")
+
+
+def _snippet_deadline_titles(state):
+    """Titles whose deadline evidence is a search
+    snippet only (v1.0.58, round-43 research-a):
+    labelled snippet in the close, never passed off
+    as an opened page."""
+    titles=set()
+    steps=state.get("steps") or []
+    obs=list(_observation_texts(state.get("messages") or [],("web_search",)))
+    obs+=[_step_result_full(s) for s in steps
+          if (s.tool if hasattr(s,"tool") else s.get("tool"))=="web_search" and _step_result_full(s)]
+    for o in obs:
+        lines=(o or "").splitlines()
+        for i,ln in enumerate(lines):
+            m=re.match(r"\s*\d+[.)]\s+(.+?)\s+—\s+(https?://\S+)",ln)
+            if not m: continue
+            window=" ".join([m.group(1)]+[x.strip() for x in lines[i+1:i+3] if not re.match(r"\s*\d+[.)]\s",x)])
+            if re.search(r"\b(deadline|closes?|closing|apply by|ends? in \d+ days?)\b",window,re.I) and (_DATE_TEXT_RE.search(window) or re.search(r"ends? in \d+ days?",window,re.I)):
+                titles.add(m.group(1).strip()[:90].lower())
+    return titles
 
 
 def _dated_listing_candidate(state, earned_only=False):
@@ -6715,9 +6769,13 @@ def _dated_listing_candidate(state, earned_only=False):
         # dated close at 120s/4 tool steps, before any
         # deadline-free coverage shape can land; wall
         # pressure lowers to 180s blocked / 240s open.
+        # (v1.0.58, round-43 research-a) Snippet-
+        # labelled dated items earn earlier (90s/3
+        # steps): waiting for item opens that wall
+        # is the timeout shape.
         early_dated = len(items) >= 2 and (
-            _elapsed_seconds(state) >= 120
-            or _tool_step_count(state) >= 4)
+            _elapsed_seconds(state) >= 90
+            or _tool_step_count(state) >= 3)
         wall_earned = early_dated or (
             _wall_pressure(state, seconds=180, searches=2)
             and bool(_blocked_open_hosts(state))) \
@@ -6764,10 +6822,15 @@ def _dated_listing_candidate(state, earned_only=False):
             bits.append(
                 f"{days} day{'s' if days != 1 else ''} left")
         field = ", ".join(bits) or "deadline not shown"
+        snippet = title.lower() in _snippet_deadline_titles(state)
         lines.append(
             f"- {title} — {field}"
-            + (f" (as listed on {host})" if host else ""))
-    return ("From the dated listings I opened"
+            + (f" (search snippet from {host}, not an "
+               "opened page)" if snippet and host else
+               " (search snippet, not an opened page)"
+               if snippet else
+               f" (as listed on {host})" if host else ""))
+    return ("From the dated listings in my evidence"
             + (f" ({', '.join(hosts)})" if hosts else "")
             + ", the items with deadlines still ahead "
               "that the listings show:\n"
@@ -6917,7 +6980,11 @@ def _dated_coverage_evidence(state):
         "coverage finish: open one of those listing pages "
         "and read its dated items, or run a targeted "
         "search whose listing itself carries the deadline "
-        "(the deadline month in the query). Finish with "
+        "(the deadline month in the query). Batch up to "
+        "four distinct listing/item opens in ONE reply "
+        "(parallel budget); a walled host earns its "
+        "alternate official mirror/source in that same "
+        "batch, not a serial retry. Finish with "
         "the deadlines the evidence actually shows, label "
         "any field it does not show as not shown, and "
         "never invent a deadline no listing shows.")
@@ -8200,8 +8267,12 @@ def _research_honest_candidate(state, earned_only=False):
     # the searches returned. Mid-run only at this deep
     # pressure; a run still gathering earns nothing.
     if earned_only and _date_demanded(task) \
-            and _search_count(state) >= 3 \
-            and _elapsed_seconds(state) >= 420 \
+            and _search_count(state) >= 2 \
+            and _elapsed_seconds(state) >= 300 \
+            and (blocked >= 1 or _elapsed_seconds(state) >= 420 or sum(
+                1 for s in steps
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "browser_open") >= 2) \
             and not any(d for _t, d, _n, _h
                         in _dated_listing_items(state)):
         listings = []
@@ -8973,8 +9044,11 @@ def _held_evidence_candidate(state, earned_only=False):
             and tool_steps >= 6
         # Field-complete single page earns at three tool
         # steps or two minutes of wall (browser-a).
+        # (v1.0.58, round-43 browser-a/b pause) Field-
+        # complete page earns at 2 steps/60s — extra
+        # opens only invite a contradicted finish.
         field_earned = field_complete and (
-            tool_steps >= 3 or elapsed >= 120)
+            tool_steps >= 2 or elapsed >= 60)
         if not field_earned and not structured_earned \
                 and not search_heavy \
                 and not (len(per_url) >= 3
@@ -11631,6 +11705,18 @@ class TaskLoop:
                 state["consistency_bounces"] = \
                     state.get("consistency_bounces", 0) + 1
             return (range_bad + ".", None, None)
+        # (v1.0.58) Invented version label: bounce to
+        # remove it; deterministic close strips it
+        # mechanically so draft copy lands unlabelled.
+        vlabel = _version_label_defect(state, summary)
+        if vlabel:
+            label, stripped = vlabel
+            if deterministic and stripped:
+                return None, stripped, None
+            return (f"your finish carries version label "
+                    f"{label} that neither the task nor "
+                    "your sources state — remove the "
+                    "invented label, then finish."), None, None
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
             # (v1.0.46, round-31 contradiction-bounce
@@ -11759,6 +11845,31 @@ class TaskLoop:
                 candidates.append(
                     (wall[0], wall[1],
                      "the honest wall close"))
+            # (v1.0.58, round-43 planning-b pause) A
+            # planning deliverable already in the reply
+            # (ordered steps with dependencies) closes
+            # mid-run once wall/steps show latency, not
+            # gathering — open plan_note items for
+            # sections already written must not park it.
+            # Full finish gates still judge it.
+            if re.search(r"\b(plan|ordered steps|"
+                         r"depend)", state.get("task_text")
+                         or "", re.I) and (
+                    _elapsed_seconds(state) >= 120
+                    or _tool_step_count(state) >= 4
+                    or state.get("consistency_bounces")):
+                reply2, _u = _deliverable_reply(state)
+                if reply2 and all(
+                        reply2 != c[0] for c in candidates):
+                    candidates.append(
+                        (reply2, list(produced),
+                         "the planning deliverable reply"))
+                prose2 = _prose_deliverable_candidate(state)
+                if prose2 is not None and all(
+                        prose2[0] != c[0] for c in candidates):
+                    candidates.append(
+                        (prose2[0], prose2[1],
+                         "the produced planning deliverable"))
             canon = _canonical_answers_candidate(
                 state, earned_only=True)
             if canon is not None:
