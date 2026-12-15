@@ -2067,9 +2067,15 @@ def _anchor_number(segment, nums):
 # abbreviated; a dependency-GRAPH line (the label, then
 # only step references and separators/arrows) is pure
 # reference structure and asserts no result at all.
+# (v1.0.58, round-44 planning-b) Bold label + repeated
+# step references: "**Dependencies:** Step 2, Step 3"
+# is the same reference clause; the colon-then-stars
+# and repeated "Step" escaped the strip and parked a
+# correct plan on a false amount contradiction.
 _DEPENDENCY_CLAUSE_RE = re.compile(
-    r"\(?\b(?:depend\w*|deps?)\b\s*(?:on\s*)?:?\s*"
-    r"(?:steps?\s*)?[\d][\d\s,and]*\)?",
+    r"\(?\**\b(?:depend\w*|deps?)\b\**\s*(?:on\s*)?:?\**\s*"
+    r"(?:(?:steps?|phase)\s*)?[\d]"
+    r"(?:[\d\s,and]|\bsteps?\s*\d|\bphase\s*\d)*\)?",
     re.I)
 
 _DEPENDENCY_GRAPH_RE = re.compile(
@@ -2955,8 +2961,11 @@ _MONTH_WORDS = set(
     "jun jul aug sep sept oct nov dec".split())
 
 
+# (v1.0.58, round-44 schedule-b) Two-word identity
+# "Working day 1:" — distinct ordinals are distinct
+# segments, not two dates for one fact.
 _SEGMENT_IDENTITY_RE = re.compile(
-    r"^\W{0,4}([A-Za-z]+)\s+(\d+)\s*"
+    r"^\W{0,4}([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+(\d+)\s*"
     r"(?:[-\u2013\u2014]\s*(\d+))?\s*[:.)]")
 
 
@@ -3127,7 +3136,12 @@ def _day_entries(summary):
     opens an entry running to the next marker or the
     next blank line, capped."""
     text = summary or ""
-    marks = list(_DAY_ENTRY_RE.finditer(text))
+    # (v1.0.58) "Working day N" is a count enumeration,
+    # not a plan day assignment.
+    marks = [m for m in _DAY_ENTRY_RE.finditer(text)
+             if not re.search(r"working\s*$",
+                              text[max(0, m.start() - 10):
+                                   m.start()], re.I)]
     out = []
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) \

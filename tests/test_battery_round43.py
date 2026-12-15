@@ -174,6 +174,31 @@ class PauseAndLabelTest(unittest.TestCase):
         self.assertIn("no invented version labels",
                       loop.SYSTEM_PROMPT)
 
+    def test_dependency_step_references_no_contradiction(self):
+        summary = ("- **Dependencies:** Step 2, Step 3\n"
+                   "- **Dependencies:** Step 2, Step 3, "
+                   "Step 11")
+        state = {"task_text": "Break launch into "
+                              "ordered steps; mark "
+                              "dependencies.",
+                 "steps": [], "messages": [
+                     {"role": "assistant",
+                      "content": summary}]}
+        self.assertIsNone(
+            loop.number_contradiction(summary, state))
+
+    def test_working_day_count_no_false_contradiction(self):
+        summary = ("- Working day 1: Monday, 30 Nov 2026\n"
+                   "- Working day 2: Tuesday, 1 Dec 2026\n"
+                   "- Working day 10: Friday, 11 Dec 2026")
+        self.assertIsNone(
+            loop.combine_contradiction(summary))
+        self.assertIsNone(
+            loop.plan_ordering_contradiction(
+                summary,
+                "A deadline is 10 working days after "
+                "Friday 28 November 2026."))
+
     def test_browser_planning_pause_sources(self):
         src = read("free_agent/loop.py")
         self.assertIn("field_earned = field_complete",
