@@ -1,0 +1,7 @@
+Lille is a free, open-source (MIT) autonomous AI agent that lives on your Android phone.
+
+She chats with persistent memory across multiple chats, runs tasks in a visible browser panel inside the chat, and backs herself up encrypted to your own Google Drive, automatically. Sign in with your Fluid username via WalletConnect - no new account, no password to remember.
+
+Lille carries her own companion wallet, funded separately from your main wallet, with hard caps of USD 5 per transaction and USD 20 per day.
+
+No subscription, no fees, and no API key to buy. Free APK download via the invite page: https://bitcoin-or-nothing.pages.dev/invite
