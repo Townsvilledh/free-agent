@@ -660,6 +660,110 @@ class SettingsActivity : AppCompatActivity() {
             row.addView(btn)
             block.addView(row)
         }
+        // Engine download pack row (v1.0.56): per-ABI,
+        // consent/space/metered gated, SHA-256 verified,
+        // deletable; probe is version/self-test only and
+        // phone load is unproven until it runs here.
+        run {
+            val abis = android.os.Build.SUPPORTED_ABIS
+                .toList()
+            val pack = EnginePack.packFor(abis)
+            val btn = Button(this)
+            fun labelBtn() {
+                btn.text = when {
+                    pack == null ->
+                        "Engine pack: no pack for " +
+                        "this phone's ABI"
+                    EnginePack.installed(this, pack.abi) ->
+                        "Delete engine pack " +
+                        "(${pack.abi}, " +
+                        "${EnginePack.installedBytes(
+                            this, pack.abi) /
+                            (1024 * 1024)} MB)"
+                    else ->
+                        "Download engine pack " +
+                        "(${pack.abi}, " +
+                        "${pack.bytes / (1024 * 1024)}" +
+                        " MB)"
+                }
+            }
+            labelBtn()
+            btn.setOnClickListener {
+                if (pack == null) {
+                    Toast.makeText(this,
+                        EnginePack.gate(abis, 0, false,
+                            false).second,
+                        Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                if (EnginePack.installed(this,
+                        pack.abi)) {
+                    val freed = EnginePack.delete(
+                        this, pack.abi)
+                    Toast.makeText(this,
+                        "Deleted engine pack, freed " +
+                        "${freed / (1024 * 1024)} MB.",
+                        Toast.LENGTH_SHORT).show()
+                    labelBtn(); refresh()
+                    return@setOnClickListener
+                }
+                val metered = ModelStore.isMetered(this)
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Download engine pack?")
+                    .setMessage(
+                        "${pack.abi}, " +
+                        "${pack.bytes / (1024 * 1024)}" +
+                        " MB" +
+                        (if (metered)
+                            " on a metered connection"
+                         else "") +
+                        ". Optional and deletable; " +
+                        "SHA-256 verified before " +
+                        "install. The JNI probe is " +
+                        "version/self-test only — no " +
+                        "local model answer is " +
+                        "claimed until this phone " +
+                        "proves the engine loads.")
+                    .setNegativeButton("Not now", null)
+                    .setPositiveButton("Download") { _, _ ->
+                        val (ok, line) = EnginePack.gate(
+                            abis,
+                            ModelStore.freeBytes(this),
+                            metered,
+                            downloadConsent = true,
+                            meteredConsent = true)
+                        if (!ok) {
+                            Toast.makeText(this, line,
+                                Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        btn.isEnabled = false
+                        btn.text = "Downloading " +
+                            "engine pack…"
+                        EnginePack.download(this, pack,
+                            progress = { pct ->
+                                runOnUiThread {
+                                    btn.text =
+                                        "Downloading " +
+                                        "engine pack… " +
+                                        "$pct%" } },
+                            done = { err ->
+                                runOnUiThread {
+                                    btn.isEnabled = true
+                                    labelBtn(); refresh()
+                                    Toast.makeText(this,
+                                        err ?: ("Engine " +
+                                            "pack saved. " +
+                                            EngineProbe
+                                                .probe(this,
+                                                    pack.abi)),
+                                        Toast.LENGTH_LONG)
+                                        .show()
+                                } })
+                    }.show()
+            }
+            block.addView(btn)
+        }
         block.addView(blockHint(
             "Attachments: text files are read on this " +
             "phone; pictures are seen only via a vision " +

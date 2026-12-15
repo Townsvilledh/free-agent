@@ -1,4 +1,4 @@
-"""Round-40 classes + v1.0.55: native engine source
+"""Round-40 classes + v1.0.56: native engine source
 pin into proven dispatch lane + dispatch-proven
 wording, research timeout economy, format-a bare
 JSON, schedule-a DST contradiction, code-a open item.
@@ -148,8 +148,8 @@ class NativePinTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v155(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 78", gradle)
-        self.assertIn('versionName "1.0.55"', gradle)
+        self.assertIn("versionCode 79", gradle)
+        self.assertIn('versionName "1.0.56"', gradle)
 
 
 if __name__ == "__main__":

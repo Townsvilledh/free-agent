@@ -1,0 +1,261 @@
+package org.freeagent.app
+
+import android.content.Context
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/**
+ * ENGINE DOWNLOAD PACK (v1.0.56) — mirrors
+ * free_agent/miniagent.py. Size strategy proven by
+ * measurement (run 9701564): stripped totals
+ * arm64-v8a 8,604,320 B, armeabi-v7a 6,156,196 B;
+ * both in the APK would add 14,760,516 B to every
+ * download. So: per-ABI pack, arm64 first, only the
+ * phone's ABI offered, explicit consent (space +
+ * metered), SHA-256 pinned here and verified before
+ * install, deletable, no .so in the APK, no bundled
+ * model.
+ *
+ * Guard rationale: downloaded native code is the
+ * sharpest surface in the app, so it installs only
+ * from the pinned-checksum pack the user consented
+ * to, only allowlisted file names, only under
+ * filesDir/engine. The JNI glue is probe-only
+ * (version/self-test, no inference claim); whether
+ * Android lets this build load .so from filesDir,
+ * and any local-model answer, are phone-unproven
+ * until the Galaxy A12 run.
+ */
+object EnginePack {
+    data class Pack(val abi: String, val bytes: Long,
+        val url: String, val sha256: String)
+
+    const val VERSION = "1.0.56"
+    val FILES = listOf(
+        "libggml-base.so", "libggml-cpu.so",
+        "libggml.so", "libllama.so", "libwhisper.so",
+        "liblille_engine_probe.so")
+    val PACKS = listOf(
+        Pack("arm64-v8a", 8604320L,
+            "https://bitcoin-or-nothing.pages.dev" +
+            "/lille/engine/lille-engine-arm64-v8a-" +
+            "1.0.56.zip", ""),
+        Pack("armeabi-v7a", 6156196L,
+            "https://bitcoin-or-nothing.pages.dev" +
+            "/lille/engine/lille-engine-armeabi-v7a-" +
+            "1.0.56.zip", ""))
+
+    fun packFor(deviceAbis: List<String>): Pack? =
+        PACKS.firstOrNull { it.abi in deviceAbis }
+
+    fun gate(deviceAbis: List<String>, freeBytes: Long,
+        metered: Boolean, downloadConsent: Boolean,
+        meteredConsent: Boolean = false
+    ): Pair<Boolean, String> {
+        val pack = packFor(deviceAbis) ?: return false to
+            "No engine pack matches this phone's ABI " +
+            "(${deviceAbis.joinToString(", ")
+                .ifEmpty { "unknown" }}); packs exist " +
+            "for arm64-v8a and armeabi-v7a only."
+        if (pack.sha256.length != 64) return false to
+            "The ${pack.abi} engine pack checksum is " +
+            "not pinned yet, so the download is not " +
+            "offered — unverified native code never " +
+            "installs."
+        if (!downloadConsent) return false to
+            "Engine pack (${pack.abi}, " +
+            "${pack.bytes / (1024 * 1024)} MB) needs " +
+            "your explicit consent before " +
+            "downloading. Optional and deletable; no " +
+            "model is bundled and no local answer is " +
+            "claimed until the phone proves the " +
+            "engine loads."
+        val need = (pack.bytes * 1.2).toLong()
+        if (freeBytes < need) return false to
+            "Engine pack needs ${need / (1024 * 1024)}" +
+            " MB free; this phone has " +
+            "${freeBytes / (1024 * 1024)} MB."
+        if (metered && !meteredConsent) return false to
+            "This connection is metered; downloading " +
+            "the ${pack.bytes / (1024 * 1024)} MB " +
+            "engine pack needs your metered-data " +
+            "consent first."
+        return true to
+            "Engine pack ${pack.abi} " +
+            "(${pack.bytes / (1024 * 1024)} MB) may " +
+            "download; its SHA-256 is verified before " +
+            "install and it can be deleted any time."
+    }
+
+    fun verify(pack: Pack, sha256Hex: String): Boolean =
+        pack.sha256.length == 64 &&
+            sha256Hex.lowercase() == pack.sha256
+
+    fun line(): String {
+        val packs = PACKS.joinToString("; ") {
+            "${it.abi} ${it.bytes / (1024 * 1024)} MB" +
+            if (it.sha256.length == 64)
+                " checksum pinned"
+            else " checksum not yet pinned" }
+        return "Engine download pack (per-ABI, arm64 " +
+            "first, consent + space + metered gated, " +
+            "deletable, SHA-256 verified before " +
+            "install): $packs. Measured stripped " +
+            "(run 9701564); both ABIs in the APK " +
+            "would add 14,760,516 bytes to every " +
+            "download, so no engine .so ships in " +
+            "the APK. JNI probe glue (version/" +
+            "self-test only) rides in the pack; " +
+            "loading it on the Galaxy A12 is " +
+            "phone-unproven and no local model " +
+            "answer is claimed."
+    }
+
+    // --- store: filesDir/engine/<abi> ---
+    fun dir(ctx: Context, abi: String): File =
+        File(ctx.filesDir, "engine/$abi")
+            .apply { mkdirs() }
+
+    fun installed(ctx: Context, abi: String): Boolean =
+        FILES.all {
+            File(dir(ctx, abi), it).let { f ->
+                f.exists() && f.length() > 0 } }
+
+    fun installedBytes(ctx: Context, abi: String): Long =
+        dir(ctx, abi).listFiles()
+            ?.sumOf { it.length() } ?: 0L
+
+    fun delete(ctx: Context, abi: String): Long {
+        val n = installedBytes(ctx, abi)
+        dir(ctx, abi).deleteRecursively()
+        return n
+    }
+
+    private fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") {
+            "%02x".format(it) }
+    }
+
+    /** Download, verify pinned SHA-256, install only
+     *  allowlisted .so names. Caller ran the gate. */
+    fun download(ctx: Context, pack: Pack,
+        progress: (Int) -> Unit,
+        done: (String?) -> Unit) {
+        Thread {
+            val part = File(dir(ctx, pack.abi),
+                "pack.zip.part")
+            try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url(pack.url).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        done("download answered " +
+                            "${resp.code}")
+                        return@Thread
+                    }
+                    val body = resp.body ?: run {
+                        done("empty download")
+                        return@Thread }
+                    var got = 0L
+                    body.byteStream().use { input ->
+                        part.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                got += n
+                                progress((got * 100 /
+                                    pack.bytes).toInt()
+                                    .coerceIn(0, 100))
+                            }
+                        }
+                    }
+                }
+                if (!verify(pack, sha256(part))) {
+                    part.delete()
+                    done("engine pack checksum " +
+                        "mismatch — refused, nothing " +
+                        "installed")
+                    return@Thread
+                }
+                ZipInputStream(part.inputStream()).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        val name = File(entry.name).name
+                        if (name in FILES) {
+                            File(dir(ctx, pack.abi), name)
+                                .outputStream().use { out ->
+                                    zip.copyTo(out) }
+                        }
+                        zip.closeEntry()
+                    }
+                }
+                part.delete()
+                if (!installed(ctx, pack.abi)) {
+                    done("engine pack incomplete — " +
+                        "missing libraries")
+                    return@Thread
+                }
+                done(null)
+            } catch (e: Exception) {
+                part.delete()
+                done("engine pack download failed: " +
+                    (e.message ?: "network"))
+            }
+        }.start()
+    }
+}
+
+/** JNI probe glue declarations. The native side
+ *  (android/app/src/main/cpp/engine_probe.cpp) is
+ *  compiled in the pinned native lane into
+ *  liblille_engine_probe.so inside the pack — never
+ *  in the APK. Version/self-test only. */
+object EngineProbe {
+    external fun nativeVersion(): String
+    external fun nativeSelfTest(): Int
+
+    /** Load pack libraries in dependency order and
+     *  run the probe; honest line either way. */
+    fun probe(ctx: Context, abi: String): String {
+        if (!EnginePack.installed(ctx, abi))
+            return "Engine pack not installed for " +
+                "$abi; nothing loaded, no local model " +
+                "answer claimed."
+        return try {
+            for (name in EnginePack.FILES) {
+                System.load(
+                    File(EnginePack.dir(ctx, abi), name)
+                        .absolutePath)
+            }
+            val version = nativeVersion()
+            val selfTest = nativeSelfTest()
+            "Engine probe loaded ($abi): $version; " +
+                "self-test=$selfTest. Probe only — " +
+                "no model inference is claimed."
+        } catch (e: Throwable) {
+            "Engine probe could not load on this " +
+                "phone (${e.javaClass.simpleName}: " +
+                "${e.message}); no local model " +
+                "answer claimed."
+        }
+    }
+}

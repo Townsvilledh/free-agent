@@ -7871,8 +7871,26 @@ def _research_honest_candidate(state, earned_only=False):
     # their hosts and is judged by the full gates.
     suffices = _evidence_suffices(state)
     if suffices is not None:
+        # (v1.0.56, round-41 research-b) LATENCY ECONOMY:
+        # two held sources already meet the criterion, so
+        # deep route latency earns the carried two-source
+        # close BEFORE the evidence steer — research-b
+        # timed out at 600s in route latency between
+        # steps holding both figures, the steer-first
+        # earning never landing a finish. Early in the
+        # wall the steer still comes first (the model
+        # finish is nicer); at 180s elapsed, or five
+        # tool steps spent gathering, latency is the
+        # wall and the deterministic close carries both
+        # figures with hosts.
         if earned_only and not state.get("evidence_steered"):
-            return None
+            tool_steps = sum(
+                1 for s in steps
+                if (s.kind if hasattr(s, "kind")
+                    else s.get("kind")) == "tool")
+            if not (_elapsed_seconds(state) >= 180
+                    or tool_steps >= 5):
+                return None
         hosts, _lines = suffices
         # (v1.0.44) Each host's subject-anchored best
         # figure — never the last figure on the page.
@@ -8757,12 +8775,39 @@ def _held_evidence_candidate(state, earned_only=False):
     structured = _structured_answer_fields(state)
     if not per_url and not structured:
         return None
+    # (v1.0.56, round-41 browser-a) FIELD-COMPLETE
+    # SINGLE PAGE: a page-fact task (figure + census/
+    # estimate year, or a named heading) whose ONE
+    # opened page carries both demanded fields in its
+    # salient lines earns the carried close — browser-a
+    # described the figure instead of carrying it and
+    # parked, because the earning demanded repeats,
+    # stalls or three pages and total_lines >= 2. The
+    # close quotes the evidence lines themselves, so
+    # the finish carries the figure and year, never a
+    # description of them. A page missing a demanded
+    # field earns nothing.
+    held_lines = [ln for _h, lines in per_url.values()
+                  for ln in lines]
+    field_complete = False
+    if per_url and _number_demanded(task):
+        wants_year = bool(re.search(
+            r"\b(year|census|estimate)\b", task, re.I))
+        has_figure = any(re.search(
+            r"\d{1,3}(?:,\d{3})+|\d{5,}", ln)
+            for ln in held_lines)
+        has_year = any(re.search(
+            r"\b(19|20)\d{2}\b", ln)
+            for ln in held_lines)
+        field_complete = has_figure and (
+            has_year or not wants_year)
     total_lines = sum(len(v[1]) for v in per_url.values())
     strong = any(
         re.search(r"\b(?:licen[cs]e|permission is hereby "
                   r"granted)\b", ln, re.I)
         for _h, lines in per_url.values() for ln in lines)
-    if total_lines < 2 and not strong and not structured:
+    if total_lines < 2 and not strong and not structured \
+            and not field_complete:
         return None
     if not earned:
         # (v1.0.39, battery-#2 fix 2) HELD PAGES + STEP
@@ -8816,7 +8861,12 @@ def _held_evidence_candidate(state, earned_only=False):
         # is the step-budget waste verify-b died of.
         structured_earned = bool(structured) \
             and tool_steps >= 6
-        if not structured_earned and not search_heavy \
+        # Field-complete single page earns at three tool
+        # steps or two minutes of wall (browser-a).
+        field_earned = field_complete and (
+            tool_steps >= 3 or elapsed >= 120)
+        if not field_earned and not structured_earned \
+                and not search_heavy \
                 and not (len(per_url) >= 3
                          and tool_steps >= 8) \
                 and not (len(per_url) >= 3

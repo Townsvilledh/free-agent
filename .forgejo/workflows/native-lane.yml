@@ -107,6 +107,18 @@ jobs:
           # 72,128,368; libllama alone 52,492,488).
           echo "native-lane: unstripped sizes"
           wc -c "out/$ABI"/*.so
+          # JNI probe glue (v1.0.56): compiled from the
+          # repo source with the pinned NDK, per ABI,
+          # into the pack — version/self-test only.
+          case "$ABI" in
+            arm64-v8a) TRIPLE=aarch64-linux-android29 ;;
+            armeabi-v7a) TRIPLE=armv7a-linux-androideabi29 ;;
+          esac
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}-clang++" \
+            -shared -fPIC -O2 \
+            -I"$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include" \
+            android/app/src/main/cpp/engine_probe.cpp \
+            -o "out/$ABI/liblille_engine_probe.so"
           STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
           "$STRIP" "out/$ABI"/*.so
           end=$(date +%s)
@@ -114,6 +126,7 @@ jobs:
           ls -la "out/$ABI"
           printf 'abi=%s\nllama=%s\nwhisper=%s\nbuild_seconds=%s\n' "$ABI" "$LLAMA_COMMIT" "$WHISPER_COMMIT" "$((end-start))" > "out/$ABI/EVIDENCE.txt"
           wc -c "out/$ABI"/*.so >> "out/$ABI/EVIDENCE.txt"
+          (cd "out/$ABI" && sha256sum *.so) >> "out/$ABI/EVIDENCE.txt"
           cat "out/$ABI/EVIDENCE.txt"
       - name: Upload engine artifact
         uses: actions/upload-artifact@v3

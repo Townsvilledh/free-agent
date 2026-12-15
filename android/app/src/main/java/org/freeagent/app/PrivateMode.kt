@@ -38,10 +38,14 @@ object PrivateMode {
         "pinned NDK 26.3.11579264, probe built " +
         "arm64-v8a + armeabi-v7a); llama.cpp and " +
         "whisper.cpp source is pinned by exact commit " +
-        "into that job (both MIT) and measured per " +
-        "ABI before any engine enters the APK — JNI " +
-        "glue and phone proof still stand between " +
-        "the measured .so and shipping. Private mode " +
+        "(both MIT), built green both ABIs (run " +
+        "9701564) and measured stripped per ABI. " +
+        "The engine is a per-ABI download pack " +
+        "(arm64 first, consent/space/metered gated, " +
+        "SHA-256 verified, deletable), never in the " +
+        "APK; JNI probe glue rides in the pack and " +
+        "loading it on the phone is unproven. " +
+        "Private mode " +
         "currently routes private content only to " +
         "zero-retention own-key routes or keeps it " +
         "on the phone, and says so. No model is " +
@@ -106,6 +110,7 @@ object PrivateMode {
             .ifEmpty { "none fit this phone yet" }
         return "Private mode: $ENGINE_NOTE Models that " +
             "fit this phone when the engine lands: " +
-            "$names. " + nativeLaneLine()
+            "$names. " + nativeLaneLine() + " " +
+            EnginePack.line()
     }
 }

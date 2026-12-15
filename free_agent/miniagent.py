@@ -40,11 +40,14 @@ ENGINE_NOTE = (
     "9696023 green in the 10-minute cap, pinned NDK "
     "26.3.11579264, probe built arm64-v8a + "
     "armeabi-v7a); llama.cpp and whisper.cpp source "
-    "is now pinned by exact commit into that job "
-    "(both MIT) and measured per ABI before any "
-    "engine enters the APK — JNI glue and phone "
-    "proof still stand between the measured .so and "
-    "shipping. Private mode currently routes private "
+    "is pinned by exact commit (both MIT), built "
+    "green both ABIs (run 9701564) and measured "
+    "stripped per ABI. The engine is a per-ABI "
+    "download pack (arm64 first, consent/space/"
+    "metered gated, SHA-256 verified, deletable), "
+    "never in the APK; JNI probe glue rides in the "
+    "pack and loading it on the phone is unproven. "
+    "Private mode currently routes private "
     "content only to zero-retention own-key routes or "
     "keeps it on the phone, and says so. No model is "
     "bundled; downloads are optional and deletable.")
@@ -161,5 +164,121 @@ def status_line(ram_gb, free_bytes):
             f"{names}. Native lane: separate pinned-NDK "
             "Forgejo job, dispatch-proven green (run "
             "9696023); pinned llama.cpp/whisper.cpp "
-            "source (MIT) building per ABI; vendored "
-            ".so banned; engine not in APK yet.")
+            "source (MIT) built per ABI (run 9701564 "
+            "green both ABIs, stripped measured); "
+            "vendored .so banned; engine not in APK. "
+            + engine_pack_line())
+
+
+# --- Engine download pack (v1.0.56) -------------------
+# Size strategy PROVEN by measurement (run 9701564):
+# stripped engine totals arm64-v8a 8,604,320 B and
+# armeabi-v7a 6,156,196 B; shipping both in the APK
+# adds 14,760,516 B to every download for a feature
+# most installs never enable. So the engine is a
+# per-ABI DOWNLOAD PACK, arm64 first: only the pack
+# matching the phone's ABI is offered, only after
+# explicit consent (space + metered), only when its
+# SHA-256 is pinned in this catalogue, verified before
+# install, deletable in one tap. No .so in the APK, no
+# bundled model. JNI glue is the probe library inside
+# the pack (version/self-test only); loading it and
+# any local-model answer remain phone-unproven until
+# the Galaxy A12 run — nothing here claims otherwise.
+ENGINE_PACK_VERSION = "1.0.56"
+ENGINE_PACK_FILES = (
+    "libggml-base.so", "libggml-cpu.so", "libggml.so",
+    "libllama.so", "libwhisper.so",
+    "liblille_engine_probe.so")
+ENGINE_PACKS = [
+    {"abi": "arm64-v8a", "bytes": 8604320,
+     "url": "https://bitcoin-or-nothing.pages.dev"
+            "/lille/engine/lille-engine-arm64-v8a-"
+            "1.0.56.zip",
+     "sha256": ""},
+    {"abi": "armeabi-v7a", "bytes": 6156196,
+     "url": "https://bitcoin-or-nothing.pages.dev"
+            "/lille/engine/lille-engine-armeabi-v7a-"
+            "1.0.56.zip",
+     "sha256": ""},
+]
+
+
+def engine_pack_for(device_abis):
+    """The pack for this phone, arm64 first, or None."""
+    for pack in ENGINE_PACKS:
+        if pack["abi"] in (device_abis or []):
+            return pack
+    return None
+
+
+def engine_pack_gate(device_abis, free_bytes, metered,
+                     download_consent,
+                     metered_consent=False):
+    """(allowed, line). Every gate must pass: matching
+    ABI, pinned checksum, explicit download consent,
+    free space for pack + install headroom, and
+    separate consent on a metered connection."""
+    pack = engine_pack_for(device_abis)
+    if pack is None:
+        return False, (
+            "No engine pack matches this phone's ABI "
+            f"({', '.join(device_abis or []) or 'unknown'}"
+            "); packs exist for arm64-v8a and "
+            "armeabi-v7a only.")
+    if len(pack["sha256"]) != 64:
+        return False, (
+            f"The {pack['abi']} engine pack checksum is "
+            "not pinned yet, so the download is not "
+            "offered — unverified native code never "
+            "installs.")
+    if not download_consent:
+        return False, (
+            f"Engine pack ({pack['abi']}, "
+            f"{pack['bytes'] // (1024*1024)} MB) needs "
+            "your explicit consent before downloading. "
+            "Optional and deletable; no model is "
+            "bundled and no local answer is claimed "
+            "until the phone proves the engine loads.")
+    need = int(pack["bytes"] * 1.2)
+    if free_bytes < need:
+        return False, (
+            f"Engine pack needs {need // (1024*1024)} MB "
+            f"free; this phone has "
+            f"{free_bytes // (1024*1024)} MB.")
+    if metered and not metered_consent:
+        return False, (
+            "This connection is metered; downloading "
+            f"the {pack['bytes'] // (1024*1024)} MB "
+            "engine pack needs your metered-data "
+            "consent first.")
+    return True, (
+        f"Engine pack {pack['abi']} "
+        f"({pack['bytes'] // (1024*1024)} MB) may "
+        "download; its SHA-256 is verified before "
+        "install and it can be deleted any time.")
+
+
+def engine_pack_verify(pack, sha256_hex):
+    """Checksum gate: exact pinned match or refusal."""
+    return bool(pack) and len(pack.get("sha256", "")) == 64 \
+        and (sha256_hex or "").lower() == pack["sha256"]
+
+
+def engine_pack_line():
+    packs = "; ".join(
+        f"{p['abi']} {p['bytes'] // (1024*1024)} MB"
+        + (" checksum pinned" if len(p["sha256"]) == 64
+           else " checksum not yet pinned")
+        for p in ENGINE_PACKS)
+    return (
+        "Engine download pack (per-ABI, arm64 first, "
+        f"consent + space + metered gated, deletable, "
+        f"SHA-256 verified before install): {packs}. "
+        "Measured stripped (run 9701564); both ABIs in "
+        "the APK would add 14,760,516 bytes to every "
+        "download, so no engine .so ships in the APK. "
+        "JNI probe glue (version/self-test only) rides "
+        "in the pack; loading it on the Galaxy A12 is "
+        "phone-unproven and no local model answer is "
+        "claimed.")
