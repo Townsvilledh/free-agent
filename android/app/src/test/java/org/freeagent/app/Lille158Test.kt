@@ -39,4 +39,31 @@ class Lille158Test {
             byId["qwen2.5-0.5b-q4"]!!.bytes)
         assertFalse(PrivateMode.ENGINE_SHIPPED)
     }
+
+
+    @Test
+    fun fiveConcurrentBrowserPagesProgress() {
+        // A12-class reading that used to cap at 2.
+        assertTrue(BrowserResources.capacity(400, false, 0).pages >= 5)
+        assertTrue(BrowserResources.capacity(1200, false, 0).pages >= 8)
+        val gate = TaskGate {
+            BrowserResources.capacity(400, false, 0)
+        }
+        val lanes = mutableSetOf<Int>()
+        for (i in 1..5) {
+            assertTrue(gate.tryAcquire("job-$i", true))
+            val lane = gate.acquireLane("job-$i")
+            assertNotNull(lane)
+            lanes.add(lane!!)
+        }
+        assertEquals(5, lanes.size)
+        assertEquals(5, gate.drivingOwners().size)
+        // Parked job releases its driving slot.
+        gate.release("job-1", reserveLane = true)
+        assertEquals(4, gate.drivingOwners().size)
+        assertTrue(gate.isDormant(gate.laneOf("job-1")!!))
+        // Identity separation per jar intact.
+        assertTrue(BrowserPanel.queuedObservation("x")
+            .contains("never a failure"))
+    }
 }

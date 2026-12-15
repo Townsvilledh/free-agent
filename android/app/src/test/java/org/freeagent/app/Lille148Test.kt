@@ -113,13 +113,13 @@ class Lille148Test {
     @Test
     fun resourceBoundNamesItsReason() {
         val tight = BrowserResources.capacity(280, true, 0)
-        assertEquals(1, tight.pages)
+        assertEquals(3, tight.pages)  // 1.0.58 floor
         assertTrue(tight.reason!!.contains("memory"))
         val healthy = BrowserResources.capacity(1200, false, 0)
         assertTrue(healthy.pages >= 4)
         assertNull(healthy.reason)
         val hot = BrowserResources.capacity(1200, false, 3)
-        assertEquals(2, hot.pages)
+        assertEquals(5, hot.pages)  // 1.0.58 thermal floor
         assertTrue(hot.reason!!.contains("hot"))
         // Panel line carries the reason, not "busy".
         val line = BrowserPanel.waitingLine(
@@ -136,14 +136,14 @@ class Lille148Test {
         val gate = TaskGate {
             BrowserResources.capacity(300, true, 0)
         }
-        for (id in listOf("p1", "p2")) {
+        for (id in listOf("p1", "p2", "p3", "p4")) {
             gate.tryAcquire(id, true)
             gate.acquireLane(id)
             gate.release(id, reserveLane = true)
         }
-        // Capacity 1: oldest dormant tab evicted.
+        // Capacity 3: oldest dormant tab evicted.
         assertNull(gate.laneOf("p1"))
-        assertNotNull(gate.laneOf("p2"))
+        assertNotNull(gate.laneOf("p4"))
         assertEquals(1, gate.drainEvictions().size)
     }
 

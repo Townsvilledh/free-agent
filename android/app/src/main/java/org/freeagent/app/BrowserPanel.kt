@@ -111,7 +111,9 @@ object BrowserPanel {
             "the page has not changed. Do your " +
             "non-browser steps meanwhile (web_search, " +
             "read_note, write_note, plan_note, memory), " +
-            "then retry the browser step. Do not claim " +
+            "then retry the browser step — queuing is " +
+            "never a failure and never a reason to " +
+            "finish or give up. Do not claim " +
             "anything from a page you have not opened."
     }
 

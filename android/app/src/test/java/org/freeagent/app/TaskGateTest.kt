@@ -76,8 +76,11 @@ class TaskGateTest {
         val gate = TaskGate {
             BrowserResources.capacity(300, true, 0)
         }
-        gate.tryAcquire("a", needsBrowser = true)
-        assertNotNull(gate.acquireLane("a"))
+        // 1.0.58 floor is 3 even tight: fill all three.
+        for (id in listOf("a", "b", "d")) {
+            gate.tryAcquire(id, needsBrowser = true)
+            assertNotNull(gate.acquireLane(id))
+        }
         assertTrue(gate.tryAcquire("c", needsBrowser = true))
         assertTrue(gate.isRunning("c"))
         assertNull(gate.acquireLane("c"))

@@ -284,6 +284,20 @@ class LongPressCopyTest(unittest.TestCase):
         self.assertIn("holder.box.isLongClickable", adapter)
 
 
+class BrowserMultitaskTest(unittest.TestCase):
+    def test_five_to_ten_concurrent(self):
+        res = read("android/app/src/main/java/org/"
+                   "freeagent/app/BrowserResources.kt")
+        self.assertIn("availMemMb >= 300 -> 5", res)
+        self.assertIn("availMemMb >= 900 -> 10", res)
+        gate = read("android/app/src/main/java/org/"
+                    "freeagent/app/TaskGate.kt")
+        self.assertIn("MAX_RUNNING = 10", gate)
+        panel = read("android/app/src/main/java/org/"
+                     "freeagent/app/BrowserPanel.kt")
+        self.assertIn("never a failure", panel)
+
+
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")

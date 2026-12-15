@@ -51,36 +51,46 @@ object BrowserResources {
         lowMemory: Boolean,
         thermal: Int
     ): Capacity {
-        if (lowMemory || availMemMb < 350) {
-            return Capacity(
-                1,
-                "the phone's memory is tight right " +
-                    "now (${availMemMb}MB free), so " +
-                    "extra browser pages queue until " +
-                    "it eases"
-            )
-        }
+        // Ethuram phone verdict 15 Dec: max ~2 jobs
+        // browsing, third FAILED. Diagnosis: the old
+        // table budgeted ~180MB/page against availMem
+        // (which excludes reclaimable cache), so a
+        // healthy 4GB A12 reading 350-550MB landed
+        // cap 2 — an artificial bound dressed as
+        // resources. Driving pages are mostly idle
+        // between steps and dormant tabs are paused
+        // (WebView.onPause), so the honest budget is
+        // far lighter: floor 5 concurrent pages on
+        // this class of phone, up to 10 with real
+        // headroom, queue only at a genuine limit.
         var pages = when {
-            availMemMb >= 1100 -> 5
-            availMemMb >= 800 -> 4
-            availMemMb >= 550 -> 3
-            else -> 2
+            availMemMb >= 900 -> 10
+            availMemMb >= 650 -> 8
+            availMemMb >= 450 -> 6
+            availMemMb >= 300 -> 5
+            availMemMb >= 200 -> 4
+            else -> 3
         }
         var reason: String? = null
-        if (thermal >= THERMAL_SEVERE && pages > 2) {
-            pages = 2
+        if (lowMemory) {
+            pages = minOf(pages, 3)
+            reason = "the phone's memory is tight right " +
+                "now (${availMemMb}MB free), so extra " +
+                "browser pages queue until it eases"
+        }
+        if (thermal >= THERMAL_SEVERE && pages > 5) {
+            pages = 5
             reason = "the phone is running hot, so " +
-                "extra browser pages queue until it " +
-                "cools"
-        } else if (pages <= 2) {
-            reason = "the phone has ${availMemMb}MB " +
-                "of memory free, so extra browser " +
-                "pages queue until more frees up"
+                "extra browser pages queue until it cools"
+        } else if (pages <= 4 && reason == null) {
+            reason = "the phone has ${availMemMb}MB of " +
+                "memory free, so extra browser pages " +
+                "queue until more frees up"
         }
         return Capacity(pages, reason)
     }
 
     /** No reading yet (probe not installed): a
      *  healthy-phone default, never a single lane. */
-    val DEFAULT = Capacity(4, null)
+    val DEFAULT = Capacity(6, null)
 }

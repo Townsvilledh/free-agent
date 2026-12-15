@@ -72,11 +72,11 @@ class TaskGate(
         /** Concurrent task runs. Threads are cheap
          *  and the brain lane paces model calls; this
          *  bounds runaway admission, not browsing. */
-        const val MAX_RUNNING = 6
+        const val MAX_RUNNING = 10
 
         /** Legacy name: the healthy-phone default
          *  page capacity, no longer a fixed pool. */
-        const val MAX_LANES = 4
+        const val MAX_LANES = 6
 
         /** The process-wide gate the workers admit through. */
         val shared = TaskGate()
