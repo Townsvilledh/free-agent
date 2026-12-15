@@ -90,7 +90,8 @@ jobs:
               -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
               -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF \
               -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF \
-              -DGGML_NATIVE=OFF
+              -DGGML_NATIVE=OFF \
+              $( [ "$ABI" = "armeabi-v7a" ] && echo "-DGGML_LLAMAFILE=OFF" )
             # Library targets only: the llama app
             # target fails on build-info.h (run
             # 9700940) and no executable is wanted.
@@ -101,6 +102,13 @@ jobs:
             fi
             find "build-$src" -name "*.so" -exec cp -v {} "out/$ABI/" \;
           done
+          # Stripped size is the APK-relevant measure
+          # (run 9701168 arm64 unstripped total
+          # 72,128,368; libllama alone 52,492,488).
+          echo "native-lane: unstripped sizes"
+          wc -c "out/$ABI"/*.so
+          STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          "$STRIP" "out/$ABI"/*.so
           end=$(date +%s)
           echo "native-lane: $ABI build seconds $((end-start))"
           ls -la "out/$ABI"
