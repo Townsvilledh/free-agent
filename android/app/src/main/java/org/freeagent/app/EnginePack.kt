@@ -41,14 +41,16 @@ object EnginePack {
         "liblille_engine_probe.so",
         "liblille_engine_inference.so")
     val PACKS = listOf(
-        Pack("arm64-v8a", 3265056L,
+        Pack("arm64-v8a", 3283849L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-arm64-v8a-" +
-            "1.0.57.zip", ""),
-        Pack("armeabi-v7a", 2958134L,
+            "1.0.57.zip",
+            "10e6dd96a548c98b88132ccd0ae9ebde8a16b94fc3a4b389117c44128491303e"),
+        Pack("armeabi-v7a", 2963849L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-armeabi-v7a-" +
-            "1.0.57.zip", ""))
+            "1.0.57.zip",
+            "462e4fc390b8c7fe6605efbd93dde05f5a5f3fb578312db99ee40b2460a95c95"))
 
     fun packFor(deviceAbis: List<String>): Pack? =
         PACKS.firstOrNull { it.abi in deviceAbis }

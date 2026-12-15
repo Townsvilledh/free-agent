@@ -19,8 +19,8 @@ class Lille156Test {
         assertNull(EnginePack.packFor(listOf("x86_64")))
         val sizes = EnginePack.PACKS.associate {
             it.abi to it.bytes }
-        assertEquals(3265056L, sizes["arm64-v8a"])
-        assertEquals(2958134L, sizes["armeabi-v7a"])
+        assertEquals(3283849L, sizes["arm64-v8a"])
+        assertEquals(2963849L, sizes["armeabi-v7a"])
     }
 
     @Test fun gates() {

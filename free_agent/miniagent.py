@@ -275,16 +275,16 @@ ENGINE_PACK_FILES = (
     "liblille_engine_probe.so",
     "liblille_engine_inference.so")
 ENGINE_PACKS = [
-    {"abi": "arm64-v8a", "bytes": 3265056,
+    {"abi": "arm64-v8a", "bytes": 3283849,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-arm64-v8a-"
             "1.0.57.zip",
-     "sha256": ""},
-    {"abi": "armeabi-v7a", "bytes": 2958134,
+     "sha256": "10e6dd96a548c98b88132ccd0ae9ebde8a16b94fc3a4b389117c44128491303e"},
+    {"abi": "armeabi-v7a", "bytes": 2963849,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-armeabi-v7a-"
             "1.0.57.zip",
-     "sha256": ""},
+     "sha256": "462e4fc390b8c7fe6605efbd93dde05f5a5f3fb578312db99ee40b2460a95c95"},
 ]
 
 
