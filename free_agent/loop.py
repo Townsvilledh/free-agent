@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply (parallel URLs; never dependent click/type). Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else labelled snippet, close early. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code: file + test result in words. Page-fact: open named page directly.
+- Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply (parallel URLs; never dependent click/type). Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else labelled snippet, close early. First principles, own mind: reason from this task's actual constraints, evidence and tradeoffs; original considered output only — no generic/template filler, stock structure or off-the-top advice; name why each choice fits these constraints and what it costs/risks. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code: file + test result in words. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -6698,6 +6698,72 @@ def _version_label_defect(state, summary):
     return bad[0], stripped
 
 
+_TEMPLATE_MARKERS = (
+    "in today's fast-paced", "in todays fast-paced",
+    "it's important to note", "it is important to note",
+    "game-changer", "game changer", "delve into",
+    "tapestry", "unlock the potential", "unlock your potential",
+    "robust solution", "seamless experience",
+    "cutting-edge", "revolutionize", "revolutionise",
+    "elevate your", "take it to the next level",
+    "take your", "to the next level", "leverage synergies",
+    "synergy", "holistic approach", "best practices",
+    "in conclusion", "furthermore", "moreover",
+    "when it comes to", "at the end of the day",
+    "think outside the box", "low-hanging fruit",
+    "move the needle", "world-class", "state-of-the-art",
+)
+_OPEN_ENDED_RE = re.compile(
+    r"\b(design|plan|planning|advise|advice|recommend|"
+    r"strategy|propose|proposal|how should|create a|"
+    r"write a post|draft|programme|program|system for|"
+    r"approach)\b", re.I)
+_REASONING_RE = re.compile(
+    r"\b(because|trade-?off|constraint|instead|"
+    r"rather than|risk|costs?|therefore|so that|"
+    r"depends|limit|budget|fails? if|only if|"
+    r"in exchange|downside|upside)\b", re.I)
+_STOP = set("the a an and or for with without your you "
+            "this that from into over under should would "
+            "could their there these those about which "
+            "while where when what will have has had "
+            "been being them they then than more most "
+            "such only also each other".split())
+
+def _generic_filler_defect(state, summary):
+    """Ethuram law 2026-12-15: no generic replies, no
+    generic thinking. Open-ended design/advice/planning/
+    creative finishes must show first-principles,
+    task-specific reasoning: template-marker density,
+    task-anchor grounding and tradeoff/constraint
+    reasoning are checked structurally. Returns a
+    defect string or None."""
+    task = state.get("task_text") or ""
+    text = summary or ""
+    if len(text) < 280 or not _OPEN_ENDED_RE.search(task):
+        return None
+    low = text.lower()
+    markers = [m for m in _TEMPLATE_MARKERS if m in low]
+    anchors = {w for w in re.findall(r"[a-z][a-z-]{4,}", task.lower())
+               if w not in _STOP}
+    grounded = {w for w in anchors if w in low}
+    reasoning = len(_REASONING_RE.findall(text))
+    digits = len(re.findall(r"\d", text))
+    if len(markers) >= 3:
+        return ("generic template filler (" +
+                ", ".join(markers[:3]) + ")")
+    if markers and len(grounded) < 3:
+        return ("template phrasing (" + markers[0] +
+                ") with almost no task-specific grounding")
+    if len(grounded) < 2 and reasoning == 0 and digits == 0:
+        return ("ungrounded stock structure: no task "
+                "anchors, constraints, tradeoffs or figures")
+    if reasoning == 0 and len(text) > 900 and digits == 0:
+        return ("no first-principles reasoning: no "
+                "constraint, tradeoff, cost or risk named")
+    return None
+
+
 def _selfimprove_finish_defect(state, summary):
     """Off-topic / ungrounded self-improve finish defect
     (v1.0.57, round-42 probe): canonical B markers must
@@ -11732,6 +11798,15 @@ class TaskLoop:
                     f"{label} that neither the task nor "
                     "your sources state — remove the "
                     "invented label, then finish."), None, None
+        generic = _generic_filler_defect(state, summary)
+        if generic and not deterministic:
+            return (f"your finish is generic — {generic}. "
+                    "Reason from first principles about "
+                    "THIS task: its actual constraints, "
+                    "evidence and tradeoffs, in your own "
+                    "mind; original considered output, "
+                    "no template filler or stock "
+                    "structure. Rewrite, then finish."), None, None
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
             # (v1.0.46, round-31 contradiction-bounce

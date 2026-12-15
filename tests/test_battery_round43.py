@@ -208,6 +208,60 @@ class PauseAndLabelTest(unittest.TestCase):
         self.assertIn("planning deliverable reply", src)
 
 
+class GenericLawTest(unittest.TestCase):
+    TASK = ("Design a customer retention system for a "
+            "one-person phone repair kiosk in Lagos "
+            "with a monthly budget and customers "
+            "without smartphones")
+
+    def test_template_filler_bounced_novel_task(self):
+        generic = ("In today's fast-paced world, it is "
+                   "important to note that a robust "
+                   "solution and seamless experience are "
+                   "a game-changer. Furthermore, leverage "
+                   "synergies and best practices to "
+                   "unlock the potential. " * 3)
+        self.assertIsNotNone(loop._generic_filler_defect(
+            {"task_text": self.TASK}, generic))
+
+    def test_ungrounded_stock_bounced(self):
+        stock = ("First, understand your audience. "
+                 "Second, set clear goals. Third, create "
+                 "engaging content and measure results "
+                 "regularly, adjusting as needed to "
+                 "improve outcomes over time for "
+                 "everyone involved in the process. " * 3)
+        self.assertIsNotNone(loop._generic_filler_defect(
+            {"task_text": self.TASK}, stock))
+
+    def test_first_principles_specific_passes(self):
+        specific = (
+            "Because customers arrive by foot and "
+            "cannot receive app notifications, keep a "
+            "paper repair card stamped at pickup: it "
+            "costs almost nothing against the monthly "
+            "budget, instead of SMS credits that fail "
+            "when numbers change. Tradeoff: cards get "
+            "lost, so the kiosk ledger copies phone "
+            "model and repair date; risk is queue time, "
+            "limited by stamping only after payment. "
+            "Customers without smartphones in Lagos "
+            "get a free screen-clean on the third "
+            "visit, costing minutes rather than cash. "
+            * 2)
+        self.assertIsNone(loop._generic_filler_defect(
+            {"task_text": self.TASK}, specific))
+
+    def test_non_open_ended_untouched_and_prompt(self):
+        self.assertIsNone(loop._generic_filler_defect(
+            {"task_text": "Total prices in items.csv"},
+            "game-changer robust solution " * 30))
+        self.assertIn("First principles, own mind",
+                      loop.SYSTEM_PROMPT)
+        self.assertIn("no generic/template filler",
+                      loop.SYSTEM_PROMPT)
+
+
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")
