@@ -262,6 +262,28 @@ class GenericLawTest(unittest.TestCase):
                       loop.SYSTEM_PROMPT)
 
 
+class LongPressCopyTest(unittest.TestCase):
+    def test_copy_restored_on_recycled_rows(self):
+        main = read("android/app/src/main/java/org/"
+                    "freeagent/app/MainActivity.kt")
+        adapter = read("android/app/src/main/java/org/"
+                       "freeagent/app/TranscriptAdapter.kt")
+        # movement method only with a real link span
+        self.assertIn("URLSpan::class.java", main)
+        self.assertIn("bubble.isLongClickable = true", main)
+        # default long-press copies exact shown text
+        self.assertIn('ClipData.newPlainText('
+                      '"Lille message", text)', main)
+        # full menu still overwrites: Reply/Copy/Speak/Share
+        self.assertIn("showMessageMenu(chatId, index", main)
+        self.assertIn("attachLiveMenu(chatId, bubble)", main)
+        # recycled row forwards long-press, rebound per bind
+        self.assertIn("holder.box.setOnLongClickListener",
+                      adapter)
+        self.assertIn("view.performLongClick()", adapter)
+        self.assertIn("holder.box.isLongClickable", adapter)
+
+
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")

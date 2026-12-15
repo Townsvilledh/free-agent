@@ -70,6 +70,18 @@ class TranscriptAdapter :
             FrameLayout.LayoutParams.WRAP_CONTENT)
         view.layoutParams = frame
         holder.box.addView(view)
+        // Long-press survives recycling + covers the
+        // whole row (Ethuram copy defect, 15 Dec):
+        // the recycled container forwards long-press
+        // to the bound bubble's own handler, rebound
+        // on every bind so it always acts on the
+        // message currently in the row.
+        holder.box.isLongClickable = view.isLongClickable
+        holder.box.setOnLongClickListener {
+            if (view.isLongClickable) {
+                view.performLongClick()
+            } else false
+        }
     }
 
     override fun onViewRecycled(holder: Holder) {

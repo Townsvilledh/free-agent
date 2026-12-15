@@ -5201,8 +5201,39 @@ class MainActivity : AppCompatActivity() {
         android.text.util.Linkify.addLinks(
             bubble, android.text.util.Linkify.WEB_URLS
         )
-        bubble.movementMethod =
-            android.text.method.LinkMovementMethod.getInstance()
+        // Long-press copy defect (Ethuram, 15 Dec): a
+        // LinkMovementMethod on EVERY bubble swallows
+        // the touch sequence on link-free replies, so
+        // long-press never fired and copy was gone.
+        // Movement method only when a real link span
+        // exists; every bubble is long-clickable.
+        val hasLink = (bubble.text as? android.text.Spanned)
+            ?.getSpans(0, bubble.text.length,
+                android.text.style.URLSpan::class.java)
+            ?.isNotEmpty() == true
+        if (hasLink) {
+            bubble.movementMethod =
+                android.text.method.LinkMovementMethod
+                    .getInstance()
+        }
+        bubble.isLongClickable = true
+        // Default long-press on EVERY bubble: copy the
+        // exact shown text. renderChat/live paths
+        // overwrite with the full message menu
+        // (Reply/Copy/Speak/Share + reactions).
+        bubble.setOnLongClickListener {
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
+            cm.setPrimaryClip(
+                ClipData.newPlainText("Lille message", text)
+            )
+            Toast.makeText(
+                this@MainActivity, "Copied",
+                Toast.LENGTH_SHORT
+            ).show()
+            true
+        }
         bubble.setLinkTextColor(
             Color.parseColor("#FFB25E")
         )
