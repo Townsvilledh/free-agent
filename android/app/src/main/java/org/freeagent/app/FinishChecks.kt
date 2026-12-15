@@ -672,7 +672,7 @@ object FinishChecks {
         """deployed|output|result|passed|failed|""" +
         """error|found|measured|counted)\b)""",
         RegexOption.IGNORE_CASE)
-    private val STOP_WORDS = setOf(
+    private val TECH_STOP_WORDS = setOf(
         "the", "a", "an", "and", "or", "for", "with",
         "without", "your", "you", "this", "that", "from",
         "into", "over", "under", "should", "would",
@@ -746,7 +746,7 @@ object FinishChecks {
         if (realProduced.isNotEmpty()) return null
         fun words(t: String) = Regex("""[a-z][a-z-]{3,}""")
             .findAll(t.lowercase()).map { it.value }
-            .filter { it !in STOP_WORDS }.toSet()
+            .filter { it !in TECH_STOP_WORDS }.toSet()
         val taskWords = words(task)
         val textWords = words(summary)
         val echo = taskWords.intersect(textWords).size
