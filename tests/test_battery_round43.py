@@ -260,6 +260,13 @@ class GenericLawTest(unittest.TestCase):
                       loop.SYSTEM_PROMPT)
         self.assertIn("no generic/template filler",
                       loop.SYSTEM_PROMPT)
+        # Prompt diet guard: the generic-law sentence
+        # pushed SYSTEM_PROMPT to 7002 chars, crossing
+        # the history-compaction threshold early enough
+        # to stub denial/deliverable observations
+        # (round6 unknown-tool + round9 summary-b
+        # local failures, 2026-12-15). Keep headroom.
+        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 6750)
 
 
 class LongPressCopyTest(unittest.TestCase):
