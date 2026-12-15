@@ -313,5 +313,93 @@ class VersionTest(unittest.TestCase):
         self.assertIn("| 100 |", read("PARITY.md"))
 
 
+class RouteHangTest(unittest.TestCase):
+    """Ethuram phone defect 2026-12-15 17:00 WAT:
+    stuck waiting/thinking 17+ min. Per-route overall
+    deadlines, invisible fallback, bounded walk,
+    shortest-cooldown exhaustion, live status facts."""
+
+    def _router(self, raw, providers=None):
+        from free_agent.config import Config, ProviderCfg
+        from free_agent.router import Router
+        cfg = Config()
+        cfg.providers = providers or [
+            ProviderCfg("keyless-a", "https://a.invalid",
+                        "", ["m"], keyless=True,
+                        cooldown_seconds=30),
+            ProviderCfg("keyless-b", "https://b.invalid",
+                        "", ["m"], keyless=True,
+                        cooldown_seconds=90),
+        ]
+        r = Router(cfg, transport=lambda p, m: (0, ""))
+        r.raw_transport = raw
+        r.route_timeout_seconds = 0.3
+        r.sleeper = lambda secs: None
+        return r
+
+    def test_hung_route_falls_through_bounded(self):
+        def raw(provider, messages, tools=None):
+            if provider.name == "keyless-a":
+                time.sleep(5)  # hung route, no byte ever
+                return 200, {"content": "late"}, None
+            return 200, {"content": "served"}, None
+        r = self._router(raw)
+        start = time.time()
+        out = r.complete([{"role": "user", "content": "hi"}])
+        self.assertLess(time.time() - start, 3)
+        self.assertEqual(
+            out["message"]["content"], "served")
+
+    def test_slow_drip_route_cut(self):
+        def raw(provider, messages, tools=None):
+            if provider.name == "keyless-a":
+                for _ in range(50):
+                    time.sleep(0.1)  # drip resets inactivity
+                return 200, {"content": "drip"}, None
+            return 200, {"content": "served"}, None
+        r = self._router(raw)
+        start = time.time()
+        out = r.complete([{"role": "user", "content": "hi"}])
+        self.assertLess(time.time() - start, 3)
+        self.assertEqual(
+            out["message"]["content"], "served")
+
+    def test_exhaustion_queues_shortest_cooldown(self):
+        def raw(provider, messages, tools=None):
+            return 429, None, None
+        r = self._router(raw)
+        r.route_wait_budget = 0  # do not wait in-run
+        before = time.time()
+        out = r.complete([{"role": "user", "content": "hi"}])
+        self.assertTrue(out.get("queued"))
+        # Shortest cooldown (30s route) binds, not 90s.
+        self.assertLess(out["retry_at"] - before, 60)
+        self.assertNotIn("keyless", out["text"])
+
+    def test_route_status_tool_grounded(self):
+        from free_agent import tasktools
+        names = tasktools.task_tool_names(
+            "Explain the route-hang discipline; "
+            "use your route status tool.")
+        self.assertIn("route_status", names)
+        out = tasktools.HANDLERS["route_status"]("/tmp", {})
+        self.assertIn("45 seconds", out)
+        self.assertIn("shortest rest", out)
+        self.assertIn("last moved", out)
+        self.assertIn("never silent", out)
+
+    def test_android_deadlines_wired(self):
+        main = read("android/app/src/main/java/org/"
+                    "freeagent/app/MainActivity.kt")
+        self.assertIn("callTimeout(", main)
+        self.assertIn("startReplyWatchdog", main)
+        self.assertIn("shortestWakeMs", main)
+        self.assertNotIn("Waiting on a route", main)
+        runner = read("android/app/src/main/java/org/"
+                      "freeagent/app/TaskRunner.kt")
+        self.assertIn("TASK_WALK_BUDGET_MS", runner)
+        self.assertIn("HORDE_ROUTE_MS", runner)
+
+
 if __name__ == "__main__":
     unittest.main()

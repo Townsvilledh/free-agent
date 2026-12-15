@@ -441,6 +441,10 @@ TOOL_SCHEMAS = [
         "description": "Report canonical self-improvement slice B honestly: failure shapes distil locally into candidate anti-skills, held-out gate to promote, poison quarantines, money/security advisory-only never auto-promote. Quote this, never paraphrase from memory.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "route_status",
+        "description": "Report route-hang discipline honestly: per-attempt overall deadlines, invisible fallback, bounded reply walk, shortest-cooldown wake, live status in work terms. No route names or errors on the surface.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -1006,6 +1010,10 @@ def _h_self_improve_status(task_dir, args):
     return ("SELF_IMPROVE_STATUS: "
             + selfimprove.description())
 
+def _h_route_status(task_dir, args):
+    from . import routefacts
+    return "ROUTE_STATUS: " + routefacts.description()
+
 def _h_steering_status(task_dir, args):
     from . import steering
     return "STEERING_STATUS: " + steering.description()
@@ -1044,6 +1052,7 @@ STEER_TOOLS = ("steering_status",)
 MANIFEST_TOOLS = ("manifest_status",)
 TRANSCRIPT_TOOLS = ("transcript_status",)
 SELFIMPROVE_TOOLS = ("self_improve_status",)
+ROUTE_TOOLS = ("route_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -1083,6 +1092,7 @@ _TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is r
 _TASK_MANIFEST_SIGNAL = _re.compile(r"manifest|play protect|notification listener|sensitive declaration")
 _TASK_TRANSCRIPT_SIGNAL = _re.compile(r"transcript|recyclerview|long chat|chat scroll|scroll.*chat")
 _TASK_SELFIMPROVE_SIGNAL = _re.compile(r"learn from a failed|self[- ]improv|anti[- ]skill|what gets distilled|never auto[- ]promot")
+_TASK_ROUTE_SIGNAL = _re.compile(r"route[- ]hang|stuck.*thinking|waiting route|hung route|route.*deadline|route_status")
 
 
 def task_tool_names(task_text):
@@ -1130,6 +1140,8 @@ def task_tool_names(task_text):
         names += TRANSCRIPT_TOOLS
     if _TASK_SELFIMPROVE_SIGNAL.search(hay):
         names += SELFIMPROVE_TOOLS
+    if _TASK_ROUTE_SIGNAL.search(hay):
+        names += ROUTE_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1229,6 +1241,7 @@ HANDLERS = {
     "manifest_status": _h_manifest_status,
     "transcript_status": _h_transcript_status,
     "self_improve_status": _h_self_improve_status,
+    "route_status": _h_route_status,
 }
 
 def execute(name, args, task_dir):

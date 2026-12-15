@@ -2774,7 +2774,9 @@ class TaskRunner(private val context: Context) {
      *  keyless route. Returns {http, content?, retryAfterSec?};
      *  throws IOException on transport failure. */
     private fun callOpenAi(
-        url: String, model: String, key: String?, messages: JSONArray
+        url: String, model: String, key: String?,
+        messages: JSONArray,
+        timeoutMs: Long = RouteDeadline.KEYLESS_ROUTE_MS
     ): JSONObject {
         val body = JSONObject().put("model", model).put("messages", messages)
         if (url.contains("openrouter")) {
@@ -2785,7 +2787,14 @@ class TaskRunner(private val context: Context) {
             .url(url)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
         if (!key.isNullOrEmpty()) builder.header("Authorization", "Bearer $key")
-        client.newCall(builder.build()).execute().use { response ->
+        // Overall per-route deadline (v1.0.58 route-hang
+        // fix): callTimeout caps connect + headers + a
+        // slow-drip body whole; readTimeout alone capped
+        // only inactivity and a drip hung the step.
+        val bounded = client.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        bounded.newCall(builder.build()).execute().use { response ->
             val out = JSONObject().put("http", response.code)
             response.header("Retry-After")?.toLongOrNull()?.let {
                 out.put("retryAfterSec", it)
@@ -2802,9 +2811,12 @@ class TaskRunner(private val context: Context) {
 
     /** Route 2 — AI Horde (keyless, slow community queue):
      *  the conversation flattened into one prompt, submitted
-     *  with the service's public anonymous key, polled with
-     *  a bounded wait (~3 min — a task step may wait, but
-     *  not forever; on expiry the chain falls through).
+     *  with the service's public anonymous key, polled
+     *  inside ONE overall deadline (submit + polls,
+     *  RouteDeadline.HORDE_ROUTE_MS — v1.0.58: the old
+     *  18 polls plus unbounded-drip poll reads could
+     *  hold a step far past its nominal ~3 min; on
+     *  expiry the chain falls through at once).
      *  Same result shape as callOpenAi; http 0 when the job
      *  faulted or the wait expired. */
     private fun callHorde(messages: JSONArray): JSONObject {
@@ -2835,8 +2847,19 @@ class TaskRunner(private val context: Context) {
             .header("Client-Agent", "lille-android:0.12.1:free-agent")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
+        val deadline = System.currentTimeMillis() +
+            RouteDeadline.HORDE_ROUTE_MS
+        fun boundedClient(): OkHttpClient =
+            client.newBuilder()
+                .callTimeout(
+                    RouteDeadline.remainingMs(
+                        deadline, System.currentTimeMillis()
+                    ).coerceAtLeast(1_000L),
+                    TimeUnit.MILLISECONDS
+                )
+                .build()
         val jobId: String
-        client.newCall(submit).execute().use { response ->
+        boundedClient().newCall(submit).execute().use { response ->
             if (response.code !in 200..299) {
                 val out = JSONObject().put("http", response.code)
                 response.header("Retry-After")?.toLongOrNull()?.let {
@@ -2848,15 +2871,29 @@ class TaskRunner(private val context: Context) {
                 .optString("id", "")
         }
         if (jobId.isEmpty()) return JSONObject().put("http", 0)
-        repeat(18) {
-            Thread.sleep(10_000)
+        while (!RouteDeadline.expired(
+                deadline, System.currentTimeMillis()
+            )
+        ) {
+            Thread.sleep(
+                minOf(
+                    10_000L,
+                    RouteDeadline.remainingMs(
+                        deadline, System.currentTimeMillis()
+                    )
+                )
+            )
+            if (RouteDeadline.expired(
+                    deadline, System.currentTimeMillis()
+                )
+            ) break
             try {
                 val poll = Request.Builder()
                     .url("https://stablehorde.net/api/v2/generate/text/status/$jobId")
                     .header("apikey", "0000000000")
                     .header("Client-Agent", "lille-android:0.12.1:free-agent")
                     .build()
-                client.newCall(poll).execute().use { response ->
+                boundedClient().newCall(poll).execute().use { response ->
                     if (response.code == 200) {
                         val data = JSONObject(response.body?.string() ?: "{}")
                         if (data.optBoolean("faulted")) {
@@ -2921,6 +2958,12 @@ class TaskRunner(private val context: Context) {
      *  that same restMs, so the runner waits exactly until
      *  the first route frees up and no longer. */
     private fun callModel(id: String, messages: JSONArray): JSONObject {
+        val walkStartedAt = System.currentTimeMillis()
+        store.update(id) {
+            it.put("brainStartedAt", walkStartedAt)
+            it.put("lastMovementAt", walkStartedAt)
+            it.put("brainPhase", "waiting for an answer")
+        }
         var rateLimit: JSONObject? = null
         var lastFailure: JSONObject? = null
         var lastIo: IOException? = null
@@ -2954,9 +2997,29 @@ class TaskRunner(private val context: Context) {
                 bindingWaits.add(blockedWait)
                 return null
             }
+            if (attempted > 0 && RouteDeadline.expired(
+                    walkStartedAt +
+                        RouteDeadline.TASK_WALK_BUDGET_MS,
+                    System.currentTimeMillis()
+                )
+            ) {
+                // Walk budget spent: park with the
+                // shortest-cooldown wake instead of
+                // hanging inside this call. Untried
+                // routes lead the next walk (the tried
+                // ones are resting or pacing).
+                bindingWaits.add(30_000L)
+                return null
+            }
             attempted += 1
             lastCallAt.put(routeName, now)
             persistRouteState()
+            store.update(id) {
+                it.put(
+                    "lastMovementAt",
+                    System.currentTimeMillis()
+                )
+            }
             val r = try {
                 call()
             } catch (e: IOException) {
@@ -3013,7 +3076,8 @@ class TaskRunner(private val context: Context) {
                 attempt(route.key) {
                     callOpenAi(
                         base.trimEnd('/') + "/chat/completions",
-                        model, null, messages
+                        model, null, messages,
+                        RouteDeadline.OWN_KEY_ROUTE_MS
                     )
                 }?.let { return it }
                 continue
@@ -3034,22 +3098,30 @@ class TaskRunner(private val context: Context) {
                 callOpenAi(
                     OwnKeyRoutes.chatUrl(spec, customBase),
                     OwnKeyRoutes.chatModel(spec, customModel),
-                    key, messages
+                    key, messages,
+                    RouteDeadline.OWN_KEY_ROUTE_MS
                 )
             }?.let { return it }
         }
         // The keyless fallback (OWN KEYS LEAD: walked only
         // after every present own-key route has had its
         // attempt — or first, when no key is saved at all).
-        attempt("pollinations") { callOpenAi(TEXT_ENDPOINT, MODEL, null, messages) }
+        attempt("pollinations") {
+            callOpenAi(
+                TEXT_ENDPOINT, MODEL, null, messages,
+                RouteDeadline.KEYLESS_ROUTE_MS
+            )
+        }
             ?.let { return it }
         attempt("horde") { callHorde(messages) }?.let { return it }
         rateLimit?.let {
             return it.put("restMs", BrainPacing.restMs(bindingWaits))
         }
-        if (attempted == 0 && bindingWaits.isNotEmpty()) {
-            // Every route is resting or inside its pacing
-            // floor: wait exactly for the first to free up.
+        if (bindingWaits.isNotEmpty() && lastFailure == null) {
+            // Every route is resting/pacing, or the walk
+            // budget is spent (v1.0.58): wait exactly for
+            // the first capacity to free up — the
+            // shortest cooldown — and wake then.
             return JSONObject().put("http", 429)
                 .put("restMs", BrainPacing.restMs(bindingWaits))
                 .put("pacingOnly", true)

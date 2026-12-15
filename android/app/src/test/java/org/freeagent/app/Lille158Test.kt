@@ -66,4 +66,44 @@ class Lille158Test {
         assertTrue(BrowserPanel.queuedObservation("x")
             .contains("never a failure"))
     }
+
+    @Test
+    fun routeHangDeadlinesBounded() {
+        // Per-route overall caps: a hung route is cut,
+        // the next is tried; walk budgets bound silence.
+        assertEquals(30_000L, RouteDeadline.perRouteMs(
+            BrainFailure.Route.GROQ))
+        assertEquals(45_000L, RouteDeadline.perRouteMs(
+            BrainFailure.Route.POLLINATIONS))
+        assertEquals(90_000L, RouteDeadline.perRouteMs(
+            BrainFailure.Route.HORDE))
+        assertTrue(RouteDeadline.REPLY_BUDGET_MS <= 240_000L)
+        assertTrue(
+            RouteDeadline.TASK_WALK_BUDGET_MS <= 180_000L)
+        // Exhaustion wakes on the shortest cooldown.
+        assertEquals(20_000L, RouteDeadline.shortestWakeMs(
+            listOf(1_120_000L, 1_020_000L), 1_000_000L))
+        assertEquals(null, RouteDeadline.shortestWakeMs(
+            listOf(900_000L), 1_000_000L))
+        // Honest line due at the budget, not before.
+        assertFalse(RouteDeadline.honestLineDue(
+            1_000_000L, 1_100_000L))
+        assertTrue(RouteDeadline.honestLineDue(
+            1_000_000L,
+            1_000_000L + RouteDeadline.REPLY_BUDGET_MS))
+    }
+
+    @Test
+    fun routeStatusLineWorkTerms() {
+        val line = RouteDeadline.statusLine(
+            1_000_000L, 1_090_000L, 1_120_000L,
+            waiting = true)
+        assertTrue(line.contains("Waiting for a reply"))
+        assertTrue(line.contains("2m so far"))
+        assertTrue(line.contains("last movement 30s ago"))
+        // Seamless: no route names on the surface.
+        assertFalse(line.lowercase().contains("pollinations"))
+        assertFalse(line.lowercase().contains("horde"))
+        assertFalse(line.lowercase().contains("groq"))
+    }
 }

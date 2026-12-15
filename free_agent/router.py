@@ -45,7 +45,7 @@ past this, and it is logged (metadata only).
 
 Transports return (status, text) or (status, text, retry_after_seconds).
 """
-import json, time, urllib.request, urllib.error
+import json, threading, time, urllib.request, urllib.error
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +55,21 @@ from . import chatguard, privacy, recovery
 # (v1.0.49): slow-drip streams are cut and the route
 # chain walks on instead of eating the task budget.
 STREAM_DEADLINE_SECONDS = 90
+# (v1.0.58, Ethuram phone defect 2026-12-15: stuck
+# "waiting route / thinking" 17+ minutes.) The stream
+# deadline above was checked only when a line arrived,
+# the raw loop path had no overall deadline at all
+# (socket inactivity only — a slow drip reset it), the
+# queued route polled ~6 minutes plus drip reads, and
+# retryable exhaustion re-scheduled without a bound.
+# Now EVERY route attempt is bounded overall, enforced
+# even if no byte ever arrives (_bounded_call), a hung
+# route falls through immediately and invisibly, one
+# walk is bounded, and exhaustion queues with the
+# shortest-cooldown wake. No route names on surfaces.
+ROUTE_TIMEOUT_SECONDS = 45.0
+HORDE_TIMEOUT_SECONDS = 90.0
+WALK_BUDGET_SECONDS = 180.0
 
 FALLBACK_STATUSES = {402, 429, 503}
 # v1.0.15 (battery round 2, class 1): statuses that DEMOTE a
@@ -206,8 +221,13 @@ class Router:
             self.stream_transport = None
         self.raw_transport = self._http_raw_transport     # injectable in tests
         self.horde_transport = self._http_horde_transport  # injectable in tests
-        self.horde_poll_seconds = 15                      # tests may shrink
-        self.horde_max_polls = 24                         # ~6 min of queue
+        self.horde_poll_seconds = 10                      # tests may shrink
+        self.horde_max_polls = 8                          # inside HORDE_TIMEOUT_SECONDS overall
+        # Per-route overall deadlines (v1.0.58); tests
+        # shrink these to prove hang fallback bounded.
+        self.route_timeout_seconds = ROUTE_TIMEOUT_SECONDS
+        self.horde_timeout_seconds = HORDE_TIMEOUT_SECONDS
+        self.walk_budget_seconds = WALK_BUDGET_SECONDS
         self.audit = audit if audit is not None else []   # list[RouteEvent]
         self.clock = clock or time.time                   # injectable for tests
         self.sleeper = time.sleep                         # injectable for tests (v1.0.15 in-run route waiting)
@@ -265,6 +285,36 @@ class Router:
             status, text = out
             return status, text, None
         return out
+
+    def _bounded_call(self, fn, timeout):
+        """Run one route attempt under an OVERALL deadline
+        (v1.0.58). The attempt runs on a daemon thread;
+        past the deadline the caller walks on to the next
+        route immediately — a hung or slow-drip route can
+        never hold the reply, even if no byte arrives
+        (the old stream deadline only fired on a line).
+        Raises TimeoutError on expiry; the abandoned
+        thread is daemon and its late result is dropped.
+        Exceptions from the attempt re-raise unchanged."""
+        box = {}
+        def run():
+            try:
+                box["out"] = fn()
+            except BaseException as e:  # re-raised below
+                box["err"] = e
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            raise TimeoutError("route deadline")
+        if "err" in box:
+            raise box["err"]
+        return box.get("out")
+
+    def _route_timeout(self, provider):
+        if getattr(provider, "kind", "openai") == "horde":
+            return self.horde_timeout_seconds
+        return self.route_timeout_seconds
 
     # ---------- streaming transport (v0.2.1) ----------
     def _http_stream_transport(self, provider, messages):
@@ -374,11 +424,24 @@ class Router:
             return status, text, retry_after
 
     def _dispatch(self, provider, messages):
-        if getattr(provider, "kind", "openai") == "horde":
-            return self.horde_transport(provider, messages)
-        if self.stream_transport is not None:
-            return self._call_streamed(provider, messages)
-        return self._call(provider, messages)
+        try:
+            if getattr(provider, "kind", "openai") == "horde":
+                return self._bounded_call(
+                    lambda: self.horde_transport(
+                        provider, messages),
+                    self.horde_timeout_seconds)
+            if self.stream_transport is not None:
+                # The stream deadline, enforced overall —
+                # not only when a line happens to arrive.
+                return self._bounded_call(
+                    lambda: self._call_streamed(
+                        provider, messages),
+                    STREAM_DEADLINE_SECONDS)
+            return self._bounded_call(
+                lambda: self._call(provider, messages),
+                self.route_timeout_seconds)
+        except TimeoutError:
+            return 0, "", None
 
     # ---------- AI Horde transport (v0.12) ----------
     def _http_horde_transport(self, provider, messages):
@@ -765,8 +828,16 @@ class Router:
         """One pass over the route chain (the pre-v1.0.15
         complete() body)."""
         now = self.clock()
+        walk_started = now
         tried, unlock_times, saw_trusted = [], [], False
         for p in effective_providers(self.config.providers):
+            if tried and self.clock() - walk_started \
+                    > self.walk_budget_seconds:
+                # Walk budget spent: queue with the
+                # shortest-cooldown wake, never hang.
+                if not unlock_times:
+                    unlock_times.append(self.clock() + 30)
+                break
             if not p.enabled or not p.models:
                 continue
             if private and not p.trusted_for_private and not override_privacy:
@@ -800,8 +871,15 @@ class Router:
                     # Wired 2026-11-26 after the keyless primary hit
                     # its hard 100-replies/day cap (402 FREE_LIMIT)
                     # and the loop path had NO second route at all.
-                    status, text, retry_after = self.horde_transport(
-                        p, _with_tool_catalogue(messages, tools))
+                    try:
+                        status, text, retry_after = \
+                            self._bounded_call(
+                                lambda: self.horde_transport(
+                                    p, _with_tool_catalogue(
+                                        messages, tools)),
+                                self.horde_timeout_seconds)
+                    except TimeoutError:
+                        status, text, retry_after = 0, "", None
                     message = {"role": "assistant", "content": text} \
                         if status == 200 and text else None
                 elif not getattr(p, "native_tools", True) and tools:
@@ -816,15 +894,30 @@ class Router:
                     # reply's content parsed by the loop's text
                     # protocol. Plain calls (tools None) take
                     # the normal path below.
-                    status, message, retry_after = self.raw_transport(
-                        p, _with_tool_catalogue(messages, tools))
+                    try:
+                        status, message, retry_after = \
+                            self._bounded_call(
+                                lambda: self.raw_transport(
+                                    p, _with_tool_catalogue(
+                                        messages, tools)),
+                                self.route_timeout_seconds)
+                    except TimeoutError:
+                        status, message, retry_after = \
+                            0, None, None
                     if message is not None:
                         message = {"role": "assistant",
                                    "content":
                                        message.get("content") or ""}
                 else:
-                    status, message, retry_after = self.raw_transport(
-                        p, messages, tools)
+                    try:
+                        status, message, retry_after = \
+                            self._bounded_call(
+                                lambda: self.raw_transport(
+                                    p, messages, tools),
+                                self.route_timeout_seconds)
+                    except TimeoutError:
+                        status, message, retry_after = \
+                            0, None, None
                 if status == 404 \
                         and rotations < len(p.models) - 1 \
                         and self._rotate_model(p):
@@ -996,11 +1089,17 @@ class Router:
     def _chat_walk(self, messages, category="public", private=False, override_privacy=False,
                    exclude=None):
         now = self.clock()
+        walk_started = now
         tried = []            # (provider, status) actually attempted
         unlock_times = []     # unlock ts of every route that is cooling
         saw_trusted = False   # a privacy-eligible route exists at all
 
         for p in effective_providers(self.config.providers):
+            if tried and self.clock() - walk_started \
+                    > self.walk_budget_seconds:
+                if not unlock_times:
+                    unlock_times.append(self.clock() + 30)
+                break
             if not p.enabled or not p.models:
                 continue
             if exclude and p.name in exclude:

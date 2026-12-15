@@ -383,7 +383,11 @@ object TaskTransparency {
             TaskStates.QUEUED ->
                 "Starts on its own — nothing needed from you."
             TaskStates.RUNNING ->
-                "Now: working on the next step."
+                "Now: " + RouteDeadline.statusLine(
+                    task.optLong("brainStartedAt", 0L),
+                    task.optLong("lastMovementAt", 0L),
+                    now, waiting = true
+                )
             TaskStates.WAITING_NETWORK ->
                 "Waiting for the network to come back — " +
                     "she continues on her own." + retryBit(task, now) +
@@ -398,8 +402,10 @@ object TaskTransparency {
                         "continues on her own." + retryBit(task, now) +
                         watchdogBit(task)
                 } else {
-                    "Taking a short pause before the next step — " +
-                        "she continues on her own." + retryBit(task, now) +
+                    "Waiting for an answer to come back — " +
+                        "she continues on her own." +
+                        retryBit(task, now) +
+                        movementBit(task, now) +
                         watchdogBit(task)
                 }
             TaskStates.PARKED_AT_WALL -> {
@@ -526,6 +532,18 @@ object TaskTransparency {
     /** " Next try around 4:05 AM." when the record carries
      *  a retry time still ahead; silence otherwise (a due
      *  retry needs no narration — the worker is on it). */
+    /** Elapsed + last movement for a waiting task
+     *  (v1.0.58 route-hang fix): the status must say how
+     *  long and when it last moved, in work terms. */
+    private fun movementBit(task: JSONObject, now: Long): String {
+        val started = task.optLong("brainStartedAt", 0L)
+        val moved = task.optLong("lastMovementAt", 0L)
+        if (started <= 0L && moved <= 0L) return ""
+        return " " + RouteDeadline.statusLine(
+            started, moved, now, waiting = true
+        )
+    }
+
     private fun retryBit(task: JSONObject, now: Long): String {
         val next = task.optLong("nextRetryAt", 0L)
         return if (next > now) {

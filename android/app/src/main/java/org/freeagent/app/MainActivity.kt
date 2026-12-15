@@ -195,6 +195,13 @@ class MainActivity : AppCompatActivity() {
          *  settles. Cleared in finishFlight as a leak
          *  guard: a reaction never jumps to a later reply. */
         var pendingLiveReaction: String? = null
+        /** Route-hang discipline (v1.0.58): when this
+         *  reply walk began / last moved, and the queued
+         *  route's overall deadline. The watchdog bounds
+         *  silence from these stamps. */
+        var brainStartedAt = 0L
+        var lastMovementAt = 0L
+        var hordeDeadlineAt = 0L
     }
 
     // Transcript RecyclerView (v1.0.53): recycled rows,
@@ -3946,7 +3953,7 @@ class MainActivity : AppCompatActivity() {
         // breath loops only while working/waiting and
         // motion allows — never in background.
         val stateText = when {
-            flight?.waiting == true -> "Waiting on a route…"
+            flight?.waiting == true -> "Waiting for a reply…"
             busy -> "Working…"
             else -> "Ready"
         }
@@ -3979,6 +3986,81 @@ class MainActivity : AppCompatActivity() {
         }
         flight.pendingActions.add(r)
         mainHandler.postDelayed(r, delayMs)
+    }
+
+    /** One route attempt under its overall deadline
+     *  (v1.0.58 route-hang fix): callTimeout caps the
+     *  WHOLE call — connect, headers and a slow-drip
+     *  body — where readTimeout only capped inactivity
+     *  between bytes and a drip held the chat forever.
+     *  A cut attempt fails as an ordinary I/O failure
+     *  and the chain falls through invisibly. */
+    private fun boundedCall(
+        route: BrainFailure.Route, request: Request
+    ): Call = client.newBuilder()
+        .callTimeout(
+            RouteDeadline.perRouteMs(route),
+            TimeUnit.MILLISECONDS
+        )
+        .build()
+        .newCall(request)
+
+    /** The live status line in work terms (doing what,
+     *  waiting on what, elapsed, last movement) — never
+     *  a route name, never a static "…thinking". */
+    private fun liveStatus(chatId: String): String {
+        val flight = flightFor(chatId)
+        return RouteDeadline.statusLine(
+            flight.brainStartedAt, flight.lastMovementAt,
+            System.currentTimeMillis(), flight.waiting
+        )
+    }
+
+    /** Reply watchdog (v1.0.58): refresh the live status
+     *  every tick while this reply walk is in flight, and
+     *  at the reply budget deliver the partial or the one
+     *  plain honest line — a reply or an honest line
+     *  always arrives within bounded time, never silent
+     *  stuck thinking. Keyed to the walk's start stamp
+     *  so a later reply's watchdog never fires on it. */
+    private fun startReplyWatchdog(chatId: String) {
+        val flight = flightFor(chatId)
+        val startedAt = flight.brainStartedAt
+        fun tick() {
+            if (flight.brainStartedAt != startedAt ||
+                !flight.queue.inFlight
+            ) return
+            val now = System.currentTimeMillis()
+            if (RouteDeadline.honestLineDue(startedAt, now)) {
+                flight.generation++
+                flight.call?.cancel()
+                flight.pendingActions.forEach {
+                    mainHandler.removeCallbacks(it)
+                }
+                flight.pendingActions.clear()
+                val shown = if (flight.partial.isNotBlank()) {
+                    flight.partial.trim() + "\n\n" +
+                        BrainFailure.EXHAUSTED_LINE
+                } else {
+                    BrainFailure.EXHAUSTED_LINE
+                }
+                replaceCurrentReply(chatId, shown)
+                chatStore.appendMessage(chatId, "assistant", shown)
+                applyPendingLiveReaction(chatId)
+                if (chatId == renderedChatId) {
+                    renderedMtime = chatStore.lastModified()
+                }
+                flight.partial = ""
+                flight.carry = ""
+                finishFlight(chatId)
+                return
+            }
+            if (flight.replyOpen && flight.partial.isEmpty()) {
+                replaceCurrentReply(chatId, liveStatus(chatId))
+            }
+            schedule(flight, RouteDeadline.STATUS_TICK_MS) { tick() }
+        }
+        schedule(flight, RouteDeadline.STATUS_TICK_MS) { tick() }
     }
 
     /** Main-thread work from a network callback, dropped if
@@ -4029,6 +4111,8 @@ class MainActivity : AppCompatActivity() {
         chatId: String, userText: String, attempt: Int, reframed: Boolean,
         historyText: String, route: BrainFailure.Route
     ) {
+        flightFor(chatId).lastMovementAt =
+            System.currentTimeMillis()
         when (route) {
             BrainFailure.Route.POLLINATIONS ->
                 askBrainNow(chatId, userText, attempt, reframed, "", 0, historyText)
@@ -4048,9 +4132,10 @@ class MainActivity : AppCompatActivity() {
      *  no bubble of their own to open). */
     private fun showThinking(chatId: String) {
         val flight = flightFor(chatId)
+        flight.lastMovementAt = System.currentTimeMillis()
         if (!flight.replyOpen) {
             flight.replyOpen = true
-            replaceCurrentReply(chatId, "…thinking")
+            replaceCurrentReply(chatId, liveStatus(chatId))
         }
     }
 
@@ -4070,6 +4155,12 @@ class MainActivity : AppCompatActivity() {
                          carry: String, continuations: Int, historyText: String) {
         val flight = flightFor(chatId)
         if (carry.isEmpty() && continuations == 0) {
+            if (attempt == 0) {
+                val started = System.currentTimeMillis()
+                flight.brainStartedAt = started
+                flight.lastMovementAt = started
+                startReplyWatchdog(chatId)
+            }
             flight.guardRetried = false
             flight.guardReassert = false
             // v0.12.1: the chain is rebuilt per fresh ask —
@@ -4079,8 +4170,12 @@ class MainActivity : AppCompatActivity() {
             val now = System.currentTimeMillis()
             val first = BrainFailure.firstHealthy(brainChain, routeCoolingUntil, now)
             if (first == null) {
-                val earliest = routeCoolingUntil.values.minOrNull() ?: now
-                val waitMs = maxOf(earliest - now, 30_000L)
+                // Wake on new capacity: the SHORTEST
+                // cooldown, no floor, no escalation. The
+                // watchdog bounds the total silence.
+                val waitMs = RouteDeadline.shortestWakeMs(
+                    routeCoolingUntil.values, now
+                ) ?: 0L
                 flight.waiting = true
                 if (chatId == activeChatId) updateComposerState()
                 showThinking(chatId)
@@ -4407,9 +4502,11 @@ class MainActivity : AppCompatActivity() {
         flight.partial = ""
         if (carry.isEmpty()) {
             flight.replyOpen = true
-            flight.statusText = "…thinking"
+            flight.statusText = liveStatus(chatId)
             if (chatId == renderedChatId && uiAlive) {
-                liveBubble = appendLine("Lille", "…thinking")
+                liveBubble = appendLine(
+                    "Lille", flight.statusText!!
+                )
             }
         }
 
@@ -4431,7 +4528,9 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         stampBrainCall(BrainFailure.Route.POLLINATIONS)
-        val call = client.newCall(request)
+        val call = boundedCall(
+            BrainFailure.Route.POLLINATIONS, request
+        )
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -4510,6 +4609,7 @@ class MainActivity : AppCompatActivity() {
                                         // (scrollToBottom).
                                         val nowPaint =
                                             System.currentTimeMillis()
+                                        flight.lastMovementAt = nowPaint
                                         if (nowPaint - lastPaintMs >= 120) {
                                             lastPaintMs = nowPaint
                                             val shown = IntentContract
@@ -4693,8 +4793,22 @@ class MainActivity : AppCompatActivity() {
             finishFlight(chatId)
             return
         }
-        val waitMs = BrainFailure.waitMs(failure, retryAfterSec, flight.brainStreak)
+        // Exhaustion wakes on new capacity — the
+        // shortest cooldown in the chain — never an
+        // escalating sleep; the watchdog delivers the
+        // honest line if the reply budget runs out
+        // first. (BrainFailure.waitMs stays for the
+        // task engine's pacing maths.)
+        val waitMs = RouteDeadline.shortestWakeMs(
+            routeCoolingUntil.values,
+            System.currentTimeMillis()
+        ) ?: minOf(
+            BrainFailure.waitMs(
+                failure, retryAfterSec, flight.brainStreak
+            ), 60_000L
+        )
         flight.brainStreak++
+        flight.lastMovementAt = System.currentTimeMillis()
         flight.waiting = true
         if (chatId == activeChatId) updateComposerState()
         schedule(flight, waitMs) {
@@ -4738,7 +4852,9 @@ class MainActivity : AppCompatActivity() {
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
         stampBrainCall(BrainFailure.Route.HORDE)
-        val call = client.newCall(request)
+        flight.hordeDeadlineAt = System.currentTimeMillis() +
+            RouteDeadline.HORDE_ROUTE_MS
+        val call = boundedCall(BrainFailure.Route.HORDE, request)
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -4803,20 +4919,35 @@ class MainActivity : AppCompatActivity() {
     ) {
         val flight = flightFor(chatId)
         val gen = flight.generation
-        if (polls >= 24) {
+        // Overall queued-route deadline (submit + polls):
+        // expiry hands back to the chain, bounded.
+        if (RouteDeadline.expired(
+                flight.hordeDeadlineAt,
+                System.currentTimeMillis()
+            )
+        ) {
             brainRouteFailed(
                 chatId, userText, 0, false, historyText,
                 BrainFailure.Route.HORDE, BrainFailure.Class.NETWORK, null
             )
             return
         }
-        schedule(flight, 15_000) {
+        val pollWait = minOf(
+            10_000L,
+            RouteDeadline.remainingMs(
+                flight.hordeDeadlineAt,
+                System.currentTimeMillis()
+            )
+        )
+        schedule(flight, pollWait) {
             val request = Request.Builder()
                 .url("https://stablehorde.net/api/v2/generate/text/status/$jobId")
                 .header("apikey", "0000000000")
                 .header("Client-Agent", "lille-android:0.12.1:free-agent")
                 .build()
-            val call = client.newCall(request)
+            val call = boundedCall(
+                BrainFailure.Route.HORDE, request
+            )
             flight.call = call
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -4975,7 +5106,7 @@ class MainActivity : AppCompatActivity() {
         }
         val request = requestBuilder.build()
         stampBrainCall(route)
-        val call = client.newCall(request)
+        val call = boundedCall(route, request)
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
