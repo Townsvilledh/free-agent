@@ -8143,7 +8143,7 @@ def _research_honest_candidate(state, earned_only=False):
                 else s.get("tool")) == "browser_open")
         if earned_only and opens_tried < 3 \
                 and _elapsed_seconds(state) < 420 \
-                and _unopened_listing_urls(state):
+                and len(_unopened_listing_urls(state)) >= 3:
             return None
         if len(searches) >= 3 and no_result >= 2 \
                 and blocked >= 1 and not listing_dates:
@@ -11094,7 +11094,8 @@ class TaskLoop:
             # opens of returned listings are still owed;
             # after 3 opens the honest close lands.
             if state.get("research_bounces", 0) >= 1 \
-                    and not held and opens_tried >= 3:
+                    and not held and (opens_tried >= 3
+                                      or len(unopened) < 2):
                 held, unopened = [], []
             if held or unopened:
                 state["research_bounces"] = state.get(
