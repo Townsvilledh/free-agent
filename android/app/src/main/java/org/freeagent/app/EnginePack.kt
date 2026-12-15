@@ -34,22 +34,21 @@ object EnginePack {
     data class Pack(val abi: String, val bytes: Long,
         val url: String, val sha256: String)
 
-    const val VERSION = "1.0.56"
+    const val VERSION = "1.0.57"
     val FILES = listOf(
         "libggml-base.so", "libggml-cpu.so",
         "libggml.so", "libllama.so", "libwhisper.so",
-        "liblille_engine_probe.so")
+        "liblille_engine_probe.so",
+        "liblille_engine_inference.so")
     val PACKS = listOf(
         Pack("arm64-v8a", 3265056L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-arm64-v8a-" +
-            "1.0.56.zip",
-            "5ecb5bbd935661538a97526423e6bb55203a0bbc769792d4a2524f5b802fb519"),
+            "1.0.57.zip", ""),
         Pack("armeabi-v7a", 2958134L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-armeabi-v7a-" +
-            "1.0.56.zip",
-            "593146798b9612cb71fa35055614245077234193b9c2d29dbb10f1336279c7c9"))
+            "1.0.57.zip", ""))
 
     fun packFor(deviceAbis: List<String>): Pack? =
         PACKS.firstOrNull { it.abi in deviceAbis }
@@ -110,9 +109,9 @@ object EnginePack {
             "(run 9701564); both ABIs in the APK " +
             "would add 14,760,516 bytes to every " +
             "download, so no engine .so ships in " +
-            "the APK. JNI probe glue (version/" +
-            "self-test only) rides in the pack; " +
-            "loading it on the Galaxy A12 is " +
+            "the APK. JNI probe + inference glue " +
+            "(dlopen/dlsym llama/whisper) ride in " +
+            "the pack; loading/inference on A12 is " +
             "phone-unproven and no local model " +
             "answer is claimed."
     }
@@ -256,6 +255,63 @@ object EngineProbe {
         } catch (e: Throwable) {
             "Engine probe could not load on this " +
                 "phone (${e.javaClass.simpleName}: " +
+                "${e.message}); no local model " +
+                "answer claimed."
+        }
+    }
+}
+
+/** JNI inference glue declarations (v1.0.57). Native
+ *  side (cpp/engine_inference.cpp) compiles in the
+ *  pinned native lane into
+ *  liblille_engine_inference.so in the pack — never
+ *  in the APK. dlopen/dlsym llama/whisper from the
+ *  pack; honest unavailable/unproven until a
+ *  checksum-verified model + Galaxy A12 proof. */
+object EngineInference {
+    external fun nativeInferenceVersion(): String
+    external fun nativeInferenceStatus(
+        llamaPath: String, whisperPath: String,
+        modelInstalled: Boolean): String
+    external fun nativeGenerate(
+        llamaPath: String, whisperPath: String,
+        modelPath: String, prompt: String): String
+    external fun nativeTranscribe(
+        llamaPath: String, whisperPath: String,
+        modelPath: String, audioPath: String): String
+
+    val LLAMA_SYMBOLS = listOf(
+        "llama_model_load_from_file",
+        "llama_load_model_from_file",
+        "llama_init_from_model",
+        "llama_new_context_with_model",
+        "llama_tokenize", "llama_decode")
+    val WHISPER_SYMBOLS = listOf(
+        "whisper_init_from_file", "whisper_full",
+        "whisper_full_get_segment_text")
+
+    fun status(ctx: Context, abi: String,
+        modelInstalled: Boolean): String {
+        if (!EnginePack.installed(ctx, abi))
+            return "ENGINE_UNAVAILABLE: engine pack " +
+                "not installed for $abi; no local " +
+                "model answer claimed."
+        return try {
+            for (name in EnginePack.FILES) {
+                System.load(
+                    File(EnginePack.dir(ctx, abi), name)
+                        .absolutePath)
+            }
+            nativeInferenceStatus(
+                File(EnginePack.dir(ctx, abi),
+                    "libllama.so").absolutePath,
+                File(EnginePack.dir(ctx, abi),
+                    "libwhisper.so").absolutePath,
+                modelInstalled)
+        } catch (e: Throwable) {
+            "ENGINE_UNAVAILABLE: inference glue could " +
+                "not load on this phone " +
+                "(${e.javaClass.simpleName}: " +
                 "${e.message}); no local model " +
                 "answer claimed."
         }

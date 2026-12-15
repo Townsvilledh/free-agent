@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy (research/planning): fewest sources meeting criterion, then finish. Research deadlines: search CURRENT year/month (never past), open listing then individual item pages; wall: item page, alternate official mirror, labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Budget: 3 searches/4 opens, then dated close, not-shown labelled; latency is wall. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
+- Timeout economy (research/planning): fewest sources meeting criterion, then finish. Batch independent searches/opens in ONE reply (parallel distinct URLs; never dependent click/type). Research deadlines: search CURRENT year/month (never past), open listings then items; wall: item page, alternate official mirror, labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else alternate/labelled snippet, close early. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -6601,6 +6601,84 @@ def _wall_pressure(state, seconds=300, searches=3):
             and _search_count(state) >= searches)
 
 
+def _tool_step_count(state):
+    return sum(1 for s in state.get("steps") or []
+               if (s.kind if hasattr(s, "kind")
+                   else s.get("kind")) == "tool")
+
+
+def _latency_budget_line(state):
+    """Named latency budget for a carried research close
+    (v1.0.57, round-42): elapsed + tool steps are the
+    run's own record, never an invented deadline/figure."""
+    return (f"Latency budget: closing from held evidence "
+            f"at {int(_elapsed_seconds(state))}s elapsed / "
+            f"{_tool_step_count(state)} tool steps rather "
+            f"than spending more route latency.")
+
+
+_PARALLEL_SAFE = ("web_search", "browser_open",
+                  "read_file", "list_files")
+
+
+def parallel_safe_calls(calls):
+    """Independent read-only calls that may batch in one
+    reply (v1.0.57): distinct search queries / open URLs /
+    read paths, no dependent click/type/finish/write.
+    Execution stays ordered; batching saves model-call
+    latency between steps, the round-42 wall."""
+    seen = set()
+    for c in calls or []:
+        name = c.get("name") if isinstance(c, dict) else ""
+        if name not in _PARALLEL_SAFE:
+            return False
+        args = c.get("args") or {}
+        key = (name, str(args.get("url")
+                          or args.get("query")
+                          or args.get("path") or ""))
+        if not key[1] or key in seen:
+            return False
+        seen.add(key)
+    return len(seen) >= 2
+
+
+def _selfimprove_task(task):
+    low = (task or "").lower()
+    return bool(re.search(
+        r"learn from a failed|self[- ]improv|anti[- ]skill|"
+        r"what gets distilled|never auto[- ]promot", low))
+
+
+def _selfimprove_finish_defect(state, summary):
+    """Off-topic / ungrounded self-improve finish defect
+    (v1.0.57, round-42 probe): canonical B markers must
+    carry the answer; narrating another topic, or a
+    generic learning claim with no markers, bounces to
+    the self_improve_status tool. None when grounded."""
+    if not _selfimprove_task(state.get("task_text") or ""):
+        return None
+    low = (summary or "").lower()
+    markers = sum(1 for m in (
+        "anti-skill", "held-out", "distil",
+        "poison", "quarantin", "advisory-only",
+        "never auto-promote", "money") if m in low)
+    used_tool = any(
+        (s.tool if hasattr(s, "tool") else s.get("tool"))
+        == "self_improve_status"
+        for s in state.get("steps") or [])
+    if markers >= 3 and (used_tool or markers >= 4):
+        return None
+    return ("this self-improvement finish is off-topic or "
+            "ungrounded — it does not carry the canonical "
+            "slice-B account (failure shapes distil into "
+            "candidate anti-skills; held-out gate to "
+            "promote; poison quarantines; money/security "
+            "advisory-only, never auto-promote). Call "
+            "self_improve_status and finish quoting that "
+            "account; do not narrate another topic or "
+            "claim self-taught learning beyond the record")
+
+
 def _dated_listing_candidate(state, earned_only=False):
     """(summary, []) composing the dated items held, or
     None. Stop-path close always; mid-run (earned_only)
@@ -6630,9 +6708,19 @@ def _dated_listing_candidate(state, earned_only=False):
         # host: opens succeeded, dated items are held,
         # and route latency — not gathering — is what
         # remains. Early gathering still earns nothing.
-        wall_earned = (_wall_pressure(state) and bool(
-            _blocked_open_hosts(state))) or _wall_pressure(
-            state, seconds=360, searches=3)
+        # (v1.0.57, round-42 research-a) EARLY DATED
+        # CLOSE: two dated items held earn the carried
+        # dated close at 120s/4 tool steps, before any
+        # deadline-free coverage shape can land; wall
+        # pressure lowers to 180s blocked / 240s open.
+        early_dated = len(items) >= 2 and (
+            _elapsed_seconds(state) >= 120
+            or _tool_step_count(state) >= 4)
+        wall_earned = early_dated or (
+            _wall_pressure(state, seconds=180, searches=2)
+            and bool(_blocked_open_hosts(state))) \
+            or _wall_pressure(state, seconds=240,
+                              searches=3)
         if not wall_earned and len(items) < 2:
             return None
         # (v1.0.44) The dated-items steer (items named to
@@ -6687,7 +6775,8 @@ def _dated_listing_candidate(state, earned_only=False):
               "beyond those listings is not claimed. "
               "Only deadlines the listings actually "
               "show are claimed; any eligibility detail "
-              "a listing does not show is not claimed.",
+              "a listing does not show is not claimed. "
+              + _latency_budget_line(state),
             [])
 
 
@@ -7888,8 +7977,8 @@ def _research_honest_candidate(state, earned_only=False):
                 1 for s in steps
                 if (s.kind if hasattr(s, "kind")
                     else s.get("kind")) == "tool")
-            if not (_elapsed_seconds(state) >= 180
-                    or tool_steps >= 5):
+            if not (_elapsed_seconds(state) >= 120
+                    or tool_steps >= 4):
                 return None
         hosts, _lines = suffices
         # (v1.0.44) Each host's subject-anchored best
@@ -7900,7 +7989,8 @@ def _research_honest_candidate(state, earned_only=False):
             f"({by_host[host]['kind']})"
             for host in hosts[:3] if host in by_host)
         return (f"Two sources hold figures for this: "
-                f"{shown}.", [])
+                f"{shown}. "
+                + _latency_budget_line(state), [])
     # (a) one figure, walled second sources.
     if _number_demanded(task) and not _date_demanded(task) \
             and "how many" not in task.lower() \
@@ -7957,9 +8047,12 @@ def _research_honest_candidate(state, earned_only=False):
                     1 for s in steps
                     if (s.kind if hasattr(s, "kind")
                         else s.get("kind")) == "tool")
-                if not (blocked >= 1 and searches >= 3
-                        and tool_steps >= 5
-                        and elapsed >= 300):
+                # (v1.0.57, round-42 research-b 552s)
+                # One-source earning lowers: blocked +
+                # 2 searches + 4 tool steps + 180s.
+                if not (blocked >= 1 and searches >= 2
+                        and tool_steps >= 4
+                        and elapsed >= 180):
                     return None
             entry = best[hosts[0]]
             host, figure, kind = (entry["host"],
@@ -7974,7 +8067,8 @@ def _research_honest_candidate(state, earned_only=False):
                 f"{walls} were walled, denied or timed "
                 "out — so I hold only that one figure, "
                 "labelled as one source, and no second "
-                "figure is claimed.", [])
+                "figure is claimed. "
+                + _latency_budget_line(state), [])
     # (d) (v1.0.36, round-21 fix 3) DATED LISTING HELD:
     # opened listing/item evidence carrying dated items
     # closes deterministically at a stop path naming
@@ -10480,6 +10574,8 @@ class TaskLoop:
             "plan_bounces": state.get("plan_bounces", 0),
             "research_bounces": state.get(
                 "research_bounces", 0),
+            "selfimprove_bounces": state.get(
+                "selfimprove_bounces", 0),
             "report_write_failed": state.get(
                 "report_write_failed", False),
             "enumeration_steered": state.get(
@@ -10635,6 +10731,7 @@ class TaskLoop:
             # its bounce ledger, and the report-write flag.
             "plan": [], "plan_bounces": 0,
             "research_bounces": 0,
+            "selfimprove_bounces": 0,
             "report_write_failed": False,
             "enumeration_steered": False,
             # v1.0.18 ledgers (classes 1 + 2 + 5 + 7).
@@ -10746,6 +10843,8 @@ class TaskLoop:
             "plan_bounces": snap.get("plan_bounces", 0),
             "research_bounces": snap.get(
                 "research_bounces", 0),
+            "selfimprove_bounces": snap.get(
+                "selfimprove_bounces", 0),
             "report_write_failed": snap.get(
                 "report_write_failed", False),
             "enumeration_steered": snap.get(
@@ -10882,6 +10981,21 @@ class TaskLoop:
                     "summary, or args carrying only an error "
                     "payload, is not a result: do the work, "
                     "then finish with the summary."), None, None
+        # (v1.0.57, round-42 self-improve probe)
+        # OFF-TOPIC NARRATE BOUNCE: canonical B tool
+        # grounding or bounce once; second park honest.
+        si_defect = _selfimprove_finish_defect(state, summary)
+        if si_defect and not deterministic:
+            if count_offence and state.get(
+                    "selfimprove_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still does not carry the "
+                    "canonical self-improvement account: "
+                    + si_defect)
+            if count_offence:
+                state["selfimprove_bounces"] = state.get(
+                    "selfimprove_bounces", 0) + 1
+            return (si_defect + ".", None, None)
         # (v1.0.43) FALSE-COMPLETION GATE: completion only
         # at zero open plan items with the final report
         # delivered and no failed report write standing —
@@ -10946,7 +11060,7 @@ class TaskLoop:
         # the bounce the honest coverage finish lands;
         # no date is ever invented either way.
         if count_offence and not deterministic \
-                and state.get("research_bounces", 0) < 1 \
+                and state.get("research_bounces", 0) < 2 \
                 and _date_demanded(
                     state.get("task_text") or "") \
                 and not _DATE_TEXT_RE.search(summary) \
@@ -10956,6 +11070,16 @@ class TaskLoop:
                     summary, re.I):
             held = _dated_listing_items(state)
             unopened = _unopened_listing_urls(state)[:3]
+            opens_tried = sum(
+                1 for s in state.get("steps") or []
+                if (s.tool if hasattr(s, "tool")
+                    else s.get("tool")) == "browser_open")
+            # (v1.0.57) Second bounce only while parallel
+            # opens of returned listings are still owed;
+            # after 3 opens the honest close lands.
+            if state.get("research_bounces", 0) >= 1 \
+                    and not held and opens_tried >= 3:
+                held, unopened = [], []
             if held or unopened:
                 state["research_bounces"] = state.get(
                     "research_bounces", 0) + 1
@@ -10978,7 +11102,9 @@ class TaskLoop:
                     "no deadline shown, but "
                     + "; ".join(bits)
                     + ". Before a deadline-free finish: "
-                    "open an unopened listing, then the "
+                    "batch parallel opens of the "
+                    "unopened listings in one reply, "
+                    "then the "
                     "individual item pages for the best "
                     "matches; if a listing walls, try "
                     "the item's own page, an alternate "

@@ -437,6 +437,10 @@ TOOL_SCHEMAS = [
         "description": "Report chat transcript rendering honestly: RecyclerView recycled rows, only visible bubbles attach, near-bottom scroll honesty. Never invent a database/storage class.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "self_improve_status",
+        "description": "Report canonical self-improvement slice B honestly: failure shapes distil locally into candidate anti-skills, held-out gate to promote, poison quarantines, money/security advisory-only never auto-promote. Quote this, never paraphrase from memory.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "plan_note",
         "description": "Record the plan on a long task: facts so far, remaining subgoals, subgoals now done, and subgoals dropped only as a true duplicate, destructive or unsafe with the reason stated. Completion needs zero open subgoals.",
         "parameters": {"type": "object", "properties": {
@@ -994,6 +998,14 @@ def _h_transcript_status(task_dir, args):
     from . import transcriptfacts
     return "TRANSCRIPT_STATUS: " + transcriptfacts.description()
 
+def _h_self_improve_status(task_dir, args):
+    # Canonical B tool (v1.0.57, round-42 probe): the
+    # probe named manifest_status and narrated off-topic;
+    # this is the grounded source, quoted verbatim.
+    from . import selfimprove
+    return ("SELF_IMPROVE_STATUS: "
+            + selfimprove.description())
+
 def _h_steering_status(task_dir, args):
     from . import steering
     return "STEERING_STATUS: " + steering.description()
@@ -1031,6 +1043,7 @@ PRIVATE_TOOLS = ("private_mode_status",)
 STEER_TOOLS = ("steering_status",)
 MANIFEST_TOOLS = ("manifest_status",)
 TRANSCRIPT_TOOLS = ("transcript_status",)
+SELFIMPROVE_TOOLS = ("self_improve_status",)
 TG_TOOLS = ("tg_send_message", "tg_list_updates")
 
 
@@ -1069,6 +1082,7 @@ _TASK_SWEEP_SIGNAL = _re.compile(r"\bsweep\b|\bopportunit\w*\b")
 _TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is running")
 _TASK_MANIFEST_SIGNAL = _re.compile(r"manifest|play protect|notification listener|sensitive declaration")
 _TASK_TRANSCRIPT_SIGNAL = _re.compile(r"transcript|recyclerview|long chat|chat scroll|scroll.*chat")
+_TASK_SELFIMPROVE_SIGNAL = _re.compile(r"learn from a failed|self[- ]improv|anti[- ]skill|what gets distilled|never auto[- ]promot")
 
 
 def task_tool_names(task_text):
@@ -1114,6 +1128,8 @@ def task_tool_names(task_text):
         names += MANIFEST_TOOLS
     if _TASK_TRANSCRIPT_SIGNAL.search(hay):
         names += TRANSCRIPT_TOOLS
+    if _TASK_SELFIMPROVE_SIGNAL.search(hay):
+        names += SELFIMPROVE_TOOLS
     if _TASK_GIT_SIGNAL.search(hay):
         names += GIT_TOOLS
     seen, out = set(), []
@@ -1212,6 +1228,7 @@ HANDLERS = {
     "steering_status": _h_steering_status,
     "manifest_status": _h_manifest_status,
     "transcript_status": _h_transcript_status,
+    "self_improve_status": _h_self_improve_status,
 }
 
 def execute(name, args, task_dir):

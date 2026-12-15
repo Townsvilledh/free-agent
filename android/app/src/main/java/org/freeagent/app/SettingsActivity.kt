@@ -603,6 +603,21 @@ class SettingsActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val metered = ModelStore.isMetered(this)
+                // Mini-agent models (v1.0.57): catalogue
+                // checksum gate — unpinned = not offered,
+                // never a constructed download URL.
+                val mini = PrivateMode.MODELS
+                    .firstOrNull { it.id == id }
+                if (mini != null) {
+                    val (mok, mline) =
+                        PrivateMode.modelGate(mini, 4,
+                            ModelStore.freeBytes(this),
+                            metered,
+                            downloadConsent = false)
+                    Toast.makeText(this, mline,
+                        Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 val model = VoiceNotes.Model(id, label, bytes, 0)
                 val (ok, line) = VoiceNotes.downloadGate(
                     model, ModelStore.freeBytes(this),

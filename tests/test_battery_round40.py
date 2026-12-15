@@ -88,8 +88,8 @@ class CodeOpenItemTest(unittest.TestCase):
 class ResearchEconomyTest(unittest.TestCase):
     def test_prompt_source_budget(self):
         src = read("free_agent/loop.py")
-        self.assertIn("Budget: 3 searches/4 opens", src)
-        self.assertIn("latency is wall", src)
+        self.assertIn("Latency budget: 3 searches/4 opens", src)
+        self.assertIn("parallel", src)
 
     def test_latency_coverage_close(self):
         steps = []
@@ -148,8 +148,8 @@ class NativePinTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v155(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 79", gradle)
-        self.assertIn('versionName "1.0.56"', gradle)
+        self.assertIn("versionCode 80", gradle)
+        self.assertIn('versionName "1.0.57"', gradle)
 
 
 if __name__ == "__main__":

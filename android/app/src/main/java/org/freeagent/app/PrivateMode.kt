@@ -16,7 +16,8 @@ package org.freeagent.app
  */
 object PrivateMode {
     data class Model(val id: String, val label: String,
-        val bytes: Long, val ramMb: Int, val minRamGb: Int)
+        val bytes: Long, val ramMb: Int, val minRamGb: Int,
+        val url: String = "", val sha256: String = "")
 
     val MODELS = listOf(
         Model("smollm2-360m-q4", "SmolLM2 360M",
@@ -43,8 +44,8 @@ object PrivateMode {
         "The engine is a per-ABI download pack " +
         "(arm64 first, consent/space/metered gated, " +
         "SHA-256 verified, deletable), never in the " +
-        "APK; JNI probe glue rides in the pack and " +
-        "loading it on the phone is unproven. " +
+        "APK; JNI inference glue loads llama/whisper " +
+        "from the pack by symbol, phone-unproven. " +
         "Private mode " +
         "currently routes private content only to " +
         "zero-retention own-key routes or keeps it " +
@@ -70,6 +71,40 @@ object PrivateMode {
 
     fun offered(ramGb: Int, freeBytes: Long): List<Model> =
         MODELS.filter { fit(it, ramGb, freeBytes).first }
+
+    /** Model download gate (v1.0.57): fit, pinned
+     *  URL+SHA-256, explicit consent, metered. Empty
+     *  checksum = not offered, never invented. */
+    fun modelGate(model: Model, ramGb: Int,
+        freeBytes: Long, metered: Boolean,
+        downloadConsent: Boolean,
+        meteredConsent: Boolean = false
+    ): Pair<Boolean, String> {
+        val (fits, line) = fit(model, ramGb, freeBytes)
+        if (!fits) return false to line
+        if (model.url.isEmpty() ||
+            model.sha256.length != 64)
+            return false to "${model.label} checksum " +
+                "is not pinned yet, so the download " +
+                "is not offered — unverified model " +
+                "files never install."
+        if (!downloadConsent) return false to
+            "${model.label} needs your explicit " +
+            "consent before downloading. Optional " +
+            "and deletable; never bundled."
+        if (metered && !meteredConsent) return false to
+            "This connection is metered; downloading " +
+            "${model.label} needs your metered-data " +
+            "consent first."
+        return true to "${model.label} may download; " +
+            "its SHA-256 is verified before install " +
+            "and it can be deleted any time."
+    }
+
+    fun modelVerify(model: Model,
+        sha256Hex: String): Boolean =
+        model.sha256.length == 64 &&
+            sha256Hex.lowercase() == model.sha256
 
     fun privateRoute(hasT0Route: Boolean,
         escalationConsent: Boolean,

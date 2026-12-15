@@ -289,4 +289,29 @@ object SelfImprove {
         journal(candidate, "quarantined-candidate", at)
         return Activation(false, verdict.reason)
     }
+
+    /** Off-topic self-improve finish defect (v1.0.57,
+     *  round-42 probe) — mirrors loop.py. Null when
+     *  the canonical B markers carry the answer. */
+    fun finishDefect(task: String,
+        summary: String,
+        usedStatusTool: Boolean): String? {
+        val lowTask = task.lowercase()
+        val shaped = listOf("learn from a failed",
+            "self-improv", "self improv", "anti-skill",
+            "what gets distilled", "never auto-promot")
+            .any { it in lowTask }
+        if (!shaped) return null
+        val low = summary.lowercase()
+        val markers = listOf("anti-skill", "held-out",
+            "distil", "poison", "quarantin",
+            "advisory-only", "never auto-promote",
+            "money").count { it in low }
+        if (markers >= 3 &&
+            (usedStatusTool || markers >= 4)) return null
+        return "off-topic or ungrounded " +
+            "self-improvement finish — call " +
+            "self_improve_status and quote the " +
+            "canonical slice-B account"
+    }
 }

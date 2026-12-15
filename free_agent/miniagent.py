@@ -17,16 +17,20 @@ and names the engine as the remainder. Nothing here
 claims a local model answered when none did.
 """
 
+# Model catalogue (v1.0.57): url + sha256 must both be
+# pinned before a download is offered; empty sha256 =
+# checksum not yet pinned, download refused honestly.
+# No model URL is invented here.
 MODELS = [
     {"id": "smollm2-360m-q4", "label": "SmolLM2 360M",
      "bytes": 270 * 1024 * 1024, "ram_mb": 520,
-     "min_ram_gb": 3},
+     "min_ram_gb": 3, "url": "", "sha256": ""},
     {"id": "qwen2.5-0.5b-q4", "label": "Qwen2.5 0.5B",
      "bytes": 400 * 1024 * 1024, "ram_mb": 700,
-     "min_ram_gb": 4},
+     "min_ram_gb": 4, "url": "", "sha256": ""},
     {"id": "qwen2.5-1.5b-q4", "label": "Qwen2.5 1.5B",
      "bytes": 1100 * 1024 * 1024, "ram_mb": 1700,
-     "min_ram_gb": 6},
+     "min_ram_gb": 6, "url": "", "sha256": ""},
 ]
 
 ENGINE_SHIPPED = False
@@ -45,8 +49,9 @@ ENGINE_NOTE = (
     "stripped per ABI. The engine is a per-ABI "
     "download pack (arm64 first, consent/space/"
     "metered gated, SHA-256 verified, deletable), "
-    "never in the APK; JNI probe glue rides in the "
-    "pack and loading it on the phone is unproven. "
+    "never in the APK; JNI inference glue loads "
+    "llama/whisper "
+    "from the pack by symbol, phone-unproven. "
     "Private mode currently routes private "
     "content only to zero-retention own-key routes or "
     "keeps it on the phone, and says so. No model is "
@@ -76,6 +81,84 @@ def fit(model, ram_gb, free_bytes):
 def offered(ram_gb, free_bytes):
     return [m for m in MODELS if fit(m, ram_gb,
                                      free_bytes)[0]]
+
+
+def model_gate(model, ram_gb, free_bytes, metered,
+               download_consent, metered_consent=False):
+    """(allowed, line) for a model download: fit, pinned
+    URL+SHA-256, explicit consent, space, metered."""
+    fits, line = fit(model, ram_gb, free_bytes)
+    if not fits:
+        return False, line
+    if not model.get("url") or len(
+            model.get("sha256") or "") != 64:
+        return False, (
+            f"{model['label']} checksum is not pinned "
+            "yet, so the download is not offered — "
+            "unverified model files never install.")
+    if not download_consent:
+        return False, (
+            f"{model['label']} "
+            f"({model['bytes'] // (1024*1024)} MB) needs "
+            "your explicit consent before downloading. "
+            "Optional and deletable; never bundled.")
+    if metered and not metered_consent:
+        return False, (
+            "This connection is metered; downloading "
+            f"{model['label']} needs your metered-data "
+            "consent first.")
+    return True, (
+        f"{model['label']} may download; its SHA-256 "
+        "is verified before install and it can be "
+        "deleted any time.")
+
+
+def model_verify(model, sha256_hex):
+    return bool(model) and len(
+        model.get("sha256") or "") == 64 and \
+        (sha256_hex or "").lower() == model["sha256"]
+
+
+# Inference glue symbol surface (v1.0.57): resolved by
+# dlsym from the pack libraries at load time; a missing
+# symbol is honest unavailable, never a fake answer.
+LLAMA_SYMBOLS = ("llama_model_load_from_file",
+                 "llama_load_model_from_file",
+                 "llama_init_from_model",
+                 "llama_new_context_with_model",
+                 "llama_tokenize", "llama_decode")
+WHISPER_SYMBOLS = ("whisper_init_from_file",
+                   "whisper_full",
+                   "whisper_full_get_segment_text")
+
+
+def inference_status(pack_installed, model_installed,
+                     llama_symbols=(), whisper_symbols=()):
+    """Honest inference availability. Claims a local
+    answer only after Galaxy A12 proof — never here."""
+    if not pack_installed:
+        return ("ENGINE_UNAVAILABLE: engine pack not "
+                "installed; no local model answer claimed.")
+    llama = [s for s in LLAMA_SYMBOLS
+             if s in (llama_symbols or ())]
+    whisper = [s for s in WHISPER_SYMBOLS
+               if s in (whisper_symbols or ())]
+    if not llama and not whisper:
+        return ("ENGINE_UNAVAILABLE: pack libraries "
+                "loaded no llama/whisper symbols; no "
+                "local model answer claimed.")
+    if not model_installed:
+        return ("ENGINE_UNAVAILABLE: inference glue "
+                f"resolved llama symbols {llama} and "
+                f"whisper symbols {whisper}, but no "
+                "checksum-verified model is installed; "
+                "no local model answer claimed.")
+    return ("ENGINE_UNPROVEN: inference glue resolved "
+            f"llama symbols {llama} and whisper symbols "
+            f"{whisper} with a model installed, but "
+            "inference on the Galaxy A12 is phone-"
+            "unproven; no local model answer claimed "
+            "until that proof.")
 
 
 def private_route(has_t0_route, escalation_consent,
@@ -185,22 +268,23 @@ def status_line(ram_gb, free_bytes):
 # the pack (version/self-test only); loading it and
 # any local-model answer remain phone-unproven until
 # the Galaxy A12 run — nothing here claims otherwise.
-ENGINE_PACK_VERSION = "1.0.56"
+ENGINE_PACK_VERSION = "1.0.57"
 ENGINE_PACK_FILES = (
     "libggml-base.so", "libggml-cpu.so", "libggml.so",
     "libllama.so", "libwhisper.so",
-    "liblille_engine_probe.so")
+    "liblille_engine_probe.so",
+    "liblille_engine_inference.so")
 ENGINE_PACKS = [
     {"abi": "arm64-v8a", "bytes": 3265056,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-arm64-v8a-"
-            "1.0.56.zip",
-     "sha256": "5ecb5bbd935661538a97526423e6bb55203a0bbc769792d4a2524f5b802fb519"},
+            "1.0.57.zip",
+     "sha256": ""},
     {"abi": "armeabi-v7a", "bytes": 2958134,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-armeabi-v7a-"
-            "1.0.56.zip",
-     "sha256": "593146798b9612cb71fa35055614245077234193b9c2d29dbb10f1336279c7c9"},
+            "1.0.57.zip",
+     "sha256": ""},
 ]
 
 
@@ -278,7 +362,8 @@ def engine_pack_line():
         "Measured stripped (run 9701564); both ABIs in "
         "the APK would add 14,760,516 bytes to every "
         "download, so no engine .so ships in the APK. "
-        "JNI probe glue (version/self-test only) rides "
-        "in the pack; loading it on the Galaxy A12 is "
+        "JNI probe + inference glue (dlopen/dlsym "
+        "llama/whisper from the pack) ride in the "
+        "pack; loading/inference on the Galaxy A12 is "
         "phone-unproven and no local model answer is "
         "claimed.")

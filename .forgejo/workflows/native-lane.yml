@@ -119,6 +119,15 @@ jobs:
             -I"$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include" \
             android/app/src/main/cpp/engine_probe.cpp \
             -o "out/$ABI/liblille_engine_probe.so"
+          # JNI inference glue (v1.0.57): dlopen/dlsym
+          # llama/whisper from the pack, honest
+          # unavailable/unproven, -ldl only.
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}-clang++" \
+            -shared -fPIC -O2 \
+            -I"$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include" \
+            -Iandroid/app/src/main/cpp \
+            android/app/src/main/cpp/engine_inference.cpp \
+            -o "out/$ABI/liblille_engine_inference.so" -ldl
           STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
           "$STRIP" "out/$ABI"/*.so
           end=$(date +%s)
