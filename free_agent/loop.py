@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy (research/planning): fewest sources that meet the finish criterion, then finish. Research deadlines: search the CURRENT year/month (today below, never past), open listing then individual item pages; a wall means item page, alternate official mirror, or labelled snippet date. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Deadline-free finish over unopened listings bounces once. Source budget: at most 3 searches and 4 page opens, then close dated from evidence held — fields not shown labelled 'not shown', enumeration completeness stated; route latency is wall, so a slow route means fewer sources, never a longer hunt. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
+- Timeout economy (research/planning): fewest sources meeting criterion, then finish. Research deadlines: search CURRENT year/month (never past), open listing then individual item pages; wall: item page, alternate official mirror, labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Budget: 3 searches/4 opens, then dated close, not-shown labelled; latency is wall. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -9353,6 +9353,14 @@ def _bare_json_reply(state, content):
     # single quotes, unquoted keys) is repaired to the
     # object it plainly is, then judged by the same
     # format validator — values untouched.
+    try:
+        strict = json.loads(text)
+    except ValueError:
+        strict = None
+    if isinstance(strict, dict):
+        if _format_constrained_finish(state, text) is not None:
+            return None
+        return text
     obj = _repair_json_object(text)
     if obj is None:
         return None

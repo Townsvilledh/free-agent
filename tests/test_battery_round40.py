@@ -88,9 +88,8 @@ class CodeOpenItemTest(unittest.TestCase):
 class ResearchEconomyTest(unittest.TestCase):
     def test_prompt_source_budget(self):
         src = read("free_agent/loop.py")
-        self.assertIn("Source budget: at most 3 "
-                      "searches and 4 page opens", src)
-        self.assertIn("route latency is wall", src)
+        self.assertIn("Budget: 3 searches/4 opens", src)
+        self.assertIn("latency is wall", src)
 
     def test_latency_coverage_close(self):
         steps = []
