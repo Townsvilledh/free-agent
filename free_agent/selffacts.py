@@ -78,9 +78,8 @@ def facts_block():
     """The compact fact block for prompts and state sheets.
     Facts only — where her own product's sources live."""
     return (
-        "Facts about your own product (recorded, canonical — "
-        "use these sources; never invent an address for your "
-        "own product):\n"
+        "Facts about your own product (canonical — use "
+        "these; never invent an address):\n"
         f"- Your latest released version is published at "
         f"{APK_VERSION_URL} (the app itself: {APK_DOWNLOAD_URL}).\n"
         f"- Your code lives at {REPO_URL} (mirror, same "
@@ -112,8 +111,7 @@ def facts_block():
         "consent; models optional/deletable, never "
         "bundled, never gates ordinary chat.\n"
         "- Transcript: RecyclerView recycled rows, "
-        "visible-only attach, Latest pill; no "
-        "storage class named — never invent one.\n"
+        "visible-only attach, Latest pill.\n"
         "- Steering: conduct message while running is a "
         "steer (pendingSteers), acked from record, "
         "applied next step, nothing restarted."
