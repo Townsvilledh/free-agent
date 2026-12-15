@@ -8129,6 +8129,20 @@ def _research_honest_candidate(state, earned_only=False):
                 and len(steps) >= 6 \
                 and _unopened_listing_urls(state):
             return None
+        # (v1.0.57 repair, round-43 research-a 268s)
+        # Deadline-free coverage must not earn mid-run
+        # while returned listings sit unopened and
+        # fewer than 3 opens were tried — parallel
+        # listing opens are owed first. Deep wall
+        # (>=420s) or a stop path still closes honest.
+        opens_tried = sum(
+            1 for s in steps
+            if (s.tool if hasattr(s, "tool")
+                else s.get("tool")) == "browser_open")
+        if earned_only and opens_tried < 3 \
+                and _elapsed_seconds(state) < 420 \
+                and _unopened_listing_urls(state):
+            return None
         if len(searches) >= 3 and no_result >= 2 \
                 and blocked >= 1 and not listing_dates:
             # (v1.0.42, round-27 fix 2) Search-heavy wall
@@ -12284,7 +12298,7 @@ class TaskLoop:
                     "Still no dated item held, and listing "
                     "sources your searches returned remain "
                     f"unopened ({shown}). Before finishing "
-                    "deadline-free: open ONE of those "
+                    "deadline-free: batch parallel opens of those "
                     "listing pages and read its dated "
                     "items, or run one targeted search "
                     "naming a future deadline month (not a "
