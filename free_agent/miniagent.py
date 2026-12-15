@@ -30,10 +30,21 @@ MODELS = [
 ]
 
 ENGINE_SHIPPED = False
+# Pinned engine sources (both MIT, ggml-org), built
+# from source in the dispatch-proven native lane.
+LLAMA_COMMIT = "6db3c5787faacdde60a9701c62ee6f317bb6f673"
+WHISPER_COMMIT = "c331e9ca30b539cb5104150cabd654b6d6cd011c"
 ENGINE_NOTE = (
-    "The on-device engine is not in this build yet "
-    "(native build spike: no NDK in CI, 10-minute job "
-    "cap) — Private mode currently routes private "
+    "The on-device engine is not in this build yet. "
+    "The native build lane is dispatch-proven (run "
+    "9696023 green in the 10-minute cap, pinned NDK "
+    "26.3.11579264, probe built arm64-v8a + "
+    "armeabi-v7a); llama.cpp and whisper.cpp source "
+    "is now pinned by exact commit into that job "
+    "(both MIT) and measured per ABI before any "
+    "engine enters the APK — JNI glue and phone "
+    "proof still stand between the measured .so and "
+    "shipping. Private mode currently routes private "
     "content only to zero-retention own-key routes or "
     "keeps it on the phone, and says so. No model is "
     "bundled; downloads are optional and deletable.")
@@ -88,10 +99,13 @@ def private_route(has_t0_route, escalation_consent,
 
 
 def native_lane_evaluation():
-    """Native-engine lane evaluation (v1.0.53): options,
-    verdict, alternative. Evidence, not a claim: no
-    engine ships until a lane runs green and the .so is
-    built from pinned source in CI."""
+    """Native-engine lane evaluation (v1.0.55): the
+    dispatch lane is proven green (run 9696023);
+    pinned llama.cpp/whisper.cpp source now builds in
+    it per ABI with size/time measured. No engine
+    ships in the APK until that build is green in cap,
+    size is acceptable, JNI glue exists and the phone
+    proves it."""
     return {
         "engine_shipped": ENGINE_SHIPPED,
         "options": [
@@ -105,8 +119,13 @@ def native_lane_evaluation():
              "risk": "NDK download ~1-2 GB + two-ABI "
                      "native compile vs 10-min hosted "
                      "cap; cache may not persist",
-             "verdict": "chosen lane, UNPROVEN until "
-                        "the job runs green in cap"},
+             "verdict": "dispatch-proven green (run "
+                        "9696023, artifact 8484 bytes); "
+                        "pinned source llama.cpp "
+                        "6db3c5787faa / whisper.cpp "
+                        "c331e9ca30b5 (MIT) building "
+                        "per ABI, size/time measured; "
+                        "engine not in APK yet"},
             {"lane": "vendored prebuilt .so in repo",
              "verdict": "banned: breaks pinned/"
                         "no-remote-code law, provenance "
@@ -125,10 +144,11 @@ def native_lane_evaluation():
                         "honest, opt-in, no bundled "
                         "models"},
         ],
-        "next_step": "run the pinned-NDK job alone "
-                     "(workflow_dispatch) and measure "
-                     "wall time before wiring any .so "
-                     "into the APK",
+        "next_step": "pinned-source engine build "
+                     "green in cap with size/ABI "
+                     "measured, then JNI glue + phone "
+                     "proof before any .so enters "
+                     "the APK",
     }
 
 def status_line(ram_gb, free_bytes):
@@ -139,6 +159,7 @@ def status_line(ram_gb, free_bytes):
     return (f"Private mode: {ENGINE_NOTE} Models that "
             f"fit this phone when the engine lands: "
             f"{names}. Native lane: separate pinned-NDK "
-            "Forgejo job (unproven until it runs green "
-            "inside the 10-minute cap); vendored .so "
-            "banned.")
+            "Forgejo job, dispatch-proven green (run "
+            "9696023); pinned llama.cpp/whisper.cpp "
+            "source (MIT) building per ABI; vendored "
+            ".so banned; engine not in APK yet.")

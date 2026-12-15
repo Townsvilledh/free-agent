@@ -78,9 +78,9 @@ class NativeLaneTest(unittest.TestCase):
         lanes = " ".join(o["lane"] + o["verdict"]
                          for o in ev["options"])
         self.assertIn("pinned-NDK", lanes)
-        self.assertIn("UNPROVEN", lanes)
+        self.assertIn("dispatch-proven", lanes)
         self.assertIn("banned", lanes)
-        self.assertIn("unproven",
+        self.assertIn("dispatch-proven",
                       miniagent.status_line(
                           4, 2 * 1024**3))
         wf = read(".forgejo/workflows/native-lane.yml")
@@ -133,8 +133,8 @@ class FrontierAndGuardTest(unittest.TestCase):
 
     def test_version_and_no_bundled_models(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn('versionName "1.0.54"', gradle)
-        self.assertIn("versionCode 77", gradle)
+        self.assertIn('versionName "1.0.55"', gradle)
+        self.assertIn("versionCode 78", gradle)
         for base, _d, files in os.walk(os.path.join(
                 ROOT, "android/app/src/main")):
             for f in files:

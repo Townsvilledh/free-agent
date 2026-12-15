@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy (research/planning): fewest sources that meet the finish criterion, then finish. Research deadlines: search the CURRENT year/month (today below, never past), open listing then individual item pages; a wall means item page, alternate official mirror, or labelled snippet date. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Deadline-free finish over unopened listings bounces once. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
+- Timeout economy (research/planning): fewest sources that meet the finish criterion, then finish. Research deadlines: search the CURRENT year/month (today below, never past), open listing then individual item pages; a wall means item page, alternate official mirror, or labelled snippet date. Each item: deadline or 'deadline not shown'; state enumeration completeness; never invent a date. Deadline-free finish over unopened listings bounces once. Source budget: at most 3 searches and 4 page opens, then close dated from evidence held — fields not shown labelled 'not shown', enumeration completeness stated; route latency is wall, so a slow route means fewer sources, never a longer hunt. Figures: two hosts, else alternate/labelled snippet. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code finish: file + test result in words, no rc figures. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -365,7 +365,14 @@ def parse_text_tool_call(content):
         # with no wrapper. Treat exactly that shape as a finish call.
         if "summary" in obj and ("outputs" in obj or len(obj) <= 3):
             return {"name": "finish", "args": obj}, None
-        return None, "JSON block has no 'tool' field"
+        # (v1.0.55, round-40 format-a) A bare JSON object
+        # with no tool field is the DELIVERABLE shape a
+        # format-constrained task asks for (fenced or
+        # not), not a malformed tool call: three
+        # identical correct objects died as malformed
+        # strikes. Return no-call so the bare-JSON reply
+        # path judges it against the task's format.
+        return None, None
     args = obj.get("args", {})
     if not isinstance(args, dict):
         return None, "'args' is not a JSON object"
@@ -2980,6 +2987,17 @@ def _labelled_dates(summary):
         if not seg:
             continue
         for start, _end, iso in extract_dates(seg):
+            # (v1.0.55, round-40 schedule-a) A clock-change
+            # transition date ("DST ended 25 Oct 2026")
+            # explains which offset applies; it is not
+            # the labelled fact's own date and never
+            # contradicts the conversion date beside it.
+            if re.search(
+                    r"\b(dst|daylight|clocks?|bst)\b"
+                    r"[^.;]{0,40}\b(ended|began|begins|"
+                    r"starts|changed|changes)\b[^.;]{0,16}$",
+                    seg[:start], re.I):
+                continue
             # URLs and generic field words are not a
             # fact's label: two research items both
             # carrying "Deadline: <date>" and a devpost
@@ -6606,8 +6624,15 @@ def _dated_listing_candidate(state, earned_only=False):
         # a blocked open and five minutes elapsed earn
         # the dated close; early in the wall, a run still
         # gathering earns nothing.
-        wall_earned = _wall_pressure(state) and bool(
-            _blocked_open_hosts(state))
+        # (v1.0.55, round-40 research-a) Deeper wall
+        # pressure (six minutes, repeated searches)
+        # earns the dated close even with no blocked
+        # host: opens succeeded, dated items are held,
+        # and route latency — not gathering — is what
+        # remains. Early gathering still earns nothing.
+        wall_earned = (_wall_pressure(state) and bool(
+            _blocked_open_hosts(state))) or _wall_pressure(
+            state, seconds=360, searches=3)
         if not wall_earned and len(items) < 2:
             return None
         # (v1.0.44) The dated-items steer (items named to
@@ -7286,6 +7311,64 @@ def _verified_code(state):
     return None
 
 
+def _wrapper_green_code(state):
+    """(rel, green_steps) for wrapper-executed proof:
+    a task-named produced code file whose executions
+    ran through a subprocess wrapper printing the
+    inner returncode 0 (or tests passed), no error
+    shape, after its last change, no failed execution
+    after. Steer-grade only — the deterministic close
+    keeps the stricter direct-execution proof."""
+    task = state.get("task_text") or ""
+    produced = [r for r in (state.get("produced", []) or [])
+                if not os.path.basename(r).startswith("_lille_")]
+    changed = state.get("changed_step") or {}
+    steps = state.get("steps") or []
+    for rel in sorted(produced):
+        if not rel.lower().endswith(_CODE_FILE_EXTS):
+            continue
+        if os.path.basename(rel) not in task:
+            continue
+        last_change = changed.get(rel, 0)
+        green, failed_after = [], False
+        base = os.path.basename(rel)
+        for s in steps:
+            n = s.n if hasattr(s, "n") else s.get("n", 0)
+            tool = s.tool if hasattr(s, "tool") else s.get("tool")
+            kind = s.kind if hasattr(s, "kind") else s.get("kind")
+            if kind != "tool" or tool not in EXECUTION_TOOLS \
+                    or n <= last_change:
+                continue
+            full = (s.result_full if hasattr(s, "result_full")
+                    else s.get("result_full")) or ""
+            summ = (s.result_summary
+                    if hasattr(s, "result_summary")
+                    else s.get("result_summary")) or ""
+            args = (s.args_summary
+                    if hasattr(s, "args_summary")
+                    else s.get("args_summary")) or ""
+            if "refs=" in args and base not in args:
+                continue
+            body = full or summ
+            if _EXEC_ERROR_RE.search(body):
+                if "exit_code=" in body:
+                    failed_after = True
+                continue
+            if "exit_code=0" in body and (
+                    "returncode: 0" in body
+                    or "returncode=0" in body
+                    or "tests passed" in body.lower()
+                    or "via=subprocess" not in args):
+                green.append(s)
+                failed_after = False
+            elif "exit_code=" in body and \
+                    "exit_code=0" not in body:
+                failed_after = True
+        if green and not failed_after:
+            return rel, green
+    return None
+
+
 def _verified_code_candidate(state):
     """(summary, outputs) closing on the verified code
     artifact at a stop path (fix 1): the summary states
@@ -7857,7 +7940,7 @@ def _research_honest_candidate(state, earned_only=False):
                     if (s.kind if hasattr(s, "kind")
                         else s.get("kind")) == "tool")
                 if not (blocked >= 1 and searches >= 3
-                        and tool_steps >= 6
+                        and tool_steps >= 5
                         and elapsed >= 300):
                     return None
             entry = best[hosts[0]]
@@ -7979,6 +8062,56 @@ def _research_honest_candidate(state, earned_only=False):
                 "or timed out, so no item with a "
                 "deadline could be verified. No "
                 "deadline is claimed.", [])
+    # (d2) (v1.0.55, round-40 research-a) LATENCY
+    # COVERAGE CLOSE: seven minutes elapsed, repeated
+    # searches, listing pages held, and no dated item
+    # with a shown deadline — the remaining wall is
+    # route latency, not gathering. Close dated from
+    # evidence held: listings named, every deadline
+    # field not shown, enumeration stated as only what
+    # the searches returned. Mid-run only at this deep
+    # pressure; a run still gathering earns nothing.
+    if earned_only and _date_demanded(task) \
+            and _search_count(state) >= 3 \
+            and _elapsed_seconds(state) >= 420 \
+            and not any(d for _t, d, _n, _h
+                        in _dated_listing_items(state)):
+        listings = []
+        seen = set()
+        search_obs = list(_observation_texts(
+            state.get("messages") or [], ("web_search",)))
+        search_obs += [
+            _step_result_full(s) for s in steps
+            if (s.tool if hasattr(s, "tool")
+                else s.get("tool")) == "web_search"
+            and _step_result_full(s)]
+        for obs in search_obs:
+            for ln in (obs or "").splitlines():
+                m = re.match(
+                    r"\s*\d+[.)]\s+(.+?)\s+—\s+"
+                    r"(https?://\S+)", ln)
+                if m and m.group(2) not in seen:
+                    seen.add(m.group(2))
+                    listings.append(
+                        (m.group(1).strip(),
+                         _host_of(m.group(2))))
+        if len(listings) >= 2:
+            items = "\n".join(
+                f"- {title} ({host}) — deadline not "
+                "shown in the evidence held"
+                for title, host in listings[:5])
+            return (
+                "Route latency spent most of this task's "
+                "wall, so I am closing from the evidence "
+                "held rather than searching further. "
+                "The listing pages my searches "
+                "returned:\n" + items
+                + "\nEnumeration: only the listings "
+                  "the searches returned — completeness "
+                  "beyond them is not claimed. No "
+                  "deadline is claimed for any of them "
+                  "— none was shown in the evidence "
+                  "held.", [])
     # (e) (v1.0.42, round-27 fix 2) FIGURE COVERAGE AT A
     # STOP PATH: a figure task whose repeated searches
     # returned listing pages naming sources but showing
@@ -9162,6 +9295,40 @@ def _format_constrained_finish(state, summary):
     return None
 
 
+def _repair_json_object(text):
+    """Parse a JSON object tolerantly: strict first,
+    then the mechanical repairs a model reply needs —
+    trailing commas, single-quoted/Python-literal form,
+    unquoted keys. Returns the dict or None. Only
+    shape repairs; values are never altered, and the
+    format validator still judges the result."""
+    t = (text or "").strip()
+    m = _FENCE_RE.search(t)
+    if m and t.startswith("```"):
+        t = m.group(1).strip()
+    for cand in (t, re.sub(r",\s*([}\]])", r"\1", t)):
+        try:
+            obj = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    try:
+        obj = ast.literal_eval(t)
+    except Exception:
+        obj = None
+    if isinstance(obj, dict):
+        return obj
+    fixed = re.sub(r"([{,]\s*)([A-Za-z_]\w*)\s*:",
+                   r'\1"\2":', t)
+    fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+    try:
+        obj = json.loads(fixed)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
 def _bare_json_reply(state, content):
     """The reply text when it IS the bare JSON object a
     format-constrained task asks for — or None. The
@@ -9181,15 +9348,18 @@ def _bare_json_reply(state, content):
     text = (content or "").strip()
     if not text:
         return None
-    try:
-        obj = json.loads(text)
-    except ValueError:
+    # (v1.0.55, round-40 format-a) Fenced and
+    # mechanically-malformed bare JSON (trailing comma,
+    # single quotes, unquoted keys) is repaired to the
+    # object it plainly is, then judged by the same
+    # format validator — values untouched.
+    obj = _repair_json_object(text)
+    if obj is None:
         return None
-    if not isinstance(obj, dict):
+    canonical = json.dumps(obj)
+    if _format_constrained_finish(state, canonical) is not None:
         return None
-    if _format_constrained_finish(state, text) is not None:
-        return None
-    return text
+    return canonical
 
 
 def _format_reply_defect(state, content):
@@ -9209,9 +9379,28 @@ def _format_reply_defect(state, content):
     if "json" not in low or "nothing else" not in low:
         return None
     text = (content or "").strip()
-    if not text or not _json_literals(text):
+    if not text:
         return None
-    return _format_constrained_finish(state, text)
+    if _json_literals(text):
+        return _format_constrained_finish(state, text)
+    # (v1.0.55) A JSON-shaped reply that does not parse
+    # at all earns the parse defect named, not the
+    # generic nudge she repeats into a stop.
+    bare = text
+    m = _FENCE_RE.search(bare)
+    if m and bare.startswith("```"):
+        bare = m.group(1).strip()
+    if bare.startswith("{"):
+        try:
+            json.loads(bare)
+        except ValueError as e:
+            return ("your reply is meant to be the JSON "
+                    "object alone but it does not parse "
+                    f"({e}) — reply with one valid JSON "
+                    "object, double-quoted keys and "
+                    "strings, no trailing comma, nothing "
+                    "else")
+    return None
 
 
 def _malformed_shape(content, error):
@@ -12015,7 +12204,17 @@ class TaskLoop:
             return
         got = _verified_code(state)
         if not got:
-            return
+            # (v1.0.55, round-40 code-a) Wrapper-green
+            # proof earns the STEER (never the
+            # deterministic close): executions through a
+            # subprocess wrapper that printed the inner
+            # returncode 0 / tests passed, no error
+            # shape, file referenced, after its last
+            # change. The model still finishes itself
+            # and the finish gates still judge.
+            got = _wrapper_green_code(state)
+            if not got:
+                return
         rel, green = got
         steps = state.get("steps") or []
         changed = (state.get("changed_step") or {}).get(rel, 0)
@@ -12027,6 +12226,22 @@ class TaskLoop:
         if len(green) < 2 and not read_back:
             return
         state["code_steered"] = True
+        open_items = [str(it.get("text") or it.get("title")
+                          or "")
+                      for it in (state.get("plan") or [])
+                      if isinstance(it, dict)
+                      and it.get("status") == "open"]
+        open_items = [t for t in open_items if t]
+        plan_bit = ""
+        if open_items:
+            plan_bit = (
+                " Open plan item(s) stand: "
+                + "; ".join(open_items[:3])
+                + ". A verification item the green runs "
+                  "already prove is marked done first "
+                  "with plan_note done=[that item] — "
+                  "do not re-verify it, do not drop it; "
+                  "then finish at zero open items.")
         messages.append({"role": "user", "content":
             f"{rel} is already proven: you executed it "
             "green after its last change and have since "
@@ -12035,7 +12250,7 @@ class TaskLoop:
             f"{rel} as the output and stating what the "
             "green run showed. Do not run further "
             "verification steps; they only spend the "
-            "task's budget."})
+            "task's budget." + plan_bit})
         self._checkpoint(state)
 
     def _maybe_heading_steer(self, state, messages):

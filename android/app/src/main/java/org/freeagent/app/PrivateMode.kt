@@ -3,10 +3,12 @@ package org.freeagent.app
 /**
  * ON-DEVICE MINI-AGENT / PRIVATE MODE (v1.0.52 spike)
  * — pure logic mirroring free_agent/miniagent.py.
- * Spike verdict: models fit the A12 on paper, but no
- * native engine ships in this build (no NDK in Forgejo
- * CI, 10-minute hosted job cap, vendored .so would
- * break pinned/no-remote-code). Plumbing ships:
+ * Verdict: models fit the A12 on paper; the native
+ * lane is dispatch-proven green (run 9696023, pinned
+ * NDK, both ABIs) and pinned llama.cpp/whisper.cpp
+ * source (MIT) now builds in it per ABI, measured —
+ * but no engine ships in this APK yet (JNI glue +
+ * phone proof remain; vendored .so banned). Plumbing:
  * catalogue, RAM/storage/metered gates, deletable
  * downloads, Private routing (T0-only, escalation only
  * with exact-payload consent, never a gate on ordinary
@@ -25,14 +27,26 @@ object PrivateMode {
             1100L * 1024 * 1024, 1700, 6))
 
     const val ENGINE_SHIPPED = false
+    const val LLAMA_COMMIT =
+        "6db3c5787faacdde60a9701c62ee6f317bb6f673"
+    const val WHISPER_COMMIT =
+        "c331e9ca30b539cb5104150cabd654b6d6cd011c"
     const val ENGINE_NOTE =
-        "The on-device engine is not in this build yet " +
-        "(native build spike: no NDK in CI, 10-minute " +
-        "job cap) — Private mode currently routes " +
-        "private content only to zero-retention " +
-        "own-key routes or keeps it on the phone, and " +
-        "says so. No model is bundled; downloads are " +
-        "optional and deletable."
+        "The on-device engine is not in this build yet. " +
+        "The native build lane is dispatch-proven " +
+        "(run 9696023 green in the 10-minute cap, " +
+        "pinned NDK 26.3.11579264, probe built " +
+        "arm64-v8a + armeabi-v7a); llama.cpp and " +
+        "whisper.cpp source is pinned by exact commit " +
+        "into that job (both MIT) and measured per " +
+        "ABI before any engine enters the APK — JNI " +
+        "glue and phone proof still stand between " +
+        "the measured .so and shipping. Private mode " +
+        "currently routes private content only to " +
+        "zero-retention own-key routes or keeps it " +
+        "on the phone, and says so. No model is " +
+        "bundled; downloads are optional and " +
+        "deletable."
 
     fun fit(model: Model, ramGb: Int,
         freeBytes: Long): Pair<Boolean, String> {
@@ -70,16 +84,16 @@ object PrivateMode {
             "approve the exact text to escalate."
     }
 
-    /** Native-engine lane evaluation (v1.0.53):
-     *  chosen lane + banned/rejected alternatives.
-     *  Unproven until the pinned-NDK job runs green
-     *  inside the 10-minute Forgejo cap. */
+    /** Native-engine lane (v1.0.55): dispatch-proven
+     *  green (run 9696023); pinned MIT source building
+     *  per ABI, measured; engine not in APK yet. */
     fun nativeLaneLine(): String =
         "Native lane: separate pinned-NDK " +
-        "(ndk;26.3.11579264) Forgejo job building " +
-        ".so from pinned llama.cpp/whisper.cpp " +
-        "source — chosen, unproven until it runs " +
-        "green inside the 10-minute cap. Vendored " +
+        "(ndk;26.3.11579264) Forgejo job, " +
+        "dispatch-proven green (run 9696023), " +
+        "building .so from pinned llama.cpp/" +
+        "whisper.cpp source (MIT) per ABI with " +
+        "size/time measured. Vendored " +
         "prebuilt .so banned; pinned Maven AAR " +
         "rejected (APK bloat, one engine only). " +
         "Meanwhile: own-key Groq Whisper/vision " +

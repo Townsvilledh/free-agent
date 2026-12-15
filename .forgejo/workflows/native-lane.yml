@@ -1,19 +1,33 @@
-# Native-engine lane probe (v1.0.53 evaluation).
-# workflow_dispatch ONLY: measures whether a separate
-# pinned-NDK job fits the 10-minute codeberg-medium
-# cap. Builds native-probe/probe.c for both phone ABIs
-# and uploads the .so files as a CI artifact. Nothing
-# here enters the APK; vendored prebuilt .so stays
-# banned. Only after this runs green in cap do we pin
-# llama.cpp/whisper.cpp source commits into this job.
+# Native-engine lane (v1.0.55): pinned-source engine
+# build in the proven dispatch lane. Dispatch proof:
+# run 9696023 green in cap, pinned NDK 26.3.11579264,
+# probe arm64-v8a + armeabi-v7a, artifact 8,484 bytes.
+# Real sources pinned by exact commit (both MIT):
+#   llama.cpp   6db3c5787faacdde60a9701c62ee6f317bb6f673
+#   whisper.cpp c331e9ca30b539cb5104150cabd654b6d6cd011c
+# workflow_dispatch ONLY, one job per ABI in parallel
+# so each fits the 10-minute codeberg-medium cap; .so
+# files + size/time evidence upload as CI artifacts.
+# Nothing enters the APK yet: engine enters only after
+# green in cap, size/ABI measured acceptable, JNI glue
+# written, phone proof. Vendored prebuilt .so banned;
+# models stay download-on-demand, never bundled.
 name: native-lane-probe
 on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  LLAMA_COMMIT: 6db3c5787faacdde60a9701c62ee6f317bb6f673
+  WHISPER_COMMIT: c331e9ca30b539cb5104150cabd654b6d6cd011c
 jobs:
-  native-probe:
+  native-engine:
     runs-on: codeberg-medium
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -22,7 +36,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install pinned NDK
+      - name: Install pinned NDK and cmake
         shell: bash
         run: |
           set -x
@@ -38,22 +52,57 @@ jobs:
           printf '8933bad161af4178b1185d1a37fbf41ea5269\n' > "$ANDROID_HOME/licenses/android-sdk-license"
           printf 'd56f5187479451eabf01fb78af6dfcb131a\n' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
           printf 'y\n%.0s' {1..30} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "cmake;3.22.1"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-      - name: Build probe for both ABIs
+      - name: Fetch pinned engine sources
         shell: bash
         run: |
           set -x
-          echo "native-lane: building probe both ABIs"
+          fetch_pinned() {
+            repo="$1"; commit="$2"; dir="$3"
+            mkdir -p "$dir" && cd "$dir"
+            git init -q
+            git remote add origin "$repo"
+            git fetch -q --depth 1 origin "$commit"
+            git checkout -q FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$commit"
+            head -3 LICENSE || true
+            cd ..
+          }
+          fetch_pinned https://github.com/ggml-org/llama.cpp "$LLAMA_COMMIT" llama.cpp
+          fetch_pinned https://github.com/ggml-org/whisper.cpp "$WHISPER_COMMIT" whisper.cpp
+      - name: Build engines
+        shell: bash
+        run: |
+          set -x
           NDK="$ANDROID_HOME/ndk/26.3.11579264"
-          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          mkdir -p out/arm64-v8a out/armeabi-v7a
-          "$TC/aarch64-linux-android29-clang" -shared -fPIC -O2 native-probe/probe.c -o out/arm64-v8a/liblille_probe.so
-          "$TC/armv7a-linux-androideabi29-clang" -shared -fPIC -O2 native-probe/probe.c -o out/armeabi-v7a/liblille_probe.so
-          ls -la out/arm64-v8a out/armeabi-v7a
-      - name: Upload probe artifact
+          CMAKE="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          ABI="${{ matrix.abi }}"
+          echo "native-lane: building pinned engines $ABI"
+          mkdir -p "out/$ABI"
+          start=$(date +%s)
+          for src in llama.cpp whisper.cpp; do
+            "$CMAKE" -S "$src" -B "build-$src" \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-29 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+              -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF \
+              -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF \
+              -DGGML_NATIVE=OFF
+            "$CMAKE" --build "build-$src" -j"$(nproc)"
+            find "build-$src" -name "*.so" -exec cp -v {} "out/$ABI/" \;
+          done
+          end=$(date +%s)
+          echo "native-lane: $ABI build seconds $((end-start))"
+          ls -la "out/$ABI"
+          printf 'abi=%s\nllama=%s\nwhisper=%s\nbuild_seconds=%s\n' "$ABI" "$LLAMA_COMMIT" "$WHISPER_COMMIT" "$((end-start))" > "out/$ABI/EVIDENCE.txt"
+          wc -c "out/$ABI"/*.so >> "out/$ABI/EVIDENCE.txt"
+          cat "out/$ABI/EVIDENCE.txt"
+      - name: Upload engine artifact
         uses: actions/upload-artifact@v3
         with:
-          name: native-probe-so
+          name: native-engine-${{ matrix.abi }}
           path: out/
           if-no-files-found: error

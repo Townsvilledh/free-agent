@@ -46,7 +46,7 @@ class Lille153Test {
         assertFalse(PrivateMode.ENGINE_SHIPPED)
         val line = PrivateMode.nativeLaneLine()
         assertTrue(line.contains("pinned-NDK"))
-        assertTrue(line.contains("unproven"))
+        assertTrue(line.contains("dispatch-proven"))
         assertTrue(line.contains("banned"))
         assertTrue(PrivateMode.statusLine(
             4, 2L * 1024 * 1024 * 1024)
