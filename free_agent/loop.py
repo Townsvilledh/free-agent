@@ -6611,10 +6611,12 @@ def _latency_budget_line(state):
     """Named latency budget for a carried research close
     (v1.0.57, round-42): elapsed + tool steps are the
     run's own record, never an invented deadline/figure."""
-    return (f"Latency budget: closing from held evidence "
-            f"at {int(_elapsed_seconds(state))}s elapsed / "
-            f"{_tool_step_count(state)} tool steps rather "
-            f"than spending more route latency.")
+    # No numerals: a carried close is judged by the
+    # ungrounded-numbers gate, and elapsed/step counts
+    # are not tool evidence (round-43 research-b).
+    return ("Latency budget: closing from held "
+            "evidence rather than spending more "
+            "route latency.")
 
 
 _PARALLEL_SAFE = ("web_search", "browser_open",
