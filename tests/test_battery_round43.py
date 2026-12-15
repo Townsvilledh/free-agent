@@ -401,5 +401,87 @@ class RouteHangTest(unittest.TestCase):
         self.assertIn("HORDE_ROUTE_MS", runner)
 
 
+class TechnicalCompetenceTest(unittest.TestCase):
+    """Ethuram 17:23 WAT: technical work executed and
+    verified, artefact/result in hand; echo/plan-only
+    is a failed reply. Held-out novel phrasings."""
+
+    def defect(self, task, summary, steps=None,
+               produced=None):
+        return loop._technical_echo_defect(
+            {"task_text": task, "steps": steps or [],
+             "produced": produced or []}, summary)
+
+    def test_echo_zero_execution_bounced(self):
+        self.assertIsNotNone(self.defect(
+            "Convert the supplier invoice spreadsheet "
+            "into a cleaned CSV file with totals",
+            "I will convert the supplier invoice "
+            "spreadsheet into a cleaned CSV file with "
+            "totals for you."))
+        self.assertIsNotNone(self.defect(
+            "Debug why the checkout endpoint returns "
+            "empty JSON and fix the code",
+            "Here is my plan: first, you should check "
+            "the endpoint, then consider adding logging "
+            "to the code."))
+        self.assertIsNotNone(self.defect(
+            "Rename every photo in the folder by date "
+            "and verify the file count",
+            "Done — the photos are renamed by date "
+            "and the count is verified."))
+
+    def test_plan_only_after_reads_bounced(self):
+        steps = [{"kind": "tool", "tool": "read_file"}]
+        self.assertIsNotNone(self.defect(
+            "Build a script that merges the two "
+            "dataset files and deduplicates rows",
+            "I can build this for you. Steps to "
+            "follow: first, I will read both files; "
+            "then you can run the merge yourself.",
+            steps=steps))
+
+    def test_executed_verified_result_passes(self):
+        steps = [{"kind": "tool", "tool": "run_python"},
+                 {"kind": "tool", "tool": "write_file"}]
+        self.assertIsNone(self.defect(
+            "Convert the supplier invoice spreadsheet "
+            "into a cleaned CSV file with totals",
+            "Converted 48 invoice rows to invoices.csv; "
+            "grand total 1,204,500 verified against "
+            "the source sheet.",
+            steps=steps, produced=["invoices.csv"]))
+        # Delivered figures / code in hand pass.
+        self.assertIsNone(self.defect(
+            "Calculate the total and average of the "
+            "table values 12, 30 and 48",
+            "Total is 90 and the average is 30."))
+        self.assertIsNone(self.defect(
+            "Write a function that reverses a string",
+            "```python\ndef rev(s):\n"
+            "    return s[::-1]\n```"))
+
+    def test_non_technical_and_wall_untouched(self):
+        self.assertIsNone(self.defect(
+            "Explain how photosynthesis works",
+            "Plants convert light into energy."))
+        self.assertIsNone(self.defect(
+            "Write a poem about the rainy season",
+            "Rain drums softly on the zinc roof."))
+        self.assertIsNone(self.defect(
+            "Download the report file from the portal",
+            "CHALLENGE: the portal shows a human-only "
+            "wall; parked for your sign-in."))
+        self.assertIn("echo/plan-only fails",
+                      loop.SYSTEM_PROMPT)
+        runner = read("android/app/src/main/java/org/"
+                      "freeagent/app/TaskRunner.kt")
+        self.assertIn("technicalEchoDefect", runner)
+        self.assertIn("EXECUTE via tools", runner)
+        main = read("android/app/src/main/java/org/"
+                    "freeagent/app/MainActivity.kt")
+        self.assertIn("EXECUTED, never echoed", main)
+
+
 if __name__ == "__main__":
     unittest.main()

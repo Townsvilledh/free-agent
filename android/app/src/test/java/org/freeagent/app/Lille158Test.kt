@@ -2,6 +2,7 @@ package org.freeagent.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -105,5 +106,60 @@ class Lille158Test {
         assertFalse(line.lowercase().contains("pollinations"))
         assertFalse(line.lowercase().contains("horde"))
         assertFalse(line.lowercase().contains("groq"))
+    }
+
+    @Test
+    fun technicalEchoBouncedExecutedPasses() {
+        // Echo/plan with zero executed steps bounces.
+        assertNotNull(FinishChecks.technicalEchoDefect(
+            "Convert the supplier invoice spreadsheet " +
+                "into a cleaned CSV file with totals",
+            "I will convert the supplier invoice " +
+                "spreadsheet into a cleaned CSV file " +
+                "with totals for you.", 0, emptyList()))
+        assertNotNull(FinishChecks.technicalEchoDefect(
+            "Debug why the checkout endpoint returns " +
+                "empty JSON and fix the code",
+            "Here is my plan: first, you should " +
+                "check the endpoint, then consider " +
+                "adding logging to the code.",
+            0, emptyList()))
+        // Plan-only after reads, nothing produced.
+        assertNotNull(FinishChecks.technicalEchoDefect(
+            "Build a script that merges the two " +
+                "dataset files and deduplicates rows",
+            "I can build this. Steps to follow: " +
+                "first, I will read both files; then " +
+                "you can run the merge yourself.",
+            1, emptyList()))
+        // Executed + verified artefact passes.
+        assertEquals(null, FinishChecks
+            .technicalEchoDefect(
+                "Convert the supplier invoice " +
+                    "spreadsheet into a cleaned CSV " +
+                    "file with totals",
+                "Converted 48 rows to invoices.csv; " +
+                    "total 1204500 verified.",
+                2, listOf("invoices.csv")))
+        // Delivered figures / explanation pass.
+        assertEquals(null, FinishChecks
+            .technicalEchoDefect(
+                "Calculate the total and average of " +
+                    "the table values 12, 30 and 48",
+                "Total is 90 and the average is 30.",
+                0, emptyList()))
+        assertEquals(null, FinishChecks
+            .technicalEchoDefect(
+                "Explain how photosynthesis works",
+                "Plants convert light into energy.",
+                0, emptyList()))
+        // Honest wall passes.
+        assertEquals(null, FinishChecks
+            .technicalEchoDefect(
+                "Download the report file from the " +
+                    "portal",
+                "CHALLENGE: human-only wall; parked " +
+                    "for your sign-in.",
+                0, emptyList()))
     }
 }

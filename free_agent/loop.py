@@ -54,7 +54,7 @@ Rules:
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
 - Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
 - Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
-- Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply (parallel URLs; never dependent click/type). Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else labelled snippet, close early. First principles, own mind: reason from this task's constraints, evidence, tradeoffs; original output only, no generic/template filler; name why each choice fits, its cost/risk. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Code: file + test result in words. Page-fact: open named page directly.
+- Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply (parallel URLs; never dependent click/type). Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else labelled snippet, close early. First principles, own mind: reason from this task's constraints, evidence, tradeoffs; original output only, no generic/template filler; name why each choice fits, its cost/risk. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Technical: EXECUTE via tools, verify vs state, deliver artefact/result; echo/plan-only fails. Code: file + test result. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
@@ -6764,6 +6764,177 @@ def _generic_filler_defect(state, summary):
     return None
 
 
+# Technical competence (Ethuram phone verdict
+# 2026-12-15 17:23 WAT: "not doing technical work —
+# generic echo instead of real work"). An executable
+# technical task is done by EXECUTING — code, files,
+# browser, tools — verifying the output against state
+# and delivering the artefact/result in hand. A finish
+# that echoes the request back or describes a plan
+# with no executed work behind it is a failed reply,
+# the same class as false completion.
+_TECHNICAL_TASK_RE = re.compile(
+    r"\b(code|script|program|programme|function|class|"
+    r"bug|debug|compile|refactor|regex|algorithm|api|"
+    r"endpoint|database|sql|query|spreadsheet|csv|json|"
+    r"xml|html|css|javascript|python|kotlin|java|"
+    r"shell|terminal|command|file|folder|document|pdf|"
+    r"image|photo|video|audio|archive|zip|convert|"
+    r"extract|parse|merge|split|rename|download|"
+    r"upload|install|deploy|configure|automate|"
+    r"calculate|compute|analyse|analyze|dataset|"
+    r"build|fix|repair|test|run|execute|create|"
+    r"write|edit|generate|scrape|fetch|check|verify|"
+    r"inspect|measure|count|total|sort|filter|"
+    r"transform|clean|validate|backup|restore|sync|"
+    r"website|webpage|app|bot|server|form|"
+    r"spreadsheet|table|chart|report file)\b", re.I)
+_TECHNICAL_STRONG_RE = re.compile(
+    r"\b(code|script|program|function|bug|debug|"
+    r"compile|refactor|regex|algorithm|api|endpoint|"
+    r"database|sql|csv|json|xml|html|css|javascript|"
+    r"python|kotlin|shell|terminal|convert|extract|"
+    r"parse|deploy|automate|dataset|scrape)\b|"
+    r"\.\w{1,5}\b", re.I)
+_EXPLAIN_ONLY_RE = re.compile(
+    r"^\s*(explain|describe|what is|what are|why|"
+    r"how does|how do|tell me about|advise|recommend|"
+    r"plan|draft|write|compose)\b[^.]{0,40}"
+    r"\b(post|poem|story|essay|letter|song|caption|"
+    r"bio|announcement)\b|"
+    r"^\s*(explain|describe|what is|what are|why|"
+    r"how does|how do|tell me about|advise|recommend|"
+    r"plan|draft)\b", re.I)
+_PLAN_ONLY_RE = re.compile(
+    r"\b(i will|i'll|i would|i can|you can|you should|"
+    r"steps? (to|are|would)|first,? (you|i|we)|"
+    r"here'?s (a|the|my) plan|plan:|approach:|"
+    r"to do this|in order to|make sure to|"
+    r"remember to|consider (using|adding|creating))\b",
+    re.I)
+_WALL_RE = re.compile(
+    r"\b(challenge|not_connected|not connected|"
+    r"human-only wall|sign-?in wall|login wall|"
+    r"cannot access|can't access|no access|"
+    r"permission denied|blocked by|"
+    r"needs? (your|the user'?s) (sign-?in|login|"
+    r"approval|code|password)|parked|waiting on you)\b",
+    re.I)
+_RESULT_RE = re.compile(
+    r"(\d|https?://|\b\w+\.\w{1,5}\b|"
+    r"\b(created|wrote|written|saved|built|ran|run|"
+    r"tested|verified|checked|fixed|converted|"
+    r"extracted|downloaded|uploaded|installed|"
+    r"deployed|output|result|passed|failed|error|"
+    r"found|measured|counted|total(?:led|s)?)\b)",
+    re.I)
+
+
+def _technical_task(task):
+    """Executable technical work: a strong technical
+    object, or an action verb bound to a technical
+    object. Explain/advise/draft-prose-only asks are
+    not executable work unless they also name a
+    strong technical object to produce or operate on."""
+    text = task or ""
+    if _TECHNICAL_STRONG_RE.search(text):
+        # "explain this code" is explanation, not work:
+        # an explain-only frame with no production verb
+        # stays prose.
+        if _EXPLAIN_ONLY_RE.search(text) and not re.search(
+                r"\b(fix|build|create|write|edit|run|"
+                r"convert|extract|generate|make)\b",
+                text, re.I):
+            return False
+        return True
+    if _EXPLAIN_ONLY_RE.search(text):
+        return False
+    hits = _TECHNICAL_TASK_RE.findall(text)
+    return len(set(h.lower() for h in hits)) >= 2
+
+
+def _technical_echo_defect(state, summary):
+    """Defect string when a technical-task finish is
+    echo/plan-only with no executed work or verified
+    artefact behind it; None when real work backs it
+    (tool executions + a delivered result/artefact),
+    when the task is not executable technical work, or
+    when the finish honestly names a wall."""
+    task = state.get("task_text") or ""
+    text = summary or ""
+    if not _technical_task(task):
+        return None
+    if _WALL_RE.search(text):
+        return None
+    steps = state.get("steps") or []
+    executed = [
+        s for s in steps
+        if (s.get("kind") if isinstance(s, dict)
+            else getattr(s, "kind", ""))
+        in ("tool", "sentinel-denied", "malformed",
+            "repair")
+        and (s.get("tool") if isinstance(s, dict)
+             else getattr(s, "tool", ""))
+        not in ("", "finish", "plan_note")]
+    produced = [p for p in (state.get("produced") or [])
+                if not str(p).rsplit("/", 1)[-1]
+                .startswith("_lille_")]
+    if not executed and not produced:
+        # A result actually delivered in the finish —
+        # new figures the task did not state, or code
+        # in hand — is work product, not echo, unless
+        # the task demanded execution/verification
+        # itself (run/test/check it), which only a
+        # tool step can satisfy.
+        exec_demand = re.search(
+            r"\b(run|execute|test|verify|check|inspect|"
+            r"measure)\b[^.]{0,60}\b(it|the|this|that|"
+            r"code|script|file|output|result|page|"
+            r"site|app)\b", task, re.I)
+        task_nums = set(re.findall(r"\d[\d,.]*", task))
+        new_nums = [n for n in
+                    re.findall(r"\d[\d,.]*", text)
+                    if n not in task_nums]
+        code_in_hand = "```" in text or bool(re.search(
+            r"\{[^{}]*\"[^\"]+\"\s*:[^{}]*\}", text)) \
+            or bool(re.search(r"^\s*\|.+\|\s*$", text, re.M))
+        if not exec_demand and (new_nums or code_in_hand) \
+                and not _PLAN_ONLY_RE.search(text):
+            return None
+        return ("no executed work: this is executable "
+                "technical work and zero tool steps ran "
+                "— echoing the request or describing a "
+                "plan is not doing it")
+    if produced:
+        return None
+    # Work ran but nothing was produced: the finish
+    # must still deliver a result, not echo the ask
+    # or restate a plan.
+    task_words = {w for w in re.findall(
+        r"[a-z][a-z-]{3,}", task.lower())
+        if w not in _STOP}
+    text_words = {w for w in re.findall(
+        r"[a-z][a-z-]{3,}", text.lower())
+        if w not in _STOP}
+    echo = (len(task_words & text_words)
+            / max(1, len(task_words)))
+    novel = len(text_words - task_words)
+    plan_hits = len(_PLAN_ONLY_RE.findall(text))
+    has_result = bool(_RESULT_RE.search(text))
+    if echo >= 0.85 and novel <= 6 and not has_result:
+        return ("echo of the request: the finish "
+                "restates the ask with no verified "
+                "result or artefact delivered")
+    if plan_hits >= 2 and not has_result:
+        return ("plan-only finish: the finish "
+                "describes intended steps with no "
+                "executed result or artefact delivered")
+    if plan_hits >= 3 and novel <= 8:
+        return ("plan-only finish: intended steps "
+                "stand in for the executed result")
+    return None
+
+
 def _selfimprove_finish_defect(state, summary):
     """Off-topic / ungrounded self-improve finish defect
     (v1.0.57, round-42 probe): canonical B markers must
@@ -11807,6 +11978,21 @@ class TaskLoop:
                     "mind; original considered output, "
                     "no template filler or stock "
                     "structure. Rewrite, then finish."), None, None
+        # (v1.0.58, Ethuram 17:23 WAT) Technical echo:
+        # executable work finished with no executed
+        # steps / no verified artefact / plan-only
+        # text bounces naming the execution path —
+        # same class as false completion.
+        tech = _technical_echo_defect(state, summary)
+        if tech and not deterministic:
+            return (f"your finish does no technical work "
+                    f"— {tech}. Execute it: run the code, "
+                    "write/edit the file, use the browser/"
+                    "tools, verify the output against "
+                    "state, and deliver the artefact or "
+                    "result in hand. Echoing the request "
+                    "or describing a plan is a failed "
+                    "reply. Do the work, then finish."), None, None
         contra_msg = finish_consistency(state, summary)
         if contra_msg:
             # (v1.0.46, round-31 contradiction-bounce

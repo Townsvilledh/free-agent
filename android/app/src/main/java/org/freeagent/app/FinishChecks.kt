@@ -612,6 +612,162 @@ object FinishChecks {
     const val NO_OPEN_BOUNCES_FIELD = "noOpenBounces"
     const val NO_OPEN_FIELD = "noOpenReason"
 
+    /** Technical-echo bounce fields (v1.0.58, Ethuram
+     *  17:23 WAT phone verdict). */
+    const val TECH_ECHO_BOUNCES_FIELD = "techEchoBounces"
+    const val TECH_ECHO_FIELD = "techEchoReason"
+
+    private val TECH_STRONG = Regex(
+        """\b(code|script|program|function|bug|debug|""" +
+        """compile|refactor|regex|algorithm|api|endpoint|""" +
+        """database|sql|csv|json|xml|html|css|javascript|""" +
+        """python|kotlin|shell|terminal|convert|extract|""" +
+        """parse|deploy|automate|dataset|scrape)\b|""" +
+        """\.\w{1,5}\b""", RegexOption.IGNORE_CASE)
+    private val TECH_WORDS = Regex(
+        """\b(code|script|program|function|bug|debug|""" +
+        """compile|refactor|regex|algorithm|api|endpoint|""" +
+        """database|sql|spreadsheet|csv|json|xml|html|""" +
+        """css|javascript|python|kotlin|java|shell|""" +
+        """terminal|command|file|folder|document|pdf|""" +
+        """image|photo|video|audio|archive|zip|convert|""" +
+        """extract|parse|merge|split|rename|download|""" +
+        """upload|install|deploy|configure|automate|""" +
+        """calculate|compute|analyse|analyze|dataset|""" +
+        """build|fix|repair|test|run|execute|create|""" +
+        """write|edit|generate|scrape|fetch|check|""" +
+        """verify|inspect|measure|count|total|sort|""" +
+        """filter|transform|clean|validate|backup|""" +
+        """restore|sync|website|webpage|app|bot|server|""" +
+        """form|table|chart)\b""", RegexOption.IGNORE_CASE)
+    private val EXPLAIN_ONLY = Regex(
+        """^\s*(explain|describe|what is|what are|why|""" +
+        """how does|how do|tell me about|advise|""" +
+        """recommend|plan|draft|write|compose)\b""" +
+        """[^.]{0,40}\b(post|poem|story|essay|letter|""" +
+        """song|caption|bio|announcement)\b|""" +
+        """^\s*(explain|describe|what is|what are|why|""" +
+        """how does|how do|tell me about|advise|""" +
+        """recommend|plan|draft)\b""",
+        RegexOption.IGNORE_CASE)
+    private val PLAN_ONLY = Regex(
+        """\b(i will|i'll|i would|i can|you can|""" +
+        """you should|steps? (to|are|would)|""" +
+        """first,? (you|i|we)|here'?s (a|the|my) plan|""" +
+        """plan:|approach:|to do this|in order to|""" +
+        """make sure to|remember to|""" +
+        """consider (using|adding|creating))\b""",
+        RegexOption.IGNORE_CASE)
+    private val WALL = Regex(
+        """\b(challenge|not_connected|not connected|""" +
+        """human-only wall|sign-?in wall|login wall|""" +
+        """cannot access|can't access|no access|""" +
+        """permission denied|blocked by|parked|""" +
+        """waiting on you)\b""", RegexOption.IGNORE_CASE)
+    private val RESULT = Regex(
+        """(\d|https?://|\b\w+\.\w{1,5}\b|""" +
+        """\b(created|wrote|written|saved|built|ran|""" +
+        """tested|verified|checked|fixed|converted|""" +
+        """extracted|downloaded|uploaded|installed|""" +
+        """deployed|output|result|passed|failed|""" +
+        """error|found|measured|counted)\b)""",
+        RegexOption.IGNORE_CASE)
+    private val STOP_WORDS = setOf(
+        "the", "a", "an", "and", "or", "for", "with",
+        "without", "your", "you", "this", "that", "from",
+        "into", "over", "under", "should", "would",
+        "could", "their", "there", "these", "those",
+        "about", "which", "while", "where", "when",
+        "what", "will", "have", "has", "had", "been",
+        "being", "them", "they", "then", "than", "more",
+        "most", "such", "only", "also", "each", "other")
+
+    private fun techTask(task: String): Boolean {
+        if (TECH_STRONG.containsMatchIn(task)) {
+            if (EXPLAIN_ONLY.containsMatchIn(task) &&
+                !Regex("""\b(fix|build|create|write|""" +
+                    """edit|run|convert|extract|""" +
+                    """generate|make)\b""",
+                    RegexOption.IGNORE_CASE)
+                    .containsMatchIn(task)) return false
+            return true
+        }
+        if (EXPLAIN_ONLY.containsMatchIn(task))
+            return false
+        return TECH_WORDS.findAll(task)
+            .map { it.value.lowercase() }
+            .toSet().size >= 2
+    }
+
+    /** Technical competence (v1.0.58): executable work
+     *  finished as echo/plan with no executed steps or
+     *  verified artefact is a failed reply, same class
+     *  as false completion. Mirror of the core loop's
+     *  _technical_echo_defect. [executed] = tool
+     *  observations this task recorded. */
+    fun technicalEchoDefect(
+        task: String, summary: String,
+        executed: Int, produced: List<String>
+    ): String? {
+        if (!techTask(task)) return null
+        if (WALL.containsMatchIn(summary)) return null
+        val realProduced = produced.filter {
+            !it.substringAfterLast('/')
+                .startsWith("_lille_")
+        }
+        if (executed == 0 && realProduced.isEmpty()) {
+            val execDemand = Regex(
+                """\b(run|execute|test|verify|check|""" +
+                """inspect|measure)\b[^.]{0,60}\b(it|""" +
+                """the|this|that|code|script|file|""" +
+                """output|result|page|site|app)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(task)
+            val taskNums = Regex("""\d[\d,.]*""")
+                .findAll(task).map { it.value }.toSet()
+            val newNums = Regex("""\d[\d,.]*""")
+                .findAll(summary).map { it.value }
+                .any { it !in taskNums }
+            val artefactInHand =
+                summary.contains("```") ||
+                Regex("""\{[^{}]*"[^"]+"\s*:[^{}]*\}""")
+                    .containsMatchIn(summary) ||
+                Regex("""(?m)^\s*\|.+\|\s*$""")
+                    .containsMatchIn(summary)
+            if (!execDemand &&
+                (newNums || artefactInHand) &&
+                !PLAN_ONLY.containsMatchIn(summary))
+                return null
+            return "no executed work: this is " +
+                "executable technical work and zero " +
+                "tool steps ran — echoing the request " +
+                "or describing a plan is not doing it"
+        }
+        if (realProduced.isNotEmpty()) return null
+        fun words(t: String) = Regex("""[a-z][a-z-]{3,}""")
+            .findAll(t.lowercase()).map { it.value }
+            .filter { it !in STOP_WORDS }.toSet()
+        val taskWords = words(task)
+        val textWords = words(summary)
+        val echo = taskWords.intersect(textWords).size
+            .toDouble() / maxOf(1, taskWords.size)
+        val novel = (textWords - taskWords).size
+        val planHits = PLAN_ONLY.findAll(summary).count()
+        val hasResult = RESULT.containsMatchIn(summary)
+        if (echo >= 0.85 && novel <= 6 && !hasResult)
+            return "echo of the request: the finish " +
+                "restates the ask with no verified " +
+                "result or artefact delivered"
+        if (planHits >= 2 && !hasResult)
+            return "plan-only finish: the finish " +
+                "describes intended steps with no " +
+                "executed result or artefact delivered"
+        if (planHits >= 3 && novel <= 8)
+            return "plan-only finish: intended steps " +
+                "stand in for the executed result"
+        return null
+    }
+
     private fun normText(text: String): String =
         text.lowercase()
             .replace(Regex("""\s+"""), " ").trim()

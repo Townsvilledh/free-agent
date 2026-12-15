@@ -121,7 +121,7 @@ class TaskRunner(private val context: Context) {
             "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat and the value goes to secure storage; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "All files are notes inside the app sandbox; use relative paths. " +
             "When fully done, call finish and list produced notes in outputs. Never invent tool results. " +
-            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. Technical work: EXECUTE via tools (code/files/browser), verify output against state, deliver the artefact/result in hand; echoing the request or describing a plan instead of doing it is a failed reply. First principles, own mind; no generic template filler. " +
             SelfFacts.promptLine()
         private const val BROWSER_SYSTEM_PROMPT =
             "You are Lille, an autonomous agent completing a task in your OWN browser on the user's phone by calling tools. " +
@@ -168,7 +168,7 @@ class TaskRunner(private val context: Context) {
             "browser to the user for a step the TASK ITSELF names (e.g. signing in with their OWN " +
             "account): it is honoured only on tasks that carry a user step — the task text will say " +
             "so. Never invent tool results. " +
-            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. Technical work: EXECUTE via tools (code/files/browser), verify output against state, deliver the artefact/result in hand; echoing the request or describing a plan instead of doing it is a failed reply. First principles, own mind; no generic template filler. " +
             SelfFacts.promptLine()
         private val CHALLENGE_RE =
             Regex("^CHALLENGE kind=(\\S+) detail=(.*?) — ", RegexOption.DOT_MATCHES_ALL)
@@ -1600,6 +1600,43 @@ class TaskRunner(private val context: Context) {
                             FinishChecks.NO_OPEN_FIELD,
                             noOpen,
                             "finish rejected: $noOpen.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // TECHNICAL ECHO (v1.0.58, Ethuram
+                // 17:23 WAT): executable technical work
+                // finished as echo/plan with no executed
+                // steps or verified artefact bounces
+                // naming the execution path — same class
+                // as false completion. One bounce; a
+                // second parks.
+                val techEcho = FinishChecks
+                    .technicalEchoDefect(
+                        text, summaryText,
+                        finishObservations.size,
+                        producedNow)
+                if (techEcho != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.TECH_ECHO_BOUNCES_FIELD,
+                            FinishChecks.TECH_ECHO_FIELD,
+                            techEcho,
+                            "finish rejected: your finish " +
+                                "does no technical work — " +
+                                "$techEcho. Execute it: " +
+                                "run the code, write/edit " +
+                                "the file, use the browser/" +
+                                "tools, verify the output " +
+                                "against state, and deliver " +
+                                "the artefact or result in " +
+                                "hand. Echoing the request " +
+                                "or describing a plan is a " +
+                                "failed reply. Do the work, " +
+                                "then finish.",
                             messages, stepsDone, windowSteps)
                     ) {
                         reflectTask(id)

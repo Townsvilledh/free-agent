@@ -136,7 +136,13 @@ class MainActivity : AppCompatActivity() {
             "tense — never narrate a finished result. If the user is " +
             "giving you a job to do in the world — not a question to " +
             "answer — and no task has been started for it, answer in " +
-            "chat as far as chat reaches. Never ask " +
+            "chat as far as chat reaches. Technical work is " +
+            "EXECUTED, never echoed: do the real work with " +
+            "tools, verify the output, deliver the result — " +
+            "restating the request or describing a plan " +
+            "instead of doing it is a failed reply. " +
+            "Reason from first principles, in your own " +
+            "mind; no generic template filler. Never ask " +
             "\"Want me to take that on as a task?\" — jobs are " +
             "started by the app, never by asking."
         private const val MAX_HISTORY = 20
