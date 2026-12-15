@@ -191,16 +191,16 @@ ENGINE_PACK_FILES = (
     "libllama.so", "libwhisper.so",
     "liblille_engine_probe.so")
 ENGINE_PACKS = [
-    {"abi": "arm64-v8a", "bytes": 8604320,
+    {"abi": "arm64-v8a", "bytes": 3265056,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-arm64-v8a-"
             "1.0.56.zip",
-     "sha256": ""},
-    {"abi": "armeabi-v7a", "bytes": 6156196,
+     "sha256": "5ecb5bbd935661538a97526423e6bb55203a0bbc769792d4a2524f5b802fb519"},
+    {"abi": "armeabi-v7a", "bytes": 2958134,
      "url": "https://bitcoin-or-nothing.pages.dev"
             "/lille/engine/lille-engine-armeabi-v7a-"
             "1.0.56.zip",
-     "sha256": ""},
+     "sha256": "593146798b9612cb71fa35055614245077234193b9c2d29dbb10f1336279c7c9"},
 ]
 
 
@@ -240,7 +240,7 @@ def engine_pack_gate(device_abis, free_bytes, metered,
             "Optional and deletable; no model is "
             "bundled and no local answer is claimed "
             "until the phone proves the engine loads.")
-    need = int(pack["bytes"] * 1.2)
+    need = int(pack["bytes"] * 3)  # download + installed .so
     if free_bytes < need:
         return False, (
             f"Engine pack needs {need // (1024*1024)} MB "

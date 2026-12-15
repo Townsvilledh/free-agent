@@ -32,8 +32,8 @@ class EnginePackTest(unittest.TestCase):
     def test_measured_sizes(self):
         sizes = {p["abi"]: p["bytes"]
                  for p in miniagent.ENGINE_PACKS}
-        self.assertEqual(sizes["arm64-v8a"], 8604320)
-        self.assertEqual(sizes["armeabi-v7a"], 6156196)
+        self.assertEqual(sizes["arm64-v8a"], 3265056)
+        self.assertEqual(sizes["armeabi-v7a"], 2958134)
 
     def test_gates(self):
         # No matching ABI.

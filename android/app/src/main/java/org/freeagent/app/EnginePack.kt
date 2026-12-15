@@ -40,14 +40,16 @@ object EnginePack {
         "libggml.so", "libllama.so", "libwhisper.so",
         "liblille_engine_probe.so")
     val PACKS = listOf(
-        Pack("arm64-v8a", 8604320L,
+        Pack("arm64-v8a", 3265056L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-arm64-v8a-" +
-            "1.0.56.zip", ""),
-        Pack("armeabi-v7a", 6156196L,
+            "1.0.56.zip",
+            "5ecb5bbd935661538a97526423e6bb55203a0bbc769792d4a2524f5b802fb519"),
+        Pack("armeabi-v7a", 2958134L,
             "https://bitcoin-or-nothing.pages.dev" +
             "/lille/engine/lille-engine-armeabi-v7a-" +
-            "1.0.56.zip", ""))
+            "1.0.56.zip",
+            "593146798b9612cb71fa35055614245077234193b9c2d29dbb10f1336279c7c9"))
 
     fun packFor(deviceAbis: List<String>): Pack? =
         PACKS.firstOrNull { it.abi in deviceAbis }
@@ -74,7 +76,7 @@ object EnginePack {
             "model is bundled and no local answer is " +
             "claimed until the phone proves the " +
             "engine loads."
-        val need = (pack.bytes * 1.2).toLong()
+        val need = pack.bytes * 3 // download + installed
         if (freeBytes < need) return false to
             "Engine pack needs ${need / (1024 * 1024)}" +
             " MB free; this phone has " +
