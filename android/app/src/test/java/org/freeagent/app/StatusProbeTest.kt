@@ -111,11 +111,11 @@ class StatusProbeTest {
             ),
             now
         )
-        assertTrue(answer.contains("Taking a short pause before the next step"))
-        assertTrue(answer.contains("she continues on her own"))
+        assertTrue(answer.contains("taking a short pause before the next step"))
+        assertTrue(answer.contains("it continues on its own"))
         assertTrue(
             answer.contains(
-                "Next try around " + TaskTransparency.clockLabel(181_000L) + "."
+                "continues on its own around " + TaskTransparency.clockLabel(181_000L) + "."
             )
         )
     }

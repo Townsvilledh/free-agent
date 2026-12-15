@@ -237,7 +237,7 @@ class TaskTransparencyTest {
         val text = TaskTransparency.statusText(searchedTask(TaskStates.RUNNING), now)
         assertTrue(text.contains("Working on it here"))
         assertTrue(text.contains("Last step: Wrote digest.txt"))
-        assertTrue(text.contains("Now: working on the next step."))
+        assertTrue(text.contains("Now: Waiting for a reply to come back"))
         assertTrue(
             text.contains("Last movement " + TaskTransparency.clockLabel(t0) + ".")
         )
@@ -249,7 +249,7 @@ class TaskTransparencyTest {
         val waitingRoute = TaskTransparency.statusText(
             searchedTask(TaskStates.WAITING_ROUTE).put("nextRetryAt", retry), now
         )
-        assertTrue(waitingRoute.contains("Taking a short pause before the next step"))
+        assertTrue(waitingRoute.contains("Waiting for an answer to come back"))
         assertTrue(waitingRoute.contains("she continues on her own"))
         assertTrue(
             waitingRoute.contains("Next try around " + TaskTransparency.clockLabel(retry) + ".")

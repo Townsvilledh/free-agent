@@ -37,15 +37,17 @@ class TaskGateTest {
 
     @Test
     fun runSlotsAreBounded() {
-        // v1.0.48: admission bound is runaway
-        // protection (6 runs), not a browsing limit.
+        // v1.0.58: admission bound is runaway
+        // protection (10 runs, Ethuram 5-10 browser
+        // multitask), not a browsing limit.
         val gate = TaskGate()
-        for (id in listOf("a", "b", "c", "d", "e", "f")) {
+        for (id in listOf("a", "b", "c", "d", "e", "f",
+                "g", "h", "i", "j")) {
             assertTrue(gate.tryAcquire(id, needsBrowser = false))
         }
-        assertFalse(gate.tryAcquire("g", needsBrowser = false))
+        assertFalse(gate.tryAcquire("k", needsBrowser = false))
         gate.release("a")
-        assertTrue(gate.tryAcquire("g", needsBrowser = false))
+        assertTrue(gate.tryAcquire("k", needsBrowser = false))
     }
 
     @Test
