@@ -483,5 +483,35 @@ class TechnicalCompetenceTest(unittest.TestCase):
         self.assertIn("EXECUTED, never echoed", main)
 
 
+class SupporterBasketTest(unittest.TestCase):
+    """Ethuram correction 2026-12-15 20:01 WAT: the
+    20% is founder upkeep/support to his wallet, not
+    a float seed; corrected account pinned, old
+    wording absent repo-wide in prompt sources."""
+
+    def test_corrected_account_pinned(self):
+        from free_agent import selffacts
+        block = selffacts.facts_block()
+        for phrase in (
+                "unlimited backers, any amount",
+                "20% to Ethuram",
+                "founder upkeep/support",
+                "sent to his wallet",
+                "80% held in basket stablecoins",
+                "Lubrica/licensing/float",
+                "replenished by fees",
+                "refundable/withdrawable any time",
+                "1-35% immediate",
+                ">35-50% after 3 days",
+                ">50-100% after 7 days"):
+            self.assertIn(phrase, block)
+        self.assertNotIn("float seed", block.lower())
+        android = read("android/app/src/main/java/org/"
+                       "freeagent/app/SelfFacts.kt")
+        self.assertIn("founder upkeep/support", android)
+        self.assertNotIn("float seed", android.lower())
+        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 6750)
+
+
 if __name__ == "__main__":
     unittest.main()
