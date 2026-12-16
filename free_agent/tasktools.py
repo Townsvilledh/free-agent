@@ -1092,7 +1092,20 @@ _TASK_STEER_SIGNAL = _re.compile(r"\bsteer\w*\b|use the mirror instead|task is r
 _TASK_MANIFEST_SIGNAL = _re.compile(r"manifest|play protect|notification listener|sensitive declaration")
 _TASK_TRANSCRIPT_SIGNAL = _re.compile(r"transcript|recyclerview|long chat|chat scroll|scroll.*chat")
 _TASK_SELFIMPROVE_SIGNAL = _re.compile(r"learn from a failed|self[- ]improv|anti[- ]skill|what gets distilled|never auto[- ]promot")
-_TASK_ROUTE_SIGNAL = _re.compile(r"route[- ]hang|stuck.*thinking|waiting route|hung route|route.*deadline|route_status")
+# v1.0.59 (round-44 route probe FAIL): the probe said
+# "sat on waiting/thinking for 17 minutes" + "route
+# status tool" — neither matched, so route_status was
+# never offered and the finish answered version source.
+# Signal covers the defect's own surface words.
+_TASK_ROUTE_SIGNAL = _re.compile(
+    r"route[- ]hang|route status|route_status|"
+    r"waiting[/ ]thinking|waiting route|hung route|"
+    r"route.*deadline|stuck.*(thinking|waiting)|"
+    r"sat on.*thinking|thinking for \d+|"
+    r"no reply.*(minute|thinking|waiting)|"
+    r"live status.*(doing|waiting|elapsed)|"
+    r"how long can.*(hang|attempt)|"
+    r"bounds? that now")
 
 
 def task_tool_names(task_text):

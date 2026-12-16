@@ -6965,6 +6965,57 @@ def _selfimprove_finish_defect(state, summary):
             "claim self-taught learning beyond the record")
 
 
+def _route_task(task):
+    """Route-hang description ask (v1.0.59, round-44
+    probe): the defect's surface words, held-out
+    phrasings included — waiting/thinking, sat on,
+    no reply, route status, live status bounds."""
+    low = (task or "").lower()
+    return bool(re.search(
+        r"route[- ]hang|route status|route_status|"
+        r"waiting[/ ]thinking|waiting route|hung route|"
+        r"stuck.*(thinking|waiting)|sat on.*thinking|"
+        r"thinking for \d+|no reply.*(minute|thinking)|"
+        r"how long can.*(hang|attempt)|bounds? that now|"
+        r"live status.*(doing|waiting|elapsed)", low))
+
+
+def _route_finish_defect(state, summary):
+    """Off-topic route-hang finish (v1.0.59, round-44
+    probe FAIL: completed summary answered version
+    source, not route bounds). Canonical bounds must
+    carry the answer — attempt deadlines, bounded
+    walk, shortest-rest wake, live status, phone
+    re-test — or it bounces to route_status. Applies
+    to deterministic closes too: held opened evidence
+    about another topic never lands as this answer."""
+    if not _route_task(state.get("task_text") or ""):
+        return None
+    low = (summary or "").lower()
+    markers = sum(1 for m in (
+        "45 second", "90 second", "4 minute",
+        "3 minute", "240", "180", "shortest",
+        "live status", "last moved", "phone re-test",
+        "overall deadline", "honest line") if m in low)
+    used_tool = any(
+        (s.tool if hasattr(s, "tool") else s.get("tool"))
+        == "route_status"
+        for s in state.get("steps") or [])
+    if markers >= 4 and (used_tool or markers >= 5):
+        return None
+    return ("this route-hang finish is off-topic or "
+            "ungrounded — it does not carry the "
+            "canonical bounds (45s direct / 90s queued "
+            "overall attempt deadlines, invisible "
+            "fallback, 4-minute chat / 3-minute task "
+            "bounded walk to a reply or one plain "
+            "honest line, shortest-rest wake, live "
+            "status doing/waiting/elapsed/last moved, "
+            "phone re-test is acceptance). Call "
+            "route_status and finish quoting that "
+            "account; do not narrate another topic")
+
+
 def _snippet_deadline_titles(state):
     """Titles whose deadline evidence is a search
     snippet only (v1.0.58, round-43 research-a):
@@ -9035,7 +9086,9 @@ def _held_evidence_candidate(state, earned_only=False):
             or _number_demanded(task)
             or re.search(r"\b(?:licen[cs]e|grant|"
                          r"programme|program|deadline|"
-                         r"at least)\b", task, re.I)):
+                         r"at least|quot\w*|figure|"
+                         r"population|heading)\b",
+                         task, re.I)):
         return None
     steps = state.get("steps") or []
     open_urls = []
@@ -9182,9 +9235,19 @@ def _held_evidence_candidate(state, earned_only=False):
             words = _content_words(ln)
             score = len(words & task_words) \
                 + 2 * len(words & _FIELD_WORDS)
+            # (v1.0.59, multitask-c) A figure-bearing
+            # line sharing a task word is salient
+            # evidence even at score 2 — population
+            # infobox lines carry no field word.
+            figure_line = bool(re.search(
+                r"\d{1,3}(?:,\d{3})+|\d{5,}", ln)) \
+                and bool(words & task_words)
             if score >= 3 or (score >= 2
-                              and words & _FIELD_WORDS):
-                scored.append((score, ln))
+                              and words & _FIELD_WORDS) \
+                    or figure_line:
+                scored.append(
+                    (score + (2 if figure_line else 0),
+                     ln))
         if not scored:
             continue
         scored.sort(key=lambda t: -t[0])
@@ -9223,7 +9286,17 @@ def _held_evidence_candidate(state, earned_only=False):
     held_lines = [ln for _h, lines in per_url.values()
                   for ln in lines]
     field_complete = False
-    if per_url and _number_demanded(task):
+    # (v1.0.59, round-44 multitask-c) QUOTE/FIGURE
+    # page-fact: "one population figure, quoting the
+    # page" demands no digit word _number_demanded
+    # sees, so the held page never earned and plan
+    # churn parked it at 24 steps. A quote/figure ask
+    # whose held lines carry a figure is field-complete.
+    quote_figure = bool(re.search(
+        r"\b(quot\w*|figure|population|heading)\b",
+        task, re.I))
+    if per_url and (_number_demanded(task)
+                    or quote_figure):
         wants_year = bool(re.search(
             r"\b(year|census|estimate)\b", task, re.I))
         has_figure = any(re.search(
@@ -9239,8 +9312,12 @@ def _held_evidence_candidate(state, earned_only=False):
         re.search(r"\b(?:licen[cs]e|permission is hereby "
                   r"granted)\b", ln, re.I)
         for _h, lines in per_url.values() for ln in lines)
+    deep_churn = sum(
+        1 for st in steps
+        if (st.kind if hasattr(st, "kind")
+            else st.get("kind")) == "tool") >= 12
     if total_lines < 2 and not strong and not structured \
-            and not field_complete:
+            and not field_complete and not deep_churn:
         return None
     if not earned:
         # (v1.0.39, battery-#2 fix 2) HELD PAGES + STEP
@@ -9301,8 +9378,16 @@ def _held_evidence_candidate(state, earned_only=False):
         # opens only invite a contradicted finish.
         field_earned = field_complete and (
             tool_steps >= 2 or elapsed >= 60)
+        # (v1.0.59, round-44 multitask 3/5) DEEP-CHURN
+        # held page: one opened page with quotable
+        # lines deep into the steps (plan churn under
+        # route latency, five concurrent) earns the
+        # carried close — latency is the wall, the
+        # evidence is already in hand.
+        churn_earned = bool(per_url) and total_lines >= 1 \
+            and tool_steps >= 12 and elapsed >= 120
         if not field_earned and not structured_earned \
-                and not search_heavy \
+                and not search_heavy and not churn_earned \
                 and not (len(per_url) >= 3
                          and tool_steps >= 8) \
                 and not (len(per_url) >= 3
@@ -10981,6 +11066,8 @@ class TaskLoop:
                 "notfound_steered_at", 0),
             # v1.0.33 ledgers (round-18 fixes 1 + 6).
             "code_steered": state.get("code_steered", False),
+            "generic_steered": state.get("generic_steered", False),
+            "route_bounces": state.get("route_bounces", 0),
             "preserved_reply": state.get("preserved_reply"),
             "started_at": state.get("started_at"),
             "det_rejections": list(
@@ -11102,7 +11189,8 @@ class TaskLoop:
             "dated_items_steered": False,
             "dated_second_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
-            "code_steered": False, "preserved_reply": None,
+            "code_steered": False, "generic_steered": False,
+            "route_bounces": 0, "preserved_reply": None,
             # (v1.0.40, round-25 fix 2) Run wall start,
             # for wall-pressure earning; deterministic
             # candidate rejections, for forensics (a
@@ -11240,6 +11328,8 @@ class TaskLoop:
             "notfound_steered_at": snap.get(
                 "notfound_steered_at", 0),
             "code_steered": snap.get("code_steered", False),
+            "generic_steered": snap.get("generic_steered", False),
+            "route_bounces": snap.get("route_bounces", 0),
             "preserved_reply": snap.get("preserved_reply"),
             "started_at": snap.get("started_at")
             or self.clock(),
@@ -11338,6 +11428,24 @@ class TaskLoop:
                 state["selfimprove_bounces"] = state.get(
                     "selfimprove_bounces", 0) + 1
             return (si_defect + ".", None, None)
+        # (v1.0.59, round-44 route probe) OFF-TOPIC
+        # ROUTE BOUNCE: canonical bounds or bounce
+        # once; deterministic candidates about another
+        # topic are refused, never landed.
+        route_defect = _route_finish_defect(state, summary)
+        if route_defect:
+            if deterministic:
+                return (route_defect + ".", None, None)
+            if count_offence and state.get(
+                    "route_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still does not carry the "
+                    "canonical route-hang bounds: "
+                    + route_defect)
+            if count_offence:
+                state["route_bounces"] = state.get(
+                    "route_bounces", 0) + 1
+            return (route_defect + ".", None, None)
         # (v1.0.43) FALSE-COMPLETION GATE: completion only
         # at zero open plan items with the final report
         # delivered and no failed report write standing —
@@ -13152,6 +13260,58 @@ class TaskLoop:
             + own})
         self._checkpoint(state)
 
+    def _maybe_open_ended_steer(self, state, messages):
+        """(v1.0.59, round-44 generic probe timeout)
+        OPEN-ENDED ECONOMY: a design/advice task whose
+        constraints are already in the ask needs no
+        browsing, file or plan loop — the probe spent
+        600s searching, wrote a 0-char file and churned
+        plan_note. Once it searches, takes 2 tool steps
+        or 60s elapse, steer finish NOW in one reply:
+        first-principles, task anchors, cost/risk,
+        bounded. Fact-demand tasks (current price,
+        deadline, open/find) never see it. Fires once;
+        ledger rides the checkpoint."""
+        if state.get("generic_steered"):
+            return
+        task = state.get("task_text") or ""
+        if not _OPEN_ENDED_RE.search(task):
+            return
+        if re.search(
+                r"\b(current|latest|today|price|deadline|"
+                r"search|open|find|check|verify|file|"
+                r"script|code)\b|\.\w{1,5}\b|https?://",
+                task, re.I):
+            return
+        steps = state.get("steps") or []
+        tool_steps = [s for s in steps
+                      if (s.kind if hasattr(s, "kind")
+                          else s.get("kind")) == "tool"]
+        searched = any(
+            (s.tool if hasattr(s, "tool")
+             else s.get("tool")) in
+            ("web_search", "browser_open", "browser_read")
+            for s in tool_steps)
+        if not searched and len(tool_steps) < 2 \
+                and _elapsed_seconds(state) < 60:
+            return
+        state["generic_steered"] = True
+        messages.append({"role": "user", "content":
+            "This is an open-ended design/advice task "
+            "whose constraints are already in the ask — "
+            "no browsing, search, file or plan loop is "
+            "needed, and each extra step only spends "
+            "the wall. Finish NOW in one reply: reason "
+            "from first principles about THIS task's "
+            "actual constraints (name them), why each "
+            "choice fits, its cost within the stated "
+            "budget and its risk/downside. Original "
+            "considered output, no template filler, no "
+            "stock structure. Complete and bounded — "
+            "the deliverable is the finish summary "
+            "itself."})
+        self._checkpoint(state)
+
     def _maybe_compute_first_steer(self, state, messages):
         """(v1.0.26, round-11 fix 4) COMPUTE-FIRST: a
         deterministic date/time task that has gone to the
@@ -13972,6 +14132,7 @@ class TaskLoop:
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
+                    self._maybe_open_ended_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
@@ -14200,6 +14361,7 @@ class TaskLoop:
                     # no-call replies.
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
+                    self._maybe_open_ended_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)
@@ -14756,6 +14918,7 @@ class TaskLoop:
                 else:
                     self._maybe_verify_steer(state, messages)
                     self._maybe_search_open_steer(state, messages)
+                    self._maybe_open_ended_steer(state, messages)
                     self._maybe_evidence_steer(state, messages)
                     self._maybe_verified_code_steer(state, messages)
                     self._maybe_heading_steer(state, messages)

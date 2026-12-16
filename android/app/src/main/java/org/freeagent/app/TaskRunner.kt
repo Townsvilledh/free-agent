@@ -1644,6 +1644,27 @@ class TaskRunner(private val context: Context) {
                     }
                     continue
                 }
+                // ROUTE-HANG GROUNDING (v1.0.59,
+                // round-44 probe FAIL): a route-bounds
+                // ask finished off-topic bounces to
+                // the canonical account. One bounce;
+                // a second parks.
+                val routeDefect = FinishChecks
+                    .routeFinishDefect(text, summaryText)
+                if (routeDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.ROUTE_BOUNCES_FIELD,
+                            FinishChecks.ROUTE_FIELD,
+                            routeDefect,
+                            "finish rejected: $routeDefect.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 // RESEARCH FIELDS (v1.0.17, class 5):
                 // research answers are content claims — every
                 // listed item tracing to a fetched source

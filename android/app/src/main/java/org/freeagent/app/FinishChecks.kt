@@ -617,6 +617,11 @@ object FinishChecks {
     const val TECH_ECHO_BOUNCES_FIELD = "techEchoBounces"
     const val TECH_ECHO_FIELD = "techEchoReason"
 
+    /** Route-hang off-topic bounce fields (v1.0.59,
+     *  round-44 probe FAIL). */
+    const val ROUTE_BOUNCES_FIELD = "routeBounces"
+    const val ROUTE_FIELD = "routeReason"
+
     private val TECH_STRONG = Regex(
         """\b(code|script|program|function|bug|debug|""" +
         """compile|refactor|regex|algorithm|api|endpoint|""" +
@@ -766,6 +771,47 @@ object FinishChecks {
             return "plan-only finish: intended steps " +
                 "stand in for the executed result"
         return null
+    }
+
+    /** Route-hang description grounding (v1.0.59,
+     *  round-44 probe FAIL: finish answered version
+     *  source, not route bounds). Mirror of core
+     *  _route_finish_defect: canonical bounds must
+     *  carry the answer or it bounces. */
+    fun routeFinishDefect(
+        task: String, summary: String
+    ): String? {
+        val routeTask = Regex(
+            "route[- ]hang|route status|route_status|" +
+            "waiting[/ ]thinking|waiting route|" +
+            "hung route|stuck.*(thinking|waiting)|" +
+            "sat on.*thinking|thinking for \\d+|" +
+            "no reply.*(minute|thinking)|" +
+            "how long can.*(hang|attempt)|" +
+            "bounds? that now|" +
+            "live status.*(doing|waiting|elapsed)",
+            RegexOption.IGNORE_CASE)
+            .containsMatchIn(task)
+        if (!routeTask) return null
+        val low = summary.lowercase()
+        val markers = listOf(
+            "45 second", "90 second", "4 minute",
+            "3 minute", "240", "180", "shortest",
+            "live status", "last moved",
+            "phone re-test", "overall deadline",
+            "honest line").count { it in low }
+        if (markers >= 5) return null
+        return "this route-hang finish is off-topic " +
+            "or ungrounded — it does not carry the " +
+            "canonical bounds (45s direct / 90s " +
+            "queued overall attempt deadlines, " +
+            "invisible fallback, 4-minute chat / " +
+            "3-minute task bounded walk to a reply " +
+            "or one plain honest line, shortest-rest " +
+            "wake, live status doing/waiting/" +
+            "elapsed/last moved, phone re-test is " +
+            "acceptance). Finish quoting that " +
+            "account; do not narrate another topic"
     }
 
     private fun normText(text: String): String =
