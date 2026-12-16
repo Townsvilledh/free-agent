@@ -9182,6 +9182,42 @@ def _field_line_ok(field, line, obs_text=""):
     return True
 
 
+def _page_fact_finish_defect(state, summary):
+    """Mirror of Android pageFactDefect: a field ask
+    finished without field evidence bounces once,
+    then parks — never completed wrong (multitask-e
+    claimed no heading exists)."""
+    task = state.get("task_text") or ""
+    field = _page_fact_field(task)
+    if not field or field == "licence":
+        return None
+    text = summary or ""
+    low = text.lower()
+    if field == "heading":
+        ok = ("documentation examples" not in low
+              and not re.search(
+                  r"\b(no|not contain|does not contain|"
+                  r"no visible)\b[^.]*\bheading\b",
+                  low)
+              and len(text.strip()) < 600)
+    elif field == "capital":
+        ok = "capital" in low
+    elif field == "creator":
+        ok = _field_line_ok(field, text, text) or bool(
+            re.search(r"\b(created|creator|founded|"
+                      r"invented|author)\b", low)
+            and re.search(
+                r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b", text))
+    else:  # population
+        ok = _field_line_ok(field, text, text)
+    if ok:
+        return None
+    return (f"this page-fact finish does not carry "
+            f"the asked field ({field}) from the "
+            f"page — finish quoting the {field} line "
+            f"the page itself shows, or park honestly")
+
+
 def _obs_url(obs):
     m = re.search(r"URL:\s*(https?://\S+)", obs or "") \
         or re.search(
@@ -11690,6 +11726,20 @@ class TaskLoop:
         # ROUTE BOUNCE: canonical bounds or bounce
         # once; deterministic candidates about another
         # topic are refused, never landed.
+        pf_defect = _page_fact_finish_defect(
+            state, summary)
+        if pf_defect:
+            if deterministic:
+                return (pf_defect + ".", None, None)
+            if count_offence and state.get(
+                    "pagefact_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still does not carry "
+                    "the asked page field: " + pf_defect)
+            if count_offence:
+                state["pagefact_bounces"] = state.get(
+                    "pagefact_bounces", 0) + 1
+            return (pf_defect + ".", None, None)
         route_defect = _route_finish_defect(state, summary)
         if route_defect:
             if deterministic:
@@ -11736,6 +11786,17 @@ class TaskLoop:
         # those sections satisfies them; bouncing it
         # for unmarked items parked criterion-met
         # work. Execution tasks keep the full gate.
+        # (v1.0.60 repair, round-46 battery1 generic
+        # timeout) A steered open-ended finish IS the
+        # deliverable; plan_note research sections
+        # must not bounce it into route latency.
+        if state.get("generic_steered") \
+                and len(summary or "") > 600 \
+                and not _generic_filler_defect(
+                    state, summary):
+            plan_failures = [
+                f for f in plan_failures
+                if f[0] != "subgoals_open"]
         _task_low = (state.get("task_text") or "").lower()
         if re.search(
                 r"\b(make|create|give|draft|break|"
@@ -12546,6 +12607,18 @@ class TaskLoop:
                 candidates.append(
                     (canon[0], canon[1],
                      "the answered canonical addresses"))
+            # (v1.0.60 repair) ROUTE REPLY CARRY: the
+            # bounds answer already in a reply closes
+            # deterministically instead of bouncing a
+            # summary that describes it (round-46
+            # route probe paused).
+            reply_r, _ur = _deliverable_reply(state)
+            if reply_r and _route_finish_defect(
+                    state, reply_r) is None and all(
+                    reply_r != c[0] for c in candidates):
+                candidates.append(
+                    (reply_r, list(produced),
+                     "the route-bounds deliverable reply"))
             # (v1.0.60) OPEN-ENDED BOUNDED CLOSE: a
             # steered design/advice run holding a
             # whole-picture deliverable (reply or
@@ -13591,6 +13664,13 @@ class TaskLoop:
                 r"search|open|find|check|verify|file|"
                 r"script|code)\b|\.\w{1,5}\b|https?://",
                 task, re.I):
+            return
+        # Planning-deliverable tasks have their own
+        # economy; the generic steer echoed into
+        # planning-a's finish (round-46 battery1).
+        if re.search(r"\b(day-by-day|ordered steps|"
+                     r"break .* into .* steps)\b",
+                     task, re.I):
             return
         steps = state.get("steps") or []
         tool_steps = [s for s in steps

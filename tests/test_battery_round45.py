@@ -232,3 +232,42 @@ class VersionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepairTest(unittest.TestCase):
+    def test_heading_no_heading_claim_defect(self):
+        state = {"task_text":
+                 "Go to example.org and tell me "
+                 "exactly what the page's main "
+                 "heading says."}
+        self.assertIsNotNone(
+            loop._page_fact_finish_defect(
+                state,
+                "The page does not contain a main "
+                "heading element."))
+        self.assertIsNone(
+            loop._page_fact_finish_defect(
+                state, 'The heading says '
+                       '"Example Domain".'))
+
+    def test_field_lines_surface_capital(self):
+        text = ("Navigation menu\n" * 30
+                + "Kampala is the capital of Uganda.\n"
+                + "Other text\n")
+        lines = browsertools._field_lines(text)
+        self.assertTrue(any("capital" in ln
+                            for ln in lines))
+
+    def test_planning_not_generic_steered(self):
+        msgs = []
+        state = {
+            "task_text": "I have 3 days. Make a "
+                         "day-by-day plan.",
+            "steps": [{"kind": "tool",
+                       "tool": "web_search"}],
+            "started_at": time.time()}
+        tl = loop.TaskLoop.__new__(loop.TaskLoop)
+        tl._checkpoint = lambda s: None
+        tl._finish_only = False
+        tl._maybe_open_ended_steer(state, msgs)
+        self.assertEqual(msgs, [])

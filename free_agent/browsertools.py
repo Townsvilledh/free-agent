@@ -864,7 +864,33 @@ def _direct_fetch(url, timeout=20, max_bytes=2_000_000):
                          "title": title, "final": final}
     out.append(_completeness_line(text) + "\n"
                + text[:MAX_TEXT_CHARS])
+    field_lines = _field_lines(text)
+    if field_lines:
+        out.append("FIELD LINES (from the page text):\n"
+                   + "\n".join(field_lines))
     return "\n".join(out), None
+
+
+def _field_lines(text):
+    """Lines carrying common page-fact fields
+    (capital/creator/population/licence), wherever
+    they sit in the page — the head excerpt alone
+    hid Abuja's capital sentence behind navigation
+    (round-46 multitask-a). Bounded, verbatim."""
+    out = []
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if len(ln) < 8 or len(ln) > 220:
+            continue
+        if re.search(
+                r"\b(capital|original author|creator|"
+                r"founded|invented|population|"
+                r"licen[cs]e)\b", ln, re.I):
+            if ln not in out:
+                out.append(ln)
+        if len(out) >= 6:
+            break
+    return out
 
 
 def _html_heading(html):
@@ -912,6 +938,10 @@ def _cached_observation(url):
     text = held["text"]
     out.append(_completeness_line(text) + "\n"
                + text[:MAX_TEXT_CHARS])
+    field_lines = _field_lines(text)
+    if field_lines:
+        out.append("FIELD LINES (from the page text):\n"
+                   + "\n".join(field_lines))
     return "\n".join(out)
 
 
