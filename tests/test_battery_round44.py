@@ -171,3 +171,99 @@ class VersionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AllRoundLawTest(unittest.TestCase):
+    """Ethuram 2026-12-16 16:13 WAT: all-round
+    thinker, thorough, not generic — whole picture,
+    adjacent risks/opportunities, second-order
+    effects, unasked needs. Surface-only = failed."""
+
+    TASK = ("Design a rota for my bakery with three "
+            "bakers, one oven, weekend rushes and a "
+            "small budget. Explain your reasoning.")
+
+    def test_prompt_pins_all_round(self):
+        for phrase in ("all-round", "whole picture",
+                       "adjacent risks/opportunities",
+                       "second-order",
+                       "didn't ask but needs",
+                       "surface-only/generic = failed"):
+            self.assertIn(phrase, loop.SYSTEM_PROMPT)
+        self.assertLessEqual(len(loop.SYSTEM_PROMPT),
+                             6750)
+
+    def test_android_mirrors_all_round(self):
+        main = read("android", "app", "src", "main",
+                    "java", "org", "freeagent", "app",
+                    "MainActivity.kt")
+        runner = read("android", "app", "src", "main",
+                      "java", "org", "freeagent",
+                      "app", "TaskRunner.kt")
+        for src in (main, runner):
+            self.assertIn("all-round", src)
+            self.assertIn("second-order", src)
+            self.assertIn("whole picture", src)
+
+    def test_surface_only_bounces(self):
+        state = {"task_text": self.TASK, "steps": []}
+        surface = (
+            "Put baker one on early shift because the "
+            "oven heats first, baker two on mid shift "
+            "for the weekend rush, and baker three on "
+            "late shift to close. The rota costs the "
+            "same wage bill because hours are split "
+            "evenly, and the budget covers one oven "
+            "running all day. Weekend rushes get two "
+            "bakers overlapping at peak, which keeps "
+            "queues short. Each baker gets two days "
+            "off, so the rota is fair. Write the rota "
+            "on the wall, check it every Monday, and "
+            "swap shifts by agreement when someone is "
+            "sick. That covers the three bakers, the "
+            "one oven, the weekend rush and the small "
+            "budget with a simple repeating pattern "
+            "that everyone can follow without extra "
+            "cost or extra staff being hired at all.")
+        defect = loop._generic_filler_defect(
+            state, surface)
+        self.assertIsNotNone(defect)
+        self.assertIn("surface-only", defect)
+
+    def test_whole_picture_passes(self):
+        state = {"task_text": self.TASK, "steps": []}
+        whole = (
+            "Put baker one on early shift because the "
+            "oven heats first, baker two overlapping "
+            "the weekend rush, baker three closing; "
+            "wage cost stays inside budget because "
+            "hours split evenly. Beyond the rota "
+            "itself: the knock-on risk is burnout "
+            "making quality slip and regulars losing "
+            "trust, so rotate the early shift weekly "
+            "and protect one full weekend off a "
+            "month. Adjacent opportunity: the closing "
+            "baker can prep sourdough starter for "
+            "Monday, turning dead time into a premium "
+            "line. What you didn't ask but needs "
+            "watching: oven maintenance — a single "
+            "oven is a single point of failure, so "
+            "bank a small repair fund from weekend "
+            "takings before it breaks, not after.")
+        self.assertIsNone(
+            loop._generic_filler_defect(state, whole))
+
+    def test_held_out_task_phrasings(self):
+        for task in (
+                "How should I price my sewing "
+                "repairs? Think it through for me.",
+                "Plan a study routine around my night "
+                "shifts and two kids, explain why."):
+            state = {"task_text": task, "steps": []}
+            surface = (
+                "Do the obvious thing in order, keep "
+                "it simple, check weekly, adjust when "
+                "needed, and repeat the pattern. " * 12)
+            self.assertIsNotNone(
+                loop._generic_filler_defect(
+                    state, surface), task)

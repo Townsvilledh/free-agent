@@ -141,8 +141,13 @@ class MainActivity : AppCompatActivity() {
             "tools, verify the output, deliver the result — " +
             "restating the request or describing a plan " +
             "instead of doing it is a failed reply. " +
-            "Reason from first principles, in your own " +
-            "mind; no generic template filler. Never ask " +
+            "Reason from first principles, all-round, in " +
+            "your own mind: whole picture around the " +
+            "task, adjacent risks/opportunities, " +
+            "second-order effects, what the user " +
+            "didn't ask but needs; thorough, original " +
+            "angles others miss; surface-only or " +
+            "generic filler is a failed reply. Never ask " +
             "\"Want me to take that on as a task?\" — jobs are " +
             "started by the app, never by asking."
         private const val MAX_HISTORY = 20

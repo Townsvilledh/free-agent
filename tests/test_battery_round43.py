@@ -248,7 +248,9 @@ class GenericLawTest(unittest.TestCase):
             "Customers without smartphones in Lagos "
             "get a free screen-clean on the third "
             "visit, costing minutes rather than cash. "
-            * 2)
+            "Adjacent angle: repeat visits build "
+            "trust, and the ledger doubles as a "
+            "future parts-demand forecast. " * 2)
         self.assertIsNone(loop._generic_filler_defect(
             {"task_text": self.TASK}, specific))
 
@@ -256,9 +258,9 @@ class GenericLawTest(unittest.TestCase):
         self.assertIsNone(loop._generic_filler_defect(
             {"task_text": "Total prices in items.csv"},
             "game-changer robust solution " * 30))
-        self.assertIn("First principles, own mind",
+        self.assertIn("First principles, all-round own mind",
                       loop.SYSTEM_PROMPT)
-        self.assertIn("no generic/template filler",
+        self.assertIn("surface-only/generic = failed",
                       loop.SYSTEM_PROMPT)
         # Prompt diet guard: the generic-law sentence
         # pushed SYSTEM_PROMPT to 7002 chars, crossing
