@@ -26,7 +26,7 @@ Design (DESIGN #2 — structural perception first):
 - Human pacing: the driver pauses before clicks/typing; the X lane
   rate-limits posting. No mass actions.
 """
-import json, os, re, secrets, string, subprocess, threading, time
+import contextlib, json, os, re, secrets, string, subprocess, threading, time
 import urllib.parse
 
 from . import sandbox
@@ -206,6 +206,17 @@ class _Session:
         self.next_id = 0
         self.last_elements = {}   # ref -> element dict from last read
         self.current_url = ""
+        # (v1.0.60, round-45 multitask) PER-TASK
+        # ISOLATION: five parallel task processes share
+        # one Chrome/profile/debug port, so each drove
+        # the SAME page — reads returned other tasks'
+        # pages and deterministic closes quoted them.
+        # own_url is this process's page; fetched_url
+        # marks a page held by direct fetch only (no
+        # browser navigation yet). Reads revalidate
+        # against own_url under the cross-process lock.
+        self.own_url = ""
+        self.fetched_url = ""
 
     def start(self):
         if self.proc and self.proc.poll() is None:
@@ -278,8 +289,78 @@ class _Session:
 
 _SESSION = _Session()
 
+# (v1.0.60) Cross-process browser lock: parallel task
+# processes share one Chrome; a browser action (and
+# the read-check-reopen sequence) is atomic across
+# processes, while brain calls and direct fetches stay
+# parallel. Reentrant per thread. Bounded wait: a
+# stuck holder must not hang a task past its wall —
+# after the cap the action errors honestly.
+_LOCK_LOCAL = threading.local()
+BROWSER_LOCK_WAIT_SECONDS = 240.0
+
+
+@contextlib.contextmanager
+def _browser_lock():
+    depth = getattr(_LOCK_LOCAL, "depth", 0)
+    if depth:
+        _LOCK_LOCAL.depth = depth + 1
+        try:
+            yield
+        finally:
+            _LOCK_LOCAL.depth = depth
+        return
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    home = freeagent_home()
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(home, "browser-session.lock"),
+                 os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.time() + BROWSER_LOCK_WAIT_SECONDS
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    raise BrowserError(
+                        "browser busy: another task holds "
+                        "the shared browser past the lock "
+                        "budget; retry the open/read")
+                time.sleep(0.25)
+        _LOCK_LOCAL.depth = 1
+        try:
+            yield
+        finally:
+            _LOCK_LOCAL.depth = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+# (v1.0.60) Per-process fetched-page cache: a page
+# read by direct fetch is held whole in THIS process;
+# repeat opens/reads serve from it instantly (per-task
+# budget: no re-open wall), and no other task's page
+# can leak into it. Interactive actions materialise
+# the page in the real browser first.
+_FETCH_CACHE = {}
+_SESSION_DOMAINS = ("x.com", "twitter.com")
+_INTERACTIVE_PATH_RE = re.compile(
+    r"/(login|log-in|signin|sign-in|signup|sign-up|"
+    r"checkout|account|auth|oauth)(/|$|\?)", re.I)
+
 
 def _rpc(action, **kw):
+    with _browser_lock():
+        return _rpc_locked(action, **kw)
+
+
+def _rpc_locked(action, **kw):
     # (2026-12-09 browser-lane fix) An open on this host's
     # egress legitimately takes minutes now: the driver waits
     # out cold-connection loads and paced re-navigations
@@ -384,6 +465,8 @@ def _fmt_window(state, header, needle):
             f"\n(page: {state.get('url', '')})"
     out = [header, f"URL: {state.get('url', '')}",
            f"Title: {state.get('title', '')}"]
+    if state.get("heading"):
+        out.append(f"HEADING: {state['heading']}")
     full = state.get("text") or ""
     idx = full.lower().find(needle.lower())
     if idx < 0:
@@ -419,6 +502,8 @@ def _fmt_state(state, header):
             f"\n(page: {state.get('url', '')})"
     out = [header, f"URL: {state.get('url', '')}",
            f"Title: {state.get('title', '')}"]
+    if state.get("heading"):
+        out.append(f"HEADING: {state['heading']}")
     full = state.get("text") or ""
     struct = _json_structure_line(full)
     if struct:
@@ -604,7 +689,7 @@ def _canonical_fetch_url(url):
     return path.endswith(".json") or path.endswith("/license")
 
 
-def _direct_fetch(url, timeout=20):
+def _direct_fetch(url, timeout=20, max_bytes=2_000_000):
     """(observation, None) when a direct HTTPS fetch of a
     canonical machine-readable address answers, else
     (None, reason). The reader path for canonical
@@ -688,7 +773,7 @@ def _direct_fetch(url, timeout=20):
                 declared = r.headers.get("Content-Length")
                 encoding = (r.headers.get(
                     "Content-Encoding") or "").lower()
-                body = r.read(200_001)
+                body = r.read(max_bytes + 1)
                 if encoding == "gzip":
                     # gzip's own CRC proves completeness;
                     # the compressed length is not the
@@ -722,7 +807,7 @@ def _direct_fetch(url, timeout=20):
         break
     if raw is None:
         return None, last_err
-    if len(raw) > 200_000:
+    if len(raw) > max_bytes:
         return None, "body too large for a direct fetch"
     text = raw.decode("utf-8", "replace")
     # (v1.0.40, round-25 fix 5) A complete body is not
@@ -752,9 +837,15 @@ def _direct_fetch(url, timeout=20):
             w in low for w in ("licence", "license",
                                "permission is hereby")):
         return None, "HTML where licence text was owed"
+    heading = _html_heading(text) if is_html else ""
+    title = _html_title(text) if is_html else ""
     out = [f"FETCH_OK fetched {url} (direct fetch — "
            f"the browser was not needed)",
            f"URL: {final}"]
+    if title:
+        out.append(f"Title: {title}")
+    if heading:
+        out.append(f"HEADING: {heading}")
     struct = _json_structure_line(text)
     if struct:
         out.append(struct)
@@ -764,9 +855,85 @@ def _direct_fetch(url, timeout=20):
         # page states (browser-a's Wikipedia infobox)
         # under tags the model cannot quote.
         text = _html_to_text(text)
+        # (v1.0.60) A JS shell fetches as near-empty
+        # text: not the page. Refuse so the browser
+        # path renders it instead of posing as read.
+        if len(text.strip()) < 200:
+            return None, "fetched HTML is a JS shell"
+    _FETCH_CACHE[url] = {"text": text, "heading": heading,
+                         "title": title, "final": final}
     out.append(_completeness_line(text) + "\n"
                + text[:MAX_TEXT_CHARS])
     return "\n".join(out), None
+
+
+def _html_heading(html):
+    m = re.search(r"(?is)<h1[^>]*>(.*?)</h1>", html or "")
+    if not m:
+        return ""
+    return " ".join(_html_to_text(m.group(1)).split())[:200]
+
+
+def _html_title(html):
+    m = re.search(r"(?is)<title[^>]*>(.*?)</title>",
+                  html or "")
+    if not m:
+        return ""
+    return " ".join(_html_to_text(m.group(1)).split())[:200]
+
+
+def _fetch_first_ok(url):
+    """Direct fetch may read this page without the
+    shared browser (v1.0.60): allowlisted GET page,
+    not a session/interactive surface. Login/account/
+    checkout and the X lane keep the real browser —
+    their state is the point."""
+    host = domain_of(url)
+    if any(host == d or host.endswith("." + d)
+           for d in _SESSION_DOMAINS):
+        return False
+    path = urllib.parse.urlparse(url).path or "/"
+    return not _INTERACTIVE_PATH_RE.search(path)
+
+
+def _cached_observation(url):
+    held = _FETCH_CACHE.get(url)
+    if not held:
+        return None
+    out = [f"FETCH_OK fetched {url} (held page — "
+           "already fetched this task, no re-open "
+           "needed; finish from it or browser_read "
+           "a region)",
+           f"URL: {held['final']}"]
+    if held.get("title"):
+        out.append(f"Title: {held['title']}")
+    if held.get("heading"):
+        out.append(f"HEADING: {held['heading']}")
+    text = held["text"]
+    out.append(_completeness_line(text) + "\n"
+               + text[:MAX_TEXT_CHARS])
+    return "\n".join(out)
+
+
+def _same_page(a, b):
+    def norm(u):
+        p = urllib.parse.urlparse(u or "")
+        return ((p.hostname or "").lower(),
+                (p.path or "/").rstrip("/") or "/")
+    return bool(a) and norm(a) == norm(b)
+
+
+def _materialize():
+    """Interactive action on a fetch-held page: open
+    it in the real browser first (under the lock the
+    caller holds), so clicks/types act on THIS task's
+    page, never another task's."""
+    if _SESSION.fetched_url and _SESSION.own_url:
+        state = _rpc("open", url=_SESSION.own_url,
+                     settle=4)
+        _SESSION.fetched_url = ""
+        return state
+    return None
 
 
 def _html_to_text(html):
@@ -804,18 +971,37 @@ def h_browser_open(task_dir, args):
     # failure falls through to the browser open, the
     # mirror rotation unchanged.
     fetch_note = ""
+    # (v1.0.60) Held page: repeat open of an address
+    # this task already fetched serves from cache —
+    # per-task budget, no shared-browser navigation,
+    # no other task's page can answer for it.
+    cached = _cached_observation(url)
+    if cached is not None:
+        _SESSION.own_url = url
+        _SESSION.fetched_url = url
+        return cached
     # Host-gated (FREEAGENT_CANONICAL_FETCH=1, set by
     # hostkeys for real runs): a direct fetch is real
     # network, so it never fires inside unit tests or
     # unconfigured embeddings by surprise.
+    # (v1.0.60) FETCH-FIRST ISOLATION: any allowlisted
+    # read page is fetched directly before the shared
+    # browser is touched — five parallel tasks each
+    # hold their own page; the browser is only for
+    # session/interactive surfaces and fetch failures
+    # (JS shells, walls), where the cross-process
+    # lock + own-url revalidation isolate it.
     if os.environ.get("FREEAGENT_CANONICAL_FETCH") == "1" \
-            and _canonical_fetch_url(url):
+            and (_canonical_fetch_url(url)
+                 or _fetch_first_ok(url)):
         fetch_started = time.time()
         fetched, fetch_err = _direct_fetch(url)
         _CONTEXT["browser_open_spent"] = float(
             _CONTEXT.get("browser_open_spent") or 0.0) + \
             (time.time() - fetch_started)
         if fetched is not None:
+            _SESSION.own_url = url
+            _SESSION.fetched_url = url
             return fetched
         fetch_note = (f" (direct fetch also failed: "
                       f"{fetch_err})")
@@ -882,6 +1068,8 @@ def h_browser_open(task_dir, args):
                 fetched, _ferr = _direct_fetch(url)
                 if fetched is not None:
                     _charge()
+                    _SESSION.own_url = url
+                    _SESSION.fetched_url = url
                     return fetched
             _charge()
             return f"error: {e2}{fetch_note}"
@@ -907,6 +1095,8 @@ def h_browser_open(task_dir, args):
             return f"error: {e}{fetch_note}"
         if not _is_chrome_error(state.get("url") or ""):
             _charge()
+            _SESSION.own_url = https_url
+            _SESSION.fetched_url = ""
             return _fmt_state(state, f"BROWSER_OK opened {https_url} "
                               "(retried over https after the http "
                               "open failed to load)")
@@ -915,13 +1105,39 @@ def h_browser_open(task_dir, args):
     guard = _domain_guard(state)
     if guard and not state.get("challenge"):
         return guard
+    _SESSION.own_url = url
+    _SESSION.fetched_url = ""
     note = " (retried once after a driver timeout)" if retried else ""
     return _fmt_state(state, f"BROWSER_OK opened {url}{note}")
 
 
 def h_browser_read(task_dir, args):
+    needle = str(args.get("text") or "").strip()
+    # (v1.0.60) Fetch-held page: read regions from
+    # this task's own held text — instant, isolated,
+    # no shared browser, no re-open wall.
+    if _SESSION.fetched_url \
+            and _SESSION.fetched_url in _FETCH_CACHE:
+        held = _FETCH_CACHE[_SESSION.fetched_url]
+        state = {"url": held["final"],
+                 "title": held.get("title", ""),
+                 "heading": held.get("heading", ""),
+                 "text": held["text"], "elements": []}
+        if needle:
+            return _fmt_window(state, "PAGE", needle)
+        return _fmt_state(state, "PAGE")
     try:
-        state = _rpc("read")
+        with _browser_lock():
+            state = _rpc("read")
+            # Another parallel task may have navigated
+            # the shared browser since this task opened
+            # its page: never return that page. Re-open
+            # THIS task's page and read it instead.
+            if _SESSION.own_url and not _same_page(
+                    state.get("url"), _SESSION.own_url):
+                state = _rpc("open",
+                             url=_SESSION.own_url,
+                             settle=4)
     except BrowserError as e:
         return f"error: {e}"
     # (v1.0.24, battery fix 7) `text` is a find-within-page:
@@ -929,13 +1145,18 @@ def h_browser_read(task_dir, args):
     # browser-a's "Demography" / "Population" / "infobox"),
     # and the old code ignored it and returned the page top
     # every time. Honour it — the read jumps to the region.
-    needle = str(args.get("text") or "").strip()
     if needle:
         return _fmt_window(state, "PAGE", needle)
     return _fmt_state(state, "PAGE")
 
 
 def h_browser_click(task_dir, args):
+    with _browser_lock():
+        return _h_browser_click_locked(task_dir, args)
+
+
+def _h_browser_click_locked(task_dir, args):
+    _materialize()
     err = _pre_action()
     if err:
         return err
@@ -955,6 +1176,12 @@ def h_browser_click(task_dir, args):
 
 
 def h_browser_type(task_dir, args):
+    with _browser_lock():
+        return _h_browser_type_locked(task_dir, args)
+
+
+def _h_browser_type_locked(task_dir, args):
+    _materialize()
     err = _pre_action()
     if err:
         return err
@@ -981,6 +1208,13 @@ def h_browser_type(task_dir, args):
 
 
 def h_browser_type_secret(task_dir, args):
+    with _browser_lock():
+        return _h_browser_type_secret_locked(
+            task_dir, args)
+
+
+def _h_browser_type_secret_locked(task_dir, args):
+    _materialize()
     err = _pre_action()
     if err:
         return err
@@ -1019,6 +1253,12 @@ def h_browser_type_secret(task_dir, args):
 
 
 def h_browser_upload(task_dir, args):
+    with _browser_lock():
+        return _h_browser_upload_locked(task_dir, args)
+
+
+def _h_browser_upload_locked(task_dir, args):
+    _materialize()
     err = _pre_action()
     if err:
         return err
@@ -1046,6 +1286,13 @@ def h_browser_upload(task_dir, args):
 
 
 def h_browser_screenshot(task_dir, args):
+    with _browser_lock():
+        return _h_browser_screenshot_locked(
+            task_dir, args)
+
+
+def _h_browser_screenshot_locked(task_dir, args):
+    _materialize()
     # "/" survives the sanitiser: deliverable names are paths
     # inside the sandbox (repo/wiki.png). resolve_inside confines
     # them — v0.8 proof attempt 2 flattened the name to
@@ -1070,6 +1317,12 @@ def h_browser_screenshot(task_dir, args):
 
 
 def h_browser_wait(task_dir, args):
+    with _browser_lock():
+        return _h_browser_wait_locked(task_dir, args)
+
+
+def _h_browser_wait_locked(task_dir, args):
+    _materialize()
     try:
         if args.get("text"):
             t = float(args.get("timeout") or 30)

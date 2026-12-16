@@ -8333,6 +8333,12 @@ def _research_honest_candidate(state, earned_only=False):
     never closed early."""
     task = state.get("task_text") or ""
     steps = state.get("steps") or []
+    if _page_fact_field(task):
+        # (v1.0.60) A single-page field ask is not a
+        # two-source figure task: the \u20ac1 population
+        # close came from here. The field-matched
+        # held close owns it; refusal beats wrong.
+        return None
     blocked_hosts = _blocked_open_hosts(state)
     blocked = len(_failed_opens(state)) \
         + len(_denied_opens(state))
@@ -8591,7 +8597,7 @@ def _research_honest_candidate(state, earned_only=False):
     if earned_only and _date_demanded(task) \
             and not _at_least_need(task) \
             and _search_count(state) >= 2 \
-            and _elapsed_seconds(state) >= 300 \
+            and _elapsed_seconds(state) >= 240 \
             and (blocked >= 1 or _elapsed_seconds(state) >= 420 or sum(
                 1 for s in steps
                 if (s.tool if hasattr(s, "tool")
@@ -9086,6 +9092,119 @@ def _structured_answer_fields(state):
     return out[:6]
 
 
+# (v1.0.60, round-45 multitask) PAGE-FACT FIELD
+# MATCHING: a single-page ask names ONE field
+# (heading, capital, creator, population figure,
+# licence). Round-45 deterministic closes quoted
+# salient-but-wrong lines — a domain-use paragraph
+# for a heading ask, licence lines for a creator
+# ask, a \u20ac1 figure for a population ask, another
+# task's page for a capital ask — and completed
+# wrong. A held close for a field ask may quote
+# ONLY lines that carry that field, from a page
+# that matches the ask; no field line held = no
+# close (refusal), never a wrong-topic completion.
+_PAGE_FACT_FIELDS = (
+    ("heading", re.compile(
+        r"\b(heading|headline|title of the page|"
+        r"main title)\b", re.I)),
+    ("capital", re.compile(
+        r"\bcapital\b", re.I)),
+    ("creator", re.compile(
+        r"\b(created|creator|founded|founder|"
+        r"invented|inventor|authored|who made|"
+        r"who wrote)\b", re.I)),
+    ("population", re.compile(
+        r"\bpopulation\b", re.I)),
+    ("licence", re.compile(
+        r"\b(licen[cs]e|licensed)\b", re.I)),
+)
+
+
+def _page_fact_field(task):
+    """The single field a page-fact ask demands, or
+    None. Only when the ask points at one page
+    (open/go to/article/page/site/quote) — a
+    research enumeration mentioning a capital is
+    not a page-fact task."""
+    task = task or ""
+    if not re.search(
+            r"\b(open|go to|visit|article|page|site|"
+            r"quot\w*|wikipedia|example\.|https?://)",
+            task, re.I):
+        return None
+    for name, rx in _PAGE_FACT_FIELDS:
+        if rx.search(task):
+            return name
+    return None
+
+
+def _field_line_ok(field, line, obs_text=""):
+    """Does this held line actually carry the asked
+    field? Structural, held-out phrasings. Infobox
+    label/value often split across lines in browser
+    text ("Original author(s)" / "Satoshi
+    Nakamoto", "Population" / "8,048,430"), so a
+    value line counts when its own observation
+    carries the field label — licence lines still
+    never count: they carry neither value shape."""
+    ln = line or ""
+    low = ln.lower()
+    if field == "heading":
+        return ln.startswith("HEADING:")
+    if field == "capital":
+        return "capital" in low
+    if field == "creator":
+        name = bool(re.search(
+            r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b", ln))
+        if not name:
+            return False
+        return bool(re.search(
+            r"\b(created|creator|founded|founder|"
+            r"invented|inventor|author|developed by|"
+            r"written by)\b", low)) or bool(re.search(
+            r"\b(original author|creator|founder|"
+            r"inventor)\b", (obs_text or "").lower()))
+    if field == "population":
+        if re.search(r"[\u20ac$\u00a3]\s?\d", ln):
+            return False
+        return bool(re.search(
+            r"\d{1,3}(?:,\d{3})+|\d{5,}", ln)) and (
+            "population" in low
+            or "population" in (obs_text or "").lower()
+            or bool(re.search(
+                r"\b(residents|inhabitants|metro|urban|"
+                r"census|estimate)\b", low)))
+    if field == "licence":
+        return bool(re.search(
+            r"\b(licen[cs]e|permission is hereby "
+            r"granted|MIT|Apache|GPL|BSD)\b", ln))
+    return True
+
+
+def _obs_url(obs):
+    m = re.search(r"URL:\s*(https?://\S+)", obs or "") \
+        or re.search(
+            r"(?:opened|fetched)\s+(https?://\S+)",
+            obs or "")
+    return m.group(1) if m else ""
+
+
+def _page_matches_task(task, url):
+    """Per-task isolation at the close: an
+    observation page matches the ask when its host
+    or path carries a task word (article name,
+    named domain). Another task's page — the
+    shared-browser leak — matches nothing."""
+    if not url:
+        return False
+    words = {w for w in _content_words(task)
+             if len(w) > 3}
+    hay = re.sub(r"[^a-z0-9]+", " ", url.lower())
+    return any(w in hay.split() or w in hay
+               for w in words)
+
+
 def _held_evidence_candidate(state, earned_only=False):
     """(summary, outputs) closing on evidence already
     opened, or None (v1.0.37, battery-#2 fix 4):
@@ -9101,9 +9220,11 @@ def _held_evidence_candidate(state, earned_only=False):
     a run still gathering is never closed under
     itself; at a stop path held evidence closes."""
     task = state.get("task_text") or ""
+    field = _page_fact_field(task)
     if not (_verify_shaped(state)
             or _date_demanded(task)
             or _number_demanded(task)
+            or field
             or re.search(r"\b(?:licen[cs]e|grant|"
                          r"programme|program|deadline|"
                          r"at least|quot\w*|figure|"
@@ -9194,6 +9315,17 @@ def _held_evidence_candidate(state, earned_only=False):
             full = _step_result_full(st)
             if full:
                 observations.append(full)
+    if field:
+        # Wrong-topic refusal: only pages matching
+        # THIS ask may close it. If none match, the
+        # close is refused outright — a completed
+        # wrong answer is worse than an honest park.
+        matched = [o for o in observations
+                   if _page_matches_task(
+                       task, _obs_url(o))]
+        if observations and not matched:
+            return None
+        observations = matched
     for obs in observations:
         failure = _open_failure_kind(obs)
         if failure:
@@ -9238,6 +9370,19 @@ def _held_evidence_candidate(state, earned_only=False):
                 ln = tm.group(1).strip()
             if len(ln) < 8 or len(ln) > 220:
                 continue
+            if field and not _field_line_ok(
+                    field, ln, obs):
+                # Salient is not relevant: licence
+                # lines never answer a creator ask, a
+                # domain-use paragraph never answers
+                # a heading ask.
+                if not (field == "population"
+                        and re.search(
+                            r"\b(19|20)\d{2}\b", ln)
+                        and re.search(
+                            r"\b(census|estimate|year)\b",
+                            ln, re.I)):
+                    continue
             if ln.startswith(("BROWSER_OK", "FETCH_OK",
                               "URL:", "TEXT", "ELEMENTS",
                               "PAGE", "Title:", "NET ERRORS",
@@ -9262,7 +9407,9 @@ def _held_evidence_candidate(state, earned_only=False):
             figure_line = bool(re.search(
                 r"\d{1,3}(?:,\d{3})+|\d{5,}", ln)) \
                 and bool(words & task_words)
-            if score >= 3 or (score >= 2
+            if field and _field_line_ok(field, ln, obs):
+                scored.append((score + 10, ln))
+            elif score >= 3 or (score >= 2
                               and words & _FIELD_WORDS) \
                     or figure_line:
                 scored.append(
@@ -9315,7 +9462,22 @@ def _held_evidence_candidate(state, earned_only=False):
     quote_figure = bool(re.search(
         r"\b(quot\w*|figure|population|heading)\b",
         task, re.I))
-    if per_url and (_number_demanded(task)
+    if per_url and field:
+        # The field line itself, held from a matching
+        # page, is the complete answer. Population
+        # still owes its census/estimate year when
+        # the ask demands one.
+        wants_year = bool(re.search(
+            r"\b(year|census|estimate)\b", task, re.I))
+        has_field = any(_field_line_ok(field, ln)
+                        for ln in held_lines)
+        has_year = any(re.search(
+            r"\b(19|20)\d{2}\b", ln)
+            for ln in held_lines)
+        field_complete = has_field and (
+            has_year or not wants_year
+            or field != "population")
+    elif per_url and (_number_demanded(task)
                     or quote_figure):
         wants_year = bool(re.search(
             r"\b(year|census|estimate)\b", task, re.I))
@@ -9396,7 +9558,13 @@ def _held_evidence_candidate(state, earned_only=False):
         # (v1.0.58, round-43 browser-a/b pause) Field-
         # complete page earns at 2 steps/60s — extra
         # opens only invite a contradicted finish.
+        # (v1.0.60) A field-complete page-fact earns
+        # at ONE tool step: the answer is held, every
+        # further brain call only risks a wrong-topic
+        # finish or route-latency timeout (multitask
+        # 1/5). Non-field shapes keep 2 steps/60s.
         field_earned = field_complete and (
+            tool_steps >= 1 if field else
             tool_steps >= 2 or elapsed >= 60)
         # (v1.0.59, round-44 multitask 3/5) DEEP-CHURN
         # held page: one opened page with quotable
@@ -10477,6 +10645,7 @@ class TaskLoop:
         # serving provider, which left the starvation partly
         # undiagnosable after the fact.
         self.router = None
+        self._finish_only = False
         self._audit_seen = 0
         if model_call is not None:
             self.model_call = model_call
@@ -10782,6 +10951,10 @@ class TaskLoop:
                 time.sleep(wait)
         self._last_call_ts = time.time()
         schemas = tasktools.schemas_for(self.tool_names)
+        if getattr(self, "_finish_only", False):
+            schemas = [sc for sc in schemas
+                       if (sc.get("function") or {})
+                       .get("name") == "finish"] or schemas
         if self.tool_names is not None:
             # Spec runs ride the keyless route: send the
             # description-stripped schemas (see compact_schemas).
@@ -10805,7 +10978,8 @@ class TaskLoop:
         # path is untouched when the cap is spent.
         while True:
             try:
-                return self.model_call(messages, schemas)
+                return self._brain_lane_call(
+                    messages, schemas)
             except (WaitingRouteError,
                     WaitingNetworkError) as e:
                 if not e.retry_at:
@@ -10826,6 +11000,68 @@ class TaskLoop:
                     raise
                 self._route_waited = waited + wait
                 self._sleep(wait + 1.0)
+
+    def _brain_lane_call(self, messages, schemas):
+        """(v1.0.60, round-45 multitask 1/5 + timeouts)
+        BRAIN PACING: parallel task processes fired
+        model calls simultaneously at the same routes
+        — 429/cooldown churn made each call slower
+        than serial. A cross-process slot lane (2
+        concurrent brain calls by default, the host
+        mirror of Android BrainLane) paces brains
+        while browser/fetch steps stay parallel.
+        Bounded wait: past the cap the call proceeds
+        unlocked — pacing must never deadlock a task.
+        Scripted models (tests) bypass: router only.
+        FREEAGENT_BRAIN_LANE_SLOTS=0 disables."""
+        if self.router is None:
+            return self.model_call(messages, schemas)
+        try:
+            slots = int(os.environ.get(
+                "FREEAGENT_BRAIN_LANE_SLOTS", "2"))
+        except ValueError:
+            slots = 2
+        if slots <= 0:
+            return self.model_call(messages, schemas)
+        try:
+            import fcntl
+            lane_dir = os.path.join(
+                browsertools.freeagent_home(),
+                "brain-lane")
+            os.makedirs(lane_dir, mode=0o700,
+                        exist_ok=True)
+        except Exception:
+            return self.model_call(messages, schemas)
+        deadline = time.time() + 180
+        held = None
+        while held is None and time.time() < deadline:
+            for i in range(slots):
+                try:
+                    fd = os.open(
+                        os.path.join(
+                            lane_dir, f"slot-{i}.lock"),
+                        os.O_CREAT | os.O_RDWR, 0o600)
+                    fcntl.flock(
+                        fd, fcntl.LOCK_EX
+                        | fcntl.LOCK_NB)
+                    held = fd
+                    break
+                except OSError:
+                    try:
+                        os.close(fd)
+                    except Exception:
+                        pass
+            if held is None:
+                time.sleep(0.5)
+        try:
+            return self.model_call(messages, schemas)
+        finally:
+            if held is not None:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                    os.close(held)
+                except Exception:
+                    pass
 
     # ---------- sandbox state: baseline / produced ----------
     # (v1.0.14, battery fixes 1 + 2.) Verify-by-state needs to
@@ -11358,6 +11594,8 @@ class TaskLoop:
         }
         if state["schemas_escalated"]:
             self.tool_names = None
+        if state.get("generic_steered"):
+            self._finish_only = True
         if state["baseline"] is None:
             state["baseline"] = self._snapshot(state["task_dir"])
         state["_last_fp"] = self._snapshot(state["task_dir"])
@@ -11489,6 +11727,31 @@ class TaskLoop:
                          if f[0] in ("subgoals_open",
                                      "report_write_failed",
                                      "done_without_artifact")]
+        # (v1.0.60, round-45 planning-a pause)
+        # PLANNING-DELIVERABLE SECTIONS: when the
+        # plan IS the deliverable (make a day-by-day
+        # plan / break into ordered steps, no
+        # execution asked), plan_note items are the
+        # plan's own sections — a finish delivering
+        # those sections satisfies them; bouncing it
+        # for unmarked items parked criterion-met
+        # work. Execution tasks keep the full gate.
+        _task_low = (state.get("task_text") or "").lower()
+        if re.search(
+                r"\b(make|create|give|draft|break|"
+                r"outline)\b[^.]*\b(plan|steps|"
+                r"schedule|routine)\b", _task_low) \
+                and not re.search(
+                    r"\b(execute|implement|build it|"
+                    r"carry out|do it)\b", _task_low) \
+                and len(summary or "") > 600 and len(
+                    re.findall(
+                        r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?"
+                        r"(day|step|phase)\s+\d+",
+                        summary or "")) >= 2:
+            plan_failures = [
+                f for f in plan_failures
+                if f[0] != "subgoals_open"]
         if plan_failures:
             detail = "; ".join(
                 f"{check} — {text}"
@@ -12258,11 +12521,12 @@ class TaskLoop:
             # gathering — open plan_note items for
             # sections already written must not park it.
             # Full finish gates still judge it.
-            if re.search(r"\b(plan|ordered steps|"
-                         r"depend)", state.get("task_text")
+            if re.search(r"\b(plan|day-by-day|"
+                         r"ordered steps|depend)",
+                         state.get("task_text")
                          or "", re.I) and (
-                    _elapsed_seconds(state) >= 120
-                    or _tool_step_count(state) >= 4
+                    _elapsed_seconds(state) >= 60
+                    or _tool_step_count(state) >= 2
                     or state.get("consistency_bounces")):
                 reply2, _u = _deliverable_reply(state)
                 if reply2 and all(
@@ -12282,6 +12546,29 @@ class TaskLoop:
                 candidates.append(
                     (canon[0], canon[1],
                      "the answered canonical addresses"))
+            # (v1.0.60) OPEN-ENDED BOUNDED CLOSE: a
+            # steered design/advice run holding a
+            # whole-picture deliverable (reply or
+            # produced prose) closes on it mid-run —
+            # round-45 generic wrote the plan file
+            # then churned to the 600s timeout.
+            if state.get("generic_steered"):
+                reply3, _u3 = _deliverable_reply(state)
+                prose3 = _prose_deliverable_candidate(
+                    state)
+                for cand3, src3 in (
+                        ((reply3, list(produced))
+                         if reply3 else None,
+                         "the open-ended deliverable reply"),
+                        (prose3,
+                         "the produced open-ended "
+                         "deliverable")):
+                    if cand3 and not _generic_filler_defect(
+                            state, cand3[0]) and all(
+                            cand3[0] != c[0]
+                            for c in candidates):
+                        candidates.append(
+                            (cand3[0], cand3[1], src3))
             pf = None
         else:
             pf = state.get("pending_finish")
@@ -13314,10 +13601,20 @@ class TaskLoop:
              else s.get("tool")) in
             ("web_search", "browser_open", "browser_read")
             for s in tool_steps)
-        if not searched and len(tool_steps) < 2 \
-                and _elapsed_seconds(state) < 60:
+        # (v1.0.60, round-45 generic timeouts #2/#3)
+        # BOUNDED FINISH: the steer alone did not
+        # bound the run — the model searched, wrote
+        # files and churned plan_note past it. The
+        # steer now fires earlier and the NEXT model
+        # call is finish-only (finish tool alone):
+        # whole-picture deliverable or plain-text
+        # deliverable, no more tool churn. Fact/file
+        # demand stays excluded above.
+        if not searched and len(tool_steps) < 1 \
+                and _elapsed_seconds(state) < 45:
             return
         state["generic_steered"] = True
+        self._finish_only = True
         messages.append({"role": "user", "content":
             "This is an open-ended design/advice task "
             "whose constraints are already in the ask — "

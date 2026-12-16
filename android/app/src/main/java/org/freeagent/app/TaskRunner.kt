@@ -1665,6 +1665,31 @@ class TaskRunner(private val context: Context) {
                     }
                     continue
                 }
+                // PAGE-FACT FIELD (v1.0.60, round-45
+                // multitask wrong-topic closes): a
+                // single-page field ask finished with
+                // another topic's lines bounces to the
+                // field line itself. One bounce; a
+                // second parks — never completed wrong.
+                val pageFactDefect = FinishChecks
+                    .pageFactDefect(text, summaryText)
+                if (pageFactDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .PAGEFACT_BOUNCES_FIELD,
+                            FinishChecks.PAGEFACT_FIELD,
+                            pageFactDefect,
+                            "finish rejected: " +
+                                "$pageFactDefect.",
+                            messages, stepsDone,
+                            windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 // RESEARCH FIELDS (v1.0.17, class 5):
                 // research answers are content claims — every
                 // listed item tracing to a fetched source

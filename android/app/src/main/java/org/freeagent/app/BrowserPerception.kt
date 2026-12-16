@@ -46,7 +46,11 @@ object BrowserPerception {
 
     class PageState(
         val url: String, val title: String, val text: String,
-        val elements: List<Element>, val frames: List<Frame>
+        val elements: List<Element>, val frames: List<Frame>,
+        // (v1.0.60) The page's own h1, labelled — a
+        // heading ask must answer the heading, not a
+        // salient paragraph (round-45 multitask-b).
+        val heading: String = ""
     ) {
         val challenge: Challenge? by lazy { detectChallenge(this) }
         fun element(ref: Int): Element? = elements.firstOrNull { it.ref == ref }
@@ -155,7 +159,8 @@ object BrowserPerception {
         "             h: Math.round(r.height),\n" +
         "             visible: cs.display !== 'none' && cs.visibility !== 'hidden' };\n" +
         "  });\n" +
-        "  return { url: location.href, title: document.title || '', text, elements: els, frames };\n" +
+        "  const h1 = document.querySelector('h1');\n" +
+        "  return { url: location.href, title: document.title || '', heading: h1 ? (h1.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200) : '', text, elements: els, frames };\n" +
         "})())"
 
     fun clickRefJs(ref: Int): String =
@@ -440,7 +445,8 @@ object BrowserPerception {
             title = o.optString("title"),
             text = o.optString("text").take(20_000),
             elements = els,
-            frames = frames
+            frames = frames,
+            heading = o.optString("heading")
         )
     }
 
@@ -624,6 +630,8 @@ object BrowserPerception {
         val out = StringBuilder()
         out.append(header).append("\nURL: ").append(state.url)
         out.append("\nTitle: ").append(state.title)
+        if (state.heading.isNotEmpty())
+            out.append("\nHEADING: ").append(state.heading)
         val full = state.text
         if (full.isNotEmpty()) {
             out.append("\nTEXT:\n").append(full.take(MAX_TEXT_CHARS))
@@ -668,6 +676,8 @@ object BrowserPerception {
         val out = StringBuilder()
         out.append(header).append("\nURL: ").append(state.url)
         out.append("\nTitle: ").append(state.title)
+        if (state.heading.isNotEmpty())
+            out.append("\nHEADING: ").append(state.heading)
         out.append("\n").append(state.text.take(700))
         if (state.elements.isNotEmpty()) {
             out.append("\nELEMENTS (${state.elements.size}):\n")

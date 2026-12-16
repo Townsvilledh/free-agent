@@ -212,8 +212,8 @@ class BrowserCarriedTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v156(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 82", gradle)
-        self.assertIn('versionName "1.0.59"', gradle)
+        self.assertIn("versionCode 83", gradle)
+        self.assertIn('versionName "1.0.60"', gradle)
 
 
 if __name__ == "__main__":

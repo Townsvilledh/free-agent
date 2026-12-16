@@ -165,8 +165,8 @@ class DescriptionGroundingTest(unittest.TestCase):
 class StructuralTest(unittest.TestCase):
     def test_version_and_no_bundled_models(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn('versionName "1.0.59"', gradle)
-        self.assertIn("versionCode 82", gradle)
+        self.assertIn('versionName "1.0.60"', gradle)
+        self.assertIn("versionCode 83", gradle)
         for base, _dirs, files in os.walk(
                 os.path.join(ROOT, "android/app/src/main")):
             for f in files:

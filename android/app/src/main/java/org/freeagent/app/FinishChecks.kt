@@ -621,6 +621,8 @@ object FinishChecks {
      *  round-44 probe FAIL). */
     const val ROUTE_BOUNCES_FIELD = "routeBounces"
     const val ROUTE_FIELD = "routeReason"
+    const val PAGEFACT_BOUNCES_FIELD = "pageFactBounces"
+    const val PAGEFACT_FIELD = "pageFactReason"
 
     private val TECH_STRONG = Regex(
         """\b(code|script|program|function|bug|debug|""" +
@@ -812,6 +814,62 @@ object FinishChecks {
             "elapsed/last moved, phone re-test is " +
             "acceptance). Finish quoting that " +
             "account; do not narrate another topic"
+    }
+
+    /** Page-fact field matching (v1.0.60, round-45
+     *  multitask wrong-topic closes): a single-page
+     *  ask names ONE field (heading, capital,
+     *  creator, population figure). A finish that
+     *  carries no field evidence — licence lines for
+     *  a creator ask, a domain-use paragraph for a
+     *  heading ask, a \u20ac1 figure for a population
+     *  ask — is off-topic and bounces; refusal beats
+     *  a completed wrong answer. Mirror of core
+     *  _page_fact_field/_field_line_ok. */
+    fun pageFactDefect(
+        task: String, summary: String
+    ): String? {
+        val lowTask = task.lowercase()
+        if (!Regex(
+                "\\b(open|go to|visit|article|page|site|" +
+                "quot\\w*|wikipedia|example\\.)")
+                .containsMatchIn(lowTask)) return null
+        val field = when {
+            Regex("\\b(heading|headline)\\b")
+                .containsMatchIn(lowTask) -> "heading"
+            Regex("\\bcapital\\b")
+                .containsMatchIn(lowTask) -> "capital"
+            Regex("\\b(created|creator|founded|" +
+                "founder|invented|who made|who wrote)\\b")
+                .containsMatchIn(lowTask) -> "creator"
+            Regex("\\bpopulation\\b")
+                .containsMatchIn(lowTask) -> "population"
+            else -> return null
+        }
+        val low = summary.lowercase()
+        val ok = when (field) {
+            "heading" -> !low.contains(
+                "for use in documentation examples") &&
+                summary.trim().length < 400
+            "capital" -> "capital" in low
+            "creator" -> Regex(
+                "\\b(created|creator|founded|founder|" +
+                "invented|author|developed by|written by)\\b")
+                .containsMatchIn(low) &&
+                Regex("\\b[A-Z][a-z]+\\s+[A-Z][a-z]+\\b")
+                    .containsMatchIn(summary)
+            else -> !Regex("[\u20ac$\u00a3]\\s?\\d")
+                .containsMatchIn(summary) &&
+                Regex("\\d{1,3}(,\\d{3})+|\\d{5,}")
+                    .containsMatchIn(summary)
+        }
+        if (ok) return null
+        return "this page-fact finish does not carry " +
+            "the asked field ($field) from the page — " +
+            "salient lines about another topic (licence, " +
+            "domain use, another figure) never answer " +
+            "it. Finish quoting the $field line the " +
+            "page itself shows, or park honestly"
     }
 
     private fun normText(text: String): String =

@@ -212,7 +212,8 @@ const COLLECT = `(() => {
              h: Math.round(r.height),
              visible: cs.display !== 'none' && cs.visibility !== 'hidden' };
   });
-  return { url: location.href, title: document.title || '', text, elements: els, frames };
+  const h1 = document.querySelector('h1');
+  return { url: location.href, title: document.title || '', heading: h1 ? (h1.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '', text, elements: els, frames };
 })()`;
 
 const CHALLENGE_TEXT = [

@@ -423,7 +423,8 @@ def gather_evidence(result, task_dir, initial_head=None):
                                               else prev.get("narrated_scenes", 0)}
         if s.tool == "narrate" and rs.startswith("NARRATION_OK route="):
             ev["narration_route"] = rs.split("route=")[1].split()[0]
-        if s.tool == "browser_open" and rs.startswith("BROWSER_OK"):
+        if s.tool == "browser_open" and rs.startswith(
+                ("BROWSER_OK", "FETCH_OK")):
             ev["browser_opens"] += 1
         if rs.startswith("CHALLENGE"):
             ev["challenge"] = rs[:200]
