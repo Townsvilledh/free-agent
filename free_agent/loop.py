@@ -9243,7 +9243,13 @@ def _field_line_ok(field, line, obs_text=""):
     ln = line or ""
     low = ln.lower()
     if field == "heading":
-        return ln.startswith("HEADING:")
+        # (v1.0.61 phone-fix, multitask-e) A browser
+        # open that shows Title but no HEADING line
+        # still holds the page's heading evidence;
+        # repeated CDP read timeouts must not strand
+        # it. Title line counts as field line.
+        return ln.startswith("HEADING:") or \
+            ln.startswith("Title:")
     if field == "capital":
         return "capital" in low
     if field == "creator":
@@ -9540,8 +9546,11 @@ def _held_evidence_candidate(state, earned_only=False):
                     continue
             if ln.startswith(("BROWSER_OK", "FETCH_OK",
                               "URL:", "TEXT", "ELEMENTS",
-                              "PAGE", "Title:", "NET ERRORS",
+                              "PAGE", "NET ERRORS",
                               "Skip to", "Navigation")):
+                continue
+            if ln.startswith("Title:") and \
+                    field != "heading":
                 continue
             # (v1.0.40, round-25 fixes 2+5) The tool
             # wrapper line is machinery, not page
@@ -9932,6 +9941,14 @@ def _wall_budget_candidate(state, earned_only=False):
 
 def _verify_shaped(state):
     text = state.get("task_text") or ""
+    # (v1.0.61 phone-fix, round-47 route probe) A
+    # canonical-tool account ask (route bounds,
+    # self-improve, manifest) names Lille and a
+    # number ("17 minutes") but checks no live
+    # product source — the verify gate bounced its
+    # finish to fetch version.json mid-probe.
+    if _route_task(text) or _selfimprove_task(text):
+        return False
     # (v1.0.33, round-18 fix 4) QUOTED-CONTENT SCOPE: an
     # own-product mention inside quoted file content
     # ("hello.txt containing exactly 'hello lille'") is
@@ -12917,6 +12934,19 @@ class TaskLoop:
                 candidates.append(
                     (canon[0], canon[1],
                      "the answered canonical addresses"))
+            # (v1.0.61 phone-fix) Route-bounds reply
+            # carry at stop paths too: the bounds
+            # answer in a reply closes instead of
+            # parking on a describing finish.
+            reply_r, _ur = _deliverable_reply(state)
+            if reply_r and _route_task(
+                    state.get("task_text") or "") \
+                    and _route_finish_defect(
+                    state, reply_r) is None and all(
+                    reply_r != c[0] for c in candidates):
+                candidates.append(
+                    (reply_r, list(produced),
+                     "the route-bounds deliverable reply"))
         for summary, outputs, source in candidates:
             summary = _strip_tool_markup(summary)
             usable = True

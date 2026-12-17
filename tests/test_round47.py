@@ -209,3 +209,32 @@ class DurationCountTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhoneFixTest(unittest.TestCase):
+    def test_route_task_not_verify_shaped(self):
+        from free_agent.loop import _verify_shaped
+        st = _state("I sent a message and Lille sat "
+                    "on waiting/thinking for 17 "
+                    "minutes with no reply. Explain "
+                    "the bounds. Use your route "
+                    "status tool.")
+        self.assertFalse(_verify_shaped(st))
+
+    def test_heading_title_line_closes(self):
+        from free_agent.loop import Step
+        obs = ("BROWSER_OK opened https://example.org\n"
+               "URL: https://example.org/\n"
+               "Title: Example Domain\n"
+               "TEXT (fetch complete: all 60 chars): "
+               "This domain is for use in "
+               "documentation examples.")
+        st = _state(
+            "Go to example.org and tell me exactly "
+            "what the page's main heading says.",
+            steps=[Step(1, "tool", "browser_open",
+                        "url='https://example.org'",
+                        obs[:200], result_full=obs)])
+        got = _held_evidence_candidate(st)
+        self.assertIsNotNone(got)
+        self.assertIn("Example Domain", got[0])

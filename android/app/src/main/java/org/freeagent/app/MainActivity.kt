@@ -5359,6 +5359,66 @@ class MainActivity : AppCompatActivity() {
                     .getInstance()
         }
         bubble.isLongClickable = true
+        // Long-press copy/reply hardening (v1.0.61,
+        // Ethuram phone defect top priority): on a
+        // link-bearing bubble the LinkMovementMethod
+        // can consume the touch sequence before the
+        // long-click fires. A touch fallback watches
+        // for a stationary press past 550ms and fires
+        // performLongClick() — whichever listener is
+        // current (default copy, stored menu, live
+        // menu) — then consumes the rest of that
+        // gesture so the link does not also open.
+        // Short taps and scrolls pass through
+        // untouched (return false).
+        var pressStart = 0L
+        var pressX = 0f
+        var pressY = 0f
+        var longFired = false
+        val pressHandler =
+            android.os.Handler(android.os.Looper.getMainLooper())
+        var pressRunnable: Runnable? = null
+        bubble.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    pressStart = ev.eventTime
+                    pressX = ev.x; pressY = ev.y
+                    longFired = false
+                    pressRunnable?.let {
+                        pressHandler.removeCallbacks(it)
+                    }
+                    val r = Runnable {
+                        if (!longFired) {
+                            longFired = true
+                            v.performLongClick()
+                        }
+                    }
+                    pressRunnable = r
+                    pressHandler.postDelayed(r, 550L)
+                    false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(ev.x - pressX) > 24f ||
+                        kotlin.math.abs(ev.y - pressY) > 24f
+                    ) {
+                        pressRunnable?.let {
+                            pressHandler.removeCallbacks(it)
+                        }
+                    }
+                    longFired
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    pressRunnable?.let {
+                        pressHandler.removeCallbacks(it)
+                    }
+                    val fired = longFired
+                    longFired = false
+                    fired
+                }
+                else -> longFired
+            }
+        }
         // Default long-press on EVERY bubble: copy the
         // exact shown text. renderChat/live paths
         // overwrite with the full message menu
