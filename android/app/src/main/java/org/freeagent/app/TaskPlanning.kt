@@ -501,7 +501,18 @@ object TaskPlanning {
             }
         }
         val open = openItems(task)
-        if (open.isNotEmpty()) {
+        // (v1.0.62, round-47 planning-a) PLANNING
+        // DELIVERABLE: when the plan IS the
+        // deliverable, its future sections are the
+        // user's work, not open sub-goals — a finish
+        // carrying those sections satisfies them.
+        // Execution tasks keep the full gate.
+        if (open.isNotEmpty() &&
+            planningDeliverableSatisfied(
+                task.optString("text"), summary)
+        ) {
+            // satisfied — no subgoals_open failure
+        } else if (open.isNotEmpty()) {
             out.add(
                 FinalChecks.Failure(
                     "subgoals_open",
@@ -534,6 +545,44 @@ object TaskPlanning {
             )
         }
         return out
+    }
+
+    /** True when the ask is a planning deliverable
+     *  (make/break/outline a plan or steps, no
+     *  execution/file/search asked) and the summary
+     *  carries its Day/Step/Phase sections. Mirror
+     *  of loop.py _planning_deliverable_task +
+     *  _plan_sections (v1.0.62). */
+    fun planningDeliverableSatisfied(
+        taskText: String, summary: String
+    ): Boolean {
+        val low = taskText.lowercase()
+        val planning = Regex(
+            "\\b(make|create|give|draft|break|" +
+                "outline|prepare|write|plan)\\b" +
+                "[^.]*\\b(plan|steps|schedule|" +
+                "routine|day-by-day|checklist)\\b" +
+                "|\\bday-by-day\\b" +
+                "|\\bordered steps\\b"
+        ).containsMatchIn(low)
+        if (!planning) return false
+        val execution = Regex(
+            "\\b(execute|implement|carry out|" +
+                "do it|build it|book|buy|send|" +
+                "post it|submit it|save|search|" +
+                "find|check|verify|fetch|download|" +
+                "install|deploy|file)\\b|\\.md\\b" +
+                "|https?://"
+        ).containsMatchIn(low)
+        if (execution) return false
+        if (summary.length <= 300) return false
+        val sections = Regex(
+            "(?im)^\\s*(?:#{1,4}\\s*)?" +
+                "(?:[-*]\\s*)?(?:\\d+[.)]\\s*)?" +
+                "(?:\\*\\*)?(?:day|step|phase)" +
+                "\\s+\\d+\\b"
+        ).findAll(summary).count()
+        return sections >= 2
     }
 
     /** The plan block the transparency view renders: the

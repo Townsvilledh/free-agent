@@ -6839,6 +6839,41 @@ def _generic_filler_defect(state, summary):
     return None
 
 
+def _planning_deliverable_task(task):
+    """The plan IS the deliverable: make/break/outline a
+    plan, steps, schedule or routine, with no execution,
+    file, search or transaction asked of her. The
+    future work inside the plan is the user's — it is
+    never her open sub-goals (round-47 planning-a
+    paused exactly there). Held-out phrasings."""
+    low = (task or "").lower()
+    if not re.search(
+            r"\b(make|create|give|draft|break|outline|"
+            r"prepare|write|plan)\b[^.]*\b(plan|steps|"
+            r"schedule|routine|day-by-day|checklist)\b"
+            r"|\bday-by-day\b|\bordered steps\b", low):
+        return False
+    if re.search(
+            r"\b(execute|implement|carry out|do it|"
+            r"build it|book|buy|send|post it|submit it|"
+            r"save|search|find|check|verify|fetch|"
+            r"download|install|deploy|file)\b|"
+            r"\.md\b|"
+            r"https?://", low):
+        return False
+    return True
+
+
+def _plan_sections(text):
+    """Count Day/Step/Phase section headings in a plan
+    deliverable, in the shapes plans actually print:
+    markdown headings, bold, numbered, bulleted."""
+    return len(re.findall(
+        r"(?im)^\s*(?:#{1,4}\s*)?(?:[-*]\s*)?"
+        r"(?:\d+[.)]\s*)?(?:\*\*)?"
+        r"(?:day|step|phase)\s+\d+\b", text or ""))
+
+
 # Technical competence (Ethuram phone verdict
 # 2026-12-15 17:23 WAT: "not doing technical work —
 # generic echo instead of real work"). An executable
@@ -11953,22 +11988,38 @@ class TaskLoop:
             plan_failures = [
                 f for f in plan_failures
                 if f[0] != "subgoals_open"]
-        _task_low = (state.get("task_text") or "").lower()
-        if re.search(
-                r"\b(make|create|give|draft|break|"
-                r"outline)\b[^.]*\b(plan|steps|"
-                r"schedule|routine)\b", _task_low) \
-                and not re.search(
-                    r"\b(execute|implement|build it|"
-                    r"carry out|do it)\b", _task_low) \
-                and len(summary or "") > 600 and len(
-                    re.findall(
-                        r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?"
-                        r"(day|step|phase)\s+\d+",
-                        summary or "")) >= 2:
-            plan_failures = [
-                f for f in plan_failures
-                if f[0] != "subgoals_open"]
+        # (v1.0.62, round-47 planning-a) Widened: the
+        # sections may ride in a produced plan file
+        # (summary carrying its substance), and
+        # headings print as markdown/numbered/bold —
+        # the old line-start shape missed both and
+        # parked a delivered plan over its own future
+        # sections recorded as open sub-goals.
+        if _planning_deliverable_task(
+                state.get("task_text") or ""):
+            _sections = _plan_sections(summary)
+            if _sections < 2:
+                for _rel in (state.get("produced")
+                             or []):
+                    if not str(_rel).lower().endswith(
+                            (".md", ".txt")):
+                        continue
+                    try:
+                        with open(os.path.join(
+                                state.get("task_dir")
+                                or "", _rel),
+                                errors="ignore") as _f:
+                            _sections = max(
+                                _sections,
+                                _plan_sections(
+                                    _f.read(20000)))
+                    except OSError:
+                        pass
+            if _sections >= 2 and \
+                    len(summary or "") > 300:
+                plan_failures = [
+                    f for f in plan_failures
+                    if f[0] != "subgoals_open"]
         if plan_failures:
             detail = "; ".join(
                 f"{check} — {text}"
@@ -13867,6 +13918,51 @@ class TaskLoop:
         if state.get("generic_steered"):
             return
         task = state.get("task_text") or ""
+        # (v1.0.62, round-47 planning-a) PLANNING
+        # DELIVERABLE ECONOMY: a plan/steps ask whose
+        # constraints are in the ask finishes in ONE
+        # reply, finish-only from the start. Round 47
+        # recorded the plan's future days as open
+        # sub-goals, wrote files, re-read them and
+        # paused over work that was the user's to do,
+        # not hers. Delivering the plan completes the
+        # task; no plan_note, file or search loop.
+        if _planning_deliverable_task(task):
+            state["generic_steered"] = True
+            self._finish_only = True
+            messages.append({"role": "user", "content":
+                "This task asks for a plan, and the "
+                "plan itself is the deliverable — its "
+                "future steps are the user's to carry "
+                "out, not open work for you. Finish "
+                "NOW in one reply with the full plan "
+                "in the finish summary itself: no "
+                "plan_note, no file, no search. Head "
+                "each section Day 1, Day 2, ... or "
+                "Step 1, Step 2, ... as the ask "
+                "shapes it, mark which steps depend "
+                "on which where that matters, and "
+                "give each section concrete actions "
+                "plus how the user knows that section "
+                "is done. Sequence from first "
+                "principles about THIS ask: its "
+                "actual constraints and deadline, "
+                "the riskiest/uncertain work "
+                "earliest while there is still time "
+                "to recover, dependencies before "
+                "dependents, buffer before the "
+                "deadline not after it. Name the "
+                "main risks with a fallback for "
+                "each, plus one whole-picture angle "
+                "the ask did not mention (adjacent "
+                "risk/opportunity, second-order "
+                "effect or unasked need). Original "
+                "considered output, no template "
+                "filler. Complete and bounded — the "
+                "deliverable is the finish summary "
+                "itself."})
+            self._checkpoint(state)
+            return
         if not _OPEN_ENDED_RE.search(task):
             return
         if re.search(

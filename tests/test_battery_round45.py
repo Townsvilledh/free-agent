@@ -225,8 +225,8 @@ class GenericBoundedTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v160(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 84", gradle)
-        self.assertIn('versionName "1.0.61"', gradle)
+        self.assertIn("versionCode 85", gradle)
+        self.assertIn('versionName "1.0.62"', gradle)
         self.assertIn("| 102 |", read("PARITY.md"))
 
 
@@ -259,6 +259,11 @@ class RepairTest(unittest.TestCase):
                             for ln in lines))
 
     def test_planning_not_generic_steered(self):
+        # v1.0.62 supersedes: a planning deliverable
+        # gets its OWN finish-only steer (round-47
+        # planning-a paused over its future sections
+        # recorded as open sub-goals) — never the
+        # generic design steer text.
         msgs = []
         state = {
             "task_text": "I have 3 days. Make a "
@@ -270,4 +275,7 @@ class RepairTest(unittest.TestCase):
         tl._checkpoint = lambda s: None
         tl._finish_only = False
         tl._maybe_open_ended_steer(state, msgs)
-        self.assertEqual(msgs, [])
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("plan itself is the deliverable",
+                      msgs[0]["content"])
+        self.assertTrue(tl._finish_only)
