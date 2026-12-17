@@ -335,8 +335,8 @@ class StructuralTest(unittest.TestCase):
         with open(os.path.join(
                 ROOT, "android/app/build.gradle")) as f:
             gradle = f.read()
-        self.assertIn('versionName "1.0.62"', gradle)
-        self.assertIn("versionCode 85", gradle)
+        self.assertIn('versionName "1.0.63"', gradle)
+        self.assertIn("versionCode 86", gradle)
 
 if __name__ == "__main__":
     unittest.main()

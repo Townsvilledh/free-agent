@@ -708,6 +708,54 @@ object FinishChecks {
             .toSet().size >= 2
     }
 
+    /** Plan deliverable / short-form draft / claim
+     *  audit (v1.0.63): prose deliverables, mirror of
+     *  core _planning_deliverable_task,
+     *  _short_form_writing_task, _claim_audit_task. */
+    fun proseDeliverableTask(task: String): Boolean {
+        val low = task.lowercase()
+        fun has(p: String) =
+            Regex(p, RegexOption.IGNORE_CASE)
+                .containsMatchIn(low)
+        val planning = (has(
+            """\b(make|create|give|draft|break|""" +
+            """outline|prepare|write|plan)\b[^.]*""" +
+            """\b(plan|steps|schedule|routine|""" +
+            """day-by-day|checklist)\b""" +
+            """|\bday-by-day\b|\bordered steps\b""") &&
+            !has(
+            """\b(execute|implement|carry out|""" +
+            """do it|build it|book|buy|send|""" +
+            """post it|submit it|save|search|""" +
+            """find|check|verify|fetch|download|""" +
+            """install|deploy|file)\b""" +
+            """|\.md\b|https?://"""))
+        val writing = (!has(
+            """\b(save|search|find|check|verify|""" +
+            """fetch|download|install|deploy|""" +
+            """send|post it|publish|current|""" +
+            """latest|today|price|deadline|""" +
+            """file)\b|\.md\b|https?://""") &&
+            (has(
+            """\brewrite\b[^.]*\b(one|single|""" +
+            """clear)\b[^.]*\bsentence\b""") || has(
+            """\b(draft|write|compose|create)\b""" +
+            """[^.]*\b(post|tweet|caption|bio|""" +
+            """headline|tagline|announcement|""" +
+            """one[- ]liner)\b""")))
+        val audit = (has(
+            """\b(audit|evaluate|assess|judge)\b""" +
+            """[^.]*\b(claim|statement|""" +
+            """assertion)\b|\bis (it|this|that) """ +
+            """(true|guaranteed|100%|really)\b""") &&
+            !has(
+            """\b(save|write .*file|report file|""" +
+            """script|code|run|execute|search|""" +
+            """fetch|download|deploy|install)\b""" +
+            """|\.\w{1,5}\b|https?://"""))
+        return planning || writing || audit
+    }
+
     /** Technical competence (v1.0.58): executable work
      *  finished as echo/plan with no executed steps or
      *  verified artefact is a failed reply, same class
@@ -718,6 +766,14 @@ object FinishChecks {
         task: String, summary: String,
         executed: Int, produced: List<String>
     ): String? {
+        // (v1.0.63, round-48 planning-a/redteam) A
+        // plan deliverable, short-form draft or claim
+        // audit is prose whose deliverable is the
+        // finish itself — technical words inside it
+        // do not make it executable work. Mirror of
+        // the core detectors; execution/file/search
+        // asks keep the full gate.
+        if (proseDeliverableTask(task)) return null
         if (!techTask(task)) return null
         if (WALL.containsMatchIn(summary)) return null
         val realProduced = produced.filter {

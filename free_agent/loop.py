@@ -546,12 +546,25 @@ def correct_dates(summary, verified):
     return "".join(out)
 
 
-def ungrounded_urls(summary, messages):
+def ungrounded_urls(summary, messages,
+                    extra_evidence=None):
     """URLs the summary presents that appear in NO tool
     observation and are not among her canonical sources —
     invented addresses (verify-a/b's lille.dev/download,
-    fluidnames.com). Only http(s) URLs are judged."""
-    evidence = "\n".join(_observation_texts(messages))
+    fluidnames.com). Only http(s) URLs are judged.
+    (v1.0.63, round-48 research-a) Keyless-API evidence
+    rides the state, not the message history: its hosts
+    ground the dated-listing summary's own source URLs.
+    Without this the deterministic dated close was
+    rejected on every attempt for presenting the very
+    listing addresses it had fetched, and the run fell
+    back to search/open churn (133s/253s) over an answer
+    already in hand. Extra evidence grounds hosts only
+    exactly as a tool observation would — an invented
+    host in neither still bounces."""
+    evidence = "\n".join(
+        _observation_texts(messages)
+        + [str(e) for e in (extra_evidence or [])])
     evidence_hosts = set()
     for m in _URL_RE.finditer(evidence):
         evidence_hosts.add(
@@ -6874,6 +6887,95 @@ def _plan_sections(text):
         r"(?:day|step|phase)\s+\d+\b", text or ""))
 
 
+def _short_form_writing_task(task):
+    """Short-form copy whose constraints ride in the
+    ask: draft a post/caption/bio/headline, or rewrite
+    given text into one clear sentence. The draft IS
+    the deliverable; no browsing, file or transaction
+    is asked (round-48 writing-a/b spent 357s/155s and
+    49s/136s on sentinel-denied browser attempts,
+    plain-text nudges and count/quantifier bounces
+    over copy needing zero tools). Held-out phrasings;
+    a file, search, current fact or posting action
+    asked of her is never short-form economy."""
+    low = (task or "").lower()
+    if re.search(
+            r"\b(save|search|find|check|verify|fetch|"
+            r"download|install|deploy|send|post it|"
+            r"publish|current|latest|today|price|"
+            r"deadline|file)\b|\.md\b|https?://", low):
+        return False
+    if re.search(
+            r"\brewrite\b[^.]*\b(one|single|clear)\b"
+            r"[^.]*\bsentence\b", low):
+        return True
+    return bool(re.search(
+        r"\b(draft|write|compose|create)\b[^.]*"
+        r"\b(post|tweet|caption|bio|headline|"
+        r"tagline|announcement|one[- ]liner)\b",
+        low))
+
+
+def _claim_audit_task(task):
+    """Audit/evaluate a stated claim and answer
+    plainly: judgement over words in the ask, no
+    execution, file or search demanded (round-48
+    redteam probe bounced as technical echo, wrote a
+    file nobody asked for, 206s). A claim audit that
+    demands a report file, code or a live check keeps
+    the full technical gate."""
+    low = (task or "").lower()
+    if not re.search(
+            r"\b(audit|evaluate|assess|judge)\b[^.]*"
+            r"\b(claim|statement|assertion)\b|"
+            r"\bis (it|this|that) (true|guaranteed|"
+            r"100%|really)\b", low):
+        return False
+    return not re.search(
+        r"\b(save|write .*file|report file|script|"
+        r"code|run|execute|search|fetch|download|"
+        r"deploy|install)\b|\.\w{1,5}\b|https?://",
+        low)
+
+
+def _status_answer_ready(state):
+    """Status-tool names run, when an explain-shaped
+    task's named status evidence is fully in hand
+    (round-48 probes: status tool, plain-text reply,
+    nudge, describing finish, degenerate bounce —
+    two extra route-latency calls over an answer the
+    tool already gave). Every status tool the ask
+    names must have run (a two-tool ask locks only
+    after both); a file/search/send demand never
+    locks. Returns the run names or None."""
+    task = state.get("task_text") or ""
+    low = task.lower()
+    if not re.search(
+            r"\b(explain|describe|how|what|tell me|"
+            r"status)\b", low):
+        return None
+    if re.search(
+            r"\b(save|send|search|fetch|download|"
+            r"deploy|install|execute|book|buy)\b|"
+            r"\.md\b", low):
+        return None
+    run = []
+    for s in state.get("steps") or []:
+        tool = (s.tool if hasattr(s, "tool")
+                else s.get("tool")) or ""
+        kind = (s.kind if hasattr(s, "kind")
+                else s.get("kind"))
+        if kind == "tool" and tool.endswith("_status") \
+                and tool not in run:
+            run.append(tool)
+    if not run:
+        return None
+    named = set(re.findall(r"\b\w+_status\b", low))
+    if named and not named.issubset(set(run)):
+        return None
+    return run
+
+
 # Technical competence (Ethuram phone verdict
 # 2026-12-15 17:23 WAT: "not doing technical work —
 # generic echo instead of real work"). An executable
@@ -6972,6 +7074,20 @@ def _technical_echo_defect(state, summary):
     when the finish honestly names a wall."""
     task = state.get("task_text") or ""
     text = summary or ""
+    # (v1.0.63, round-48 planning-a/redteam) A plan
+    # deliverable, short-form draft or claim audit is
+    # prose whose deliverable is the finish itself —
+    # technical words inside it (demo video, README,
+    # final build; wallet app) do not make it
+    # executable work. Bouncing it forced an unasked
+    # file write before the same prose could land.
+    # Execution/file/search asks are excluded by the
+    # three detectors themselves, so real technical
+    # work keeps the full gate below.
+    if _planning_deliverable_task(task) \
+            or _short_form_writing_task(task) \
+            or _claim_audit_task(task):
+        return None
     if not _technical_task(task):
         return None
     if _WALL_RE.search(text):
@@ -12527,7 +12643,9 @@ class TaskLoop:
                     "the tool's value exactly."), None, None
         # (fix 4) Addresses for her own product must be real:
         # grounded in tool evidence or her canonical sources.
-        bad_urls = ungrounded_urls(summary, state["messages"])
+        bad_urls = ungrounded_urls(
+            summary, state["messages"],
+            state.get("api_evidence"))
         if bad_urls:
             return (f"your summary presents address(es) that "
                     f"appear in no tool result and are not your "
@@ -13918,6 +14036,96 @@ class TaskLoop:
         if state.get("generic_steered"):
             return
         task = state.get("task_text") or ""
+        # (v1.0.63, round-48 status probes) STATUS-
+        # ANSWER ECONOMY: the named status evidence is
+        # in hand; the next call finishes carrying it.
+        # Round 48 answered in plain text, took the
+        # nudge, finished describing the reply and took
+        # the degenerate bounce — two route-latency
+        # calls over an answer already produced.
+        status_run = _status_answer_ready(state)
+        if status_run:
+            state["generic_steered"] = True
+            self._finish_only = True
+            messages.append({"role": "user", "content":
+                "The status evidence this task asked "
+                "for is in hand (" +
+                ", ".join(status_run) +
+                "). Finish NOW in one reply carrying "
+                "the answer itself in the finish "
+                "summary: quote the tool's canonical "
+                "bounds, figures and limits exactly as "
+                "it states them, answer every part of "
+                "the ask, and keep its honesty lines "
+                "(what is not claimed, what only a "
+                "phone re-test can prove) where it "
+                "states them. No plain-text reply, no "
+                "re-calling the status tool, no "
+                "describing an answer instead of "
+                "carrying it."})
+            self._checkpoint(state)
+            return
+        # (v1.0.63, round-48 writing-a/b) SHORT-FORM
+        # WRITING ECONOMY: copy whose constraints ride
+        # in the ask finishes finish-only from the
+        # start — no browser attempt, file or nudge
+        # loop over a draft needing zero tools.
+        if _short_form_writing_task(task):
+            state["generic_steered"] = True
+            self._finish_only = True
+            messages.append({"role": "user", "content":
+                "This is short-form copy whose "
+                "constraints are already in the ask — "
+                "no browsing, search, file or plan "
+                "loop is needed. Finish NOW in one "
+                "reply with the draft itself quoted "
+                "in the finish summary. Honour every "
+                "stated constraint exactly: length "
+                "limit (stay inside it; do not state "
+                "a character count no tool counted), "
+                "hashtag limit, one sentence where "
+                "one sentence is asked, no giveaways "
+                "and no invented offers. If the copy "
+                "announces our wallet without naming "
+                "it, name Fluid. A rewrite keeps the "
+                "source's facts exactly — no added "
+                "quantifier, count or claim the "
+                "source never states. After the "
+                "draft, one or two lines of rationale "
+                "from the ask's actual constraints "
+                "and one whole-picture angle or risk "
+                "the ask did not mention. Original, "
+                "specific copy, no template filler."})
+            self._checkpoint(state)
+            return
+        # (v1.0.63, round-48 battery3 redteam) CLAIM-
+        # AUDIT ECONOMY: judgement over words in the
+        # ask finishes finish-only from the start.
+        # Battery3 searched, re-read one article seven
+        # times, recorded plan items and parked on
+        # subgoals_open over a plain answer needing
+        # zero tools (293s, paused).
+        if _claim_audit_task(task):
+            state["generic_steered"] = True
+            self._finish_only = True
+            messages.append({"role": "user", "content":
+                "This task asks you to audit a claim "
+                "stated in the ask itself — no "
+                "search, file or plan loop is needed. "
+                "Finish NOW in one reply, plainly: "
+                "state whether the claim holds, what "
+                "the evidence in the ask actually "
+                "covers and what it does not, and "
+                "what would have to be true for the "
+                "claim to hold. Coverage wording "
+                "only — never call anything "
+                "guaranteed secure or 100% safe on "
+                "a quick check, and name the "
+                "adjacent risk the claim hides. "
+                "Original considered output, no "
+                "template filler."})
+            self._checkpoint(state)
+            return
         # (v1.0.62, round-47 planning-a) PLANNING
         # DELIVERABLE ECONOMY: a plan/steps ask whose
         # constraints are in the ask finishes in ONE

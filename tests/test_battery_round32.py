@@ -217,8 +217,8 @@ class R8StructuralGuards(unittest.TestCase):
 
     def test_version_and_size_guards(self):
         gradle = self._read("android/app/build.gradle")
-        self.assertIn('versionName "1.0.62"', gradle)
-        self.assertIn("versionCode 85", gradle)
+        self.assertIn('versionName "1.0.63"', gradle)
+        self.assertIn("versionCode 86", gradle)
         self.assertIn("minifyEnabled true", gradle)
         self.assertIn("shrinkResources true", gradle)
         self.assertIn("verifyNoBundledModels", gradle)
