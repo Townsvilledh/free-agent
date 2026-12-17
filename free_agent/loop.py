@@ -1346,6 +1346,17 @@ def _uncounted_assertion(summary, state, demand_files):
                 and not _task_demands_count(
                     state.get("task_text"), noun):
             continue
+        # (v1.0.60 repair, round-46 generic timeout)
+        # COUNT-GATE SCOPE: prose counts of nouns the
+        # task never names, on a task demanding no
+        # count ("one finishes", "one that binds" in
+        # a design deliverable), are rhetoric, not a
+        # fetched-collection claim. A count task, or
+        # a noun the task names, is judged as before.
+        if not _task_demands_count(
+                state.get("task_text"), noun,
+                noun_alone=True):
+            continue
         # (v1.0.30, round-15 fix 5) COUNT OF THE ANSWER'S
         # OWN FIGURES: "two main population figures" counts
         # the figures the finish itself carries, not a
