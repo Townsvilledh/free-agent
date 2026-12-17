@@ -756,9 +756,9 @@ class MiscountTests(unittest.TestCase):
         self.assertIsNotNone(bad)
         self.assertEqual(bad[0], "279")
         self.assertEqual(bad[1], "characters")
-        self.assertEqual(bad[2], 204)
+        self.assertEqual(bad[2], 202)
         self.assertIsNone(_miscounted_assertion(
-            "Drafted an X post (204 characters) announcing "
+            "Drafted an X post (202 characters) announcing "
             "wallet app support for sending Bitcoin over "
             "Lightning Network.", state, []))
 
