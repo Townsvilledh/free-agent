@@ -27,7 +27,8 @@ reframe + retry; harmful requests are never reframed.
 import ast, hashlib, json, os, re, time
 from dataclasses import dataclass, field
 
-from . import browsertools, lessons as lessons_mod
+from . import apifacts, browsertools
+from . import lessons as lessons_mod
 from . import planstate, recovery, sandbox, selffacts, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
@@ -831,7 +832,9 @@ def _observation_corpus(state):
 def _evidence_texts(state):
     """Every text the finish gates may judge evidence by:
     the observation corpus, plus the task text."""
-    return _observation_corpus(state) + [state.get("task_text") or ""]
+    return (_observation_corpus(state)
+            + [state.get("task_text") or ""]
+            + list(state.get("api_evidence") or []))
 
 
 _NO_RESULT_MARKERS = (
@@ -909,6 +912,8 @@ def _evidence_numbers(state, demand_files):
         for ln in _result_lines(text):
             nums |= _numbers_in_text(ln)
     nums |= _numbers_in_text(state.get("task_text") or "")
+    for text in state.get("api_evidence") or []:
+        nums |= _numbers_in_text(text)
     for rel in demand_files:
         if _read_evidence(state, rel):
             try:
@@ -1356,6 +1361,18 @@ def _uncounted_assertion(summary, state, demand_files):
         if not _task_demands_count(
                 state.get("task_text"), noun,
                 noun_alone=True):
+            continue
+        # (v1.0.61, round-46 generic) DURATION counts
+        # are design parameters, not fetched-collection
+        # claims: "six months" in a system design whose
+        # ask names "a month" bounced the finish into
+        # another route-latency call. A task demanding
+        # a count still judges them.
+        if noun.lower() in ("seconds", "minutes",
+                            "hours", "days", "weeks",
+                            "months", "years") and not \
+                _task_demands_count(
+                    state.get("task_text"), noun):
             continue
         # (v1.0.30, round-15 fix 5) COUNT OF THE ANSWER'S
         # OWN FIGURES: "two main population figures" counts
@@ -6752,6 +6769,33 @@ _STOP = set("the a an and or for with without your you "
             "been being them they then than more most "
             "such only also each other".split())
 
+def _fluid_post_defect(state, summary):
+    """(v1.0.61, round-46 writing-a 4/4) A draft post
+    announcing OUR wallet ("a wallet app now supports
+    ...") that never names Fluid is anonymous copy for
+    her own product — every round-46 battery missed
+    exactly this. Bounce once to name Fluid; a post
+    about another named wallet, or one already naming
+    Fluid, lands. Held-out phrasings."""
+    task = state.get("task_text") or ""
+    low = task.lower()
+    if not re.search(r"\b(post|tweet|announc\w*|draft|"
+                     r"write|compose)\b", low):
+        return None
+    if "wallet" not in low:
+        return None
+    if re.search(r"\b(fluid|metamask|trust wallet|"
+                 r"phantom|coinbase wallet|exodus|"
+                 r"rainbow|rabby)\b", low):
+        return None
+    if re.search(r"\bfluid\b", summary or "", re.I):
+        return None
+    return ("this draft announces our wallet without "
+            "naming it — the wallet is Fluid. Rewrite "
+            "the post naming Fluid (within the stated "
+            "length limit), then finish")
+
+
 def _generic_filler_defect(state, summary):
     """Ethuram law 2026-12-15: no generic replies, no
     generic thinking. Open-ended design/advice/planning/
@@ -8315,6 +8359,43 @@ def _targeted_listing_search_failed(state):
     return targeted >= 2
 
 
+def _api_candidate(state):
+    """(summary, outputs) from keyless public APIs
+    (v1.0.61, round-46 research-a/b): a current-price
+    ask closes on two independent API figures, an
+    open-hackathon ask on the Devpost listing API's
+    dated items — one bounded fetch each instead of
+    walled homepages and deadline-free listings.
+    Tried once per run; evidence rides the state so
+    the finish gates ground its figures/dates.
+    Compound asks never match (apifacts guard)."""
+    # Live runs only (hostkeys sets the flag, like
+    # canonical fetch): unit tests never do live
+    # network by surprise.
+    if os.environ.get("FREEAGENT_API_FACTS") != "1":
+        return None
+    task = state.get("task_text") or ""
+    if not (apifacts.price_task_asset(task)
+            or apifacts.hackathon_task(task)):
+        return None
+    if state.get("api_candidate") is not None:
+        cached = state["api_candidate"]
+        return (cached, []) if cached else None
+    got = None
+    try:
+        got = apifacts.fetch_price(task) or \
+            apifacts.fetch_hackathons(task)
+    except Exception:
+        got = None
+    if not got:
+        state["api_candidate"] = ""
+        return None
+    summary, evidence = got
+    state.setdefault("api_evidence", []).append(evidence)
+    state["api_candidate"] = summary
+    return summary, []
+
+
 def _research_honest_candidate(state, earned_only=False):
     """(summary, outputs) for an honest research finish
     composed from evidence held, or None. (v1.0.34,
@@ -9404,7 +9485,28 @@ def _held_evidence_candidate(state, earned_only=False):
         url = m.group(1) if m else ""
         host = _host_of(url) if url else "an opened page"
         scored = []
-        for ln in (obs or "").splitlines():
+        raw_lines = (obs or "").splitlines()
+        if field:
+            # (v1.0.61, round-46 browser-a/multitask-d)
+            # Wikipedia prose carries the field inside
+            # paragraph lines far past the 220-char line
+            # cap ("...population was 8,048,430 at the
+            # 2006 census..."), so no field line was
+            # ever held and the run looped identical
+            # reads to a pause. Sentence-split long
+            # lines for field asks; the sentence IS
+            # the quotable page line.
+            split_lines = []
+            for ln0 in raw_lines:
+                if len(ln0) > 220:
+                    split_lines.extend(
+                        x.strip() for x in re.split(
+                            r"(?<=[.!?])\s+", ln0)
+                        if x.strip())
+                else:
+                    split_lines.append(ln0)
+            raw_lines = split_lines
+        for ln in raw_lines:
             ln = ln.strip()
             # (v1.0.41, round-26 fix 2) A short page's
             # whole text rides ON the wrapper line
@@ -9477,6 +9579,20 @@ def _held_evidence_candidate(state, earned_only=False):
                 lines.append(ln)
             if len(lines) >= 2:
                 break
+        # (v1.0.61) Population+year ask: the top-2
+        # scored lines can both be figure lines with
+        # no year, so field_complete never earned.
+        # Carry the best year-bearing scored line too.
+        if field == "population" and re.search(
+                r"\b(year|census|estimate)\b",
+                task, re.I) and not any(
+                re.search(r"\b(19|20)\d{2}\b", ln)
+                for ln in lines):
+            for _score, ln in scored:
+                if ln not in lines and re.search(
+                        r"\b(19|20)\d{2}\b", ln):
+                    lines.append(ln)
+                    break
         key = url or host
         if key not in per_url:
             per_url[key] = (host, lines)
@@ -12454,6 +12570,17 @@ class TaskLoop:
                     f"{label} that neither the task nor "
                     "your sources state — remove the "
                     "invented label, then finish."), None, None
+        fluid_post = _fluid_post_defect(state, summary)
+        if fluid_post and not deterministic:
+            if count_offence and state.get(
+                    "fluid_post_bounces", 0) >= 1:
+                return None, None, (
+                    "the finish still does not name "
+                    "Fluid: " + fluid_post)
+            if count_offence:
+                state["fluid_post_bounces"] = state.get(
+                    "fluid_post_bounces", 0) + 1
+            return (fluid_post + ".", None, None)
         generic = _generic_filler_defect(state, summary)
         if generic and not deterministic:
             return (f"your finish is generic — {generic}. "
@@ -12558,9 +12685,15 @@ class TaskLoop:
                 candidates.append((vc[0], list(vc[1]),
                                    "the verified criteria"))
         if artifact_only:
+            api = _api_candidate(state)
+            if api is not None:
+                candidates.append(
+                    (api[0], api[1],
+                     "the keyless public-API evidence"))
             candidates = [c for c in candidates
                           if c[2] in ("the verified produced artifact",
-                                      "the verified criteria")]
+                                      "the verified criteria",
+                                      "the keyless public-API evidence")]
             # (v1.0.34, round-19 fix 3) An EARNED honest
             # research finish closes mid-run too — the
             # shape survived its steer and a further wall,
@@ -12748,6 +12881,12 @@ class TaskLoop:
             # research finish are candidates too — a
             # route drop or spent budget must not strand
             # work the record already holds.
+            api = _api_candidate(state)
+            if api is not None and all(
+                    api[0] != c[0] for c in candidates):
+                candidates.append(
+                    (api[0], api[1],
+                     "the keyless public-API evidence"))
             computed = _computed_evidence_candidate(state)
             if computed is not None and all(
                     computed[0] != c[0] for c in candidates):
@@ -13725,7 +13864,21 @@ class TaskLoop:
         # whole-picture deliverable or plain-text
         # deliverable, no more tool churn. Fact/file
         # demand stays excluded above.
-        if not searched and len(tool_steps) < 1 \
+        # (v1.0.61, round-46 generic 175s/486s) A
+        # design/advice/system ask whose constraints
+        # are in the ask fires BEFORE the first model
+        # call, finish-only from the start: round 46
+        # spent 2 searches + a text nudge + a count
+        # bounce (5 route-latency calls) on a task
+        # needing zero tools. Draft/write shapes keep
+        # the old timing — their deliverable may need
+        # a file step first.
+        design_shaped = bool(re.search(
+            r"\b(design|advise|advice|recommend|"
+            r"strategy|system for|how should|approach|"
+            r"propose|proposal)\b", task, re.I))
+        if not design_shaped and not searched \
+                and len(tool_steps) < 1 \
                 and _elapsed_seconds(state) < 45:
             return
         state["generic_steered"] = True
@@ -13965,6 +14118,19 @@ class TaskLoop:
         # (v1.0.26, fix 4) Compute-first rides before the
         # first model call on a deterministic date/time task.
         self._maybe_compute_first_steer(state, messages)
+        # (v1.0.61) Open-ended design steer and the
+        # keyless-API close ride before the first model
+        # call: a constraints-in-the-ask design needs
+        # no search, and a price/hackathon ask is
+        # settled by public APIs in one bounded fetch
+        # (round-46 generic/research latency classes).
+        self._maybe_open_ended_steer(state, messages)
+        if apifacts.price_task_asset(task_text) \
+                or apifacts.hackathon_task(task_text):
+            done = self._try_deterministic_finish(
+                state, artifact_only=True)
+            if done is not None:
+                return done
         steered_streaks = set()
         unproductive_steered_for = None
         brief_swapped = state["iterations_done"] >= 1

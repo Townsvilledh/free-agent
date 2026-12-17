@@ -181,7 +181,7 @@ WRITING_A_TASK = (
     "giveaways, no invented offers.")
 
 WRITING_A_DRAFT = (
-    "\U0001F680 Our wallet app now lets you send Bitcoin "
+    "\U0001F680 Fluid wallet now lets you send Bitcoin "
     "instantly over the Lightning Network! Enjoy fast, "
     "low\u2011fee payments directly from your phone. Update "
     "now to experience seamless Lightning transactions. "
@@ -806,21 +806,21 @@ class MiscountTests(unittest.TestCase):
             native("finish",
                    {"summary":
                        "Drafted an X post (279 characters) "
-                       "announcing wallet app support for "
+                       "announcing Fluid wallet support for "
                        "sending Bitcoin over Lightning Network, "
                        "with one hashtag (#Lightning).",
                     "outputs": [WRITING_A_DRAFT]}),
             native("finish",
                    {"summary":
                        "Drafted an X post (279 characters) "
-                       "announcing wallet app support for "
+                       "announcing Fluid wallet support for "
                        "sending Bitcoin over Lightning Network, "
                        "with one hashtag (#Lightning).",
                     "outputs": []}),
             native("finish",
                    {"summary":
-                       "Drafted an X post (204 characters) "
-                       "announcing wallet app support for "
+                       "Drafted an X post (202 characters) "
+                       "announcing Fluid wallet support for "
                        "sending Bitcoin over Lightning Network, "
                        "with one hashtag (#Lightning).",
                     "outputs": []}),
@@ -835,7 +835,7 @@ class MiscountTests(unittest.TestCase):
         self.assertNotIn("Drafted an X post", res.summary)
         rejected = [s for s in res.steps
                     if s.kind == "finish-rejected"]
-        self.assertTrue(any("counts 204 characters" in
+        self.assertTrue(any("counts 202 characters" in
                             (s.result_summary or "")
                             for s in rejected))
 

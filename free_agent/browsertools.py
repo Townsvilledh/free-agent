@@ -349,6 +349,7 @@ def _browser_lock():
 # can leak into it. Interactive actions materialise
 # the page in the real browser first.
 _FETCH_CACHE = {}
+_READ_OCCURRENCES = {}
 _SESSION_DOMAINS = ("x.com", "twitter.com")
 _INTERACTIVE_PATH_RE = re.compile(
     r"/(login|log-in|signin|sign-in|signup|sign-up|"
@@ -468,7 +469,37 @@ def _fmt_window(state, header, needle):
     if state.get("heading"):
         out.append(f"HEADING: {state['heading']}")
     full = state.get("text") or ""
-    idx = full.lower().find(needle.lower())
+    # (v1.0.61, round-46 browser-a/multitask-d) A
+    # repeated read of the same needle ADVANCES to
+    # the next occurrence instead of returning the
+    # identical region forever (Lagos "Population"
+    # read 4x, same wikitext-JSON junk, then pause);
+    # regions dense with embedded wikitext JSON
+    # ({"wt":...}) are skipped automatically — they
+    # are page machinery, not the answer region.
+    key = (state.get("url") or "", needle.lower())
+    seen = _READ_OCCURRENCES.get(key, 0)
+    _READ_OCCURRENCES[key] = seen + 1
+    low_full = full.lower()
+    low_needle = needle.lower()
+    positions = []
+    pos = low_full.find(low_needle)
+    while pos >= 0 and len(positions) < 40:
+        positions.append(pos)
+        pos = low_full.find(low_needle, pos + 1)
+    idx = -1
+    if positions:
+        order = positions[seen:] + positions[:seen] \
+            if seen else positions
+        for cand in order:
+            region = full[max(0, cand - 500):
+                          cand + len(needle) + 1500]
+            if region.count('{"wt":') >= 3:
+                continue
+            idx = cand
+            break
+        if idx < 0:
+            idx = positions[min(seen, len(positions) - 1)]
     if idx < 0:
         out.append(f"TEXT AROUND {needle!r}: not found on this "
                    "page — showing the page top instead.")
@@ -478,8 +509,12 @@ def _fmt_window(state, header, needle):
     else:
         start = max(0, idx - 500)
         end = min(len(full), idx + len(needle) + 1500)
-        out.append(f"TEXT AROUND {needle!r} (chars {start}–{end} "
-                   f"of {len(full)}):")
+        occ = positions.index(idx) + 1 if positions else 1
+        out.append(f"TEXT AROUND {needle!r} (occurrence "
+                   f"{occ} of {len(positions)}, chars "
+                   f"{start}–{end} of {len(full)}; read "
+                   f"again with the same text for the "
+                   f"next occurrence):")
         if start > 0:
             out.append("(earlier page text omitted)")
         out.append(full[start:end])

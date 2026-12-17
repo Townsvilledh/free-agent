@@ -1690,6 +1690,28 @@ class TaskRunner(private val context: Context) {
                     }
                     continue
                 }
+                // FLUID-POST NAMING (v1.0.61,
+                // round-46 writing-a 4/4): anonymous
+                // wallet copy bounces to name Fluid.
+                val fluidPostDefect = FinishChecks
+                    .fluidPostDefect(text, summaryText)
+                if (fluidPostDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .FLUID_POST_BOUNCES_FIELD,
+                            FinishChecks.FLUID_POST_FIELD,
+                            fluidPostDefect,
+                            "finish rejected: " +
+                                "$fluidPostDefect.",
+                            messages, stepsDone,
+                            windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 // RESEARCH FIELDS (v1.0.17, class 5):
                 // research answers are content claims — every
                 // listed item tracing to a fetched source

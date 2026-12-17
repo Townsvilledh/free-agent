@@ -623,6 +623,8 @@ object FinishChecks {
     const val ROUTE_FIELD = "routeReason"
     const val PAGEFACT_BOUNCES_FIELD = "pageFactBounces"
     const val PAGEFACT_FIELD = "pageFactReason"
+    const val FLUID_POST_BOUNCES_FIELD = "fluidPostBounces"
+    const val FLUID_POST_FIELD = "fluidPostReason"
 
     private val TECH_STRONG = Regex(
         """\b(code|script|program|function|bug|debug|""" +
@@ -870,6 +872,33 @@ object FinishChecks {
             "domain use, another figure) never answer " +
             "it. Finish quoting the $field line the " +
             "page itself shows, or park honestly"
+    }
+
+    /** Fluid-post naming (v1.0.61, round-46
+     *  writing-a 4/4): a draft post announcing OUR
+     *  wallet that never names Fluid is anonymous
+     *  copy for her own product. Mirror of core
+     *  _fluid_post_defect. */
+    fun fluidPostDefect(
+        task: String, summary: String
+    ): String? {
+        val low = task.lowercase()
+        if (!Regex(
+                "\\b(post|tweet|announc\\w*|draft|" +
+                "write|compose)\\b")
+                .containsMatchIn(low)) return null
+        if ("wallet" !in low) return null
+        if (Regex(
+                "\\b(fluid|metamask|trust wallet|" +
+                "phantom|coinbase wallet|exodus|" +
+                "rainbow|rabby)\\b")
+                .containsMatchIn(low)) return null
+        if (Regex("\\bfluid\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(summary)) return null
+        return "this draft announces our wallet " +
+            "without naming it — the wallet is Fluid. " +
+            "Rewrite the post naming Fluid (within " +
+            "the stated length limit), then finish"
     }
 
     private fun normText(text: String): String =

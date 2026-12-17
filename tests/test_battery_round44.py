@@ -110,8 +110,14 @@ class GenericEconomyTest(unittest.TestCase):
         self.assertEqual(msgs, [])
 
     def test_fresh_task_not_steered_early(self):
+        # v1.0.61 round-46: design-shaped steers
+        # pre-loop finish-only (generic latency);
+        # non-design open-ended keeps old timing.
         msgs, _ = self._steer(
             "Design a system for my shop rota.", [])
+        self.assertEqual(len(msgs), 1)
+        msgs, _ = self._steer(
+            "Draft a programme note for the show.", [])
         self.assertEqual(msgs, [])
 
 
@@ -164,8 +170,8 @@ class MultitaskHeldPageTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v159(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 83", gradle)
-        self.assertIn('versionName "1.0.60"', gradle)
+        self.assertIn("versionCode 84", gradle)
+        self.assertIn('versionName "1.0.61"', gradle)
         self.assertIn("| 101 |", read("PARITY.md"))
 
 

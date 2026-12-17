@@ -119,6 +119,7 @@ def launch(child_cmd, surrogate, popen=subprocess.Popen, out=None, env_base=None
     # reader path (browsertools); unit tests never set
     # it, so no test does live network by surprise.
     env["FREEAGENT_CANONICAL_FETCH"] = "1"
+    env["FREEAGENT_API_FACTS"] = "1"
     proc = popen(child_cmd, env=env, stdout=subprocess.PIPE,
                  stderr=subprocess.STDOUT, text=True, bufsize=1)
     scrubber = Scrubber(surrogate)

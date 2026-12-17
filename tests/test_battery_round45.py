@@ -1,4 +1,4 @@
-"""Round-45 classes + v1.0.60: multitask 5-task
+"""Round-45 classes + v1.0.61: multitask 5-task
 wrong-topic closes (shared-browser page leak,
 field-mismatched deterministic closes), generic
 timeout (unbounded tool churn past the steer),
@@ -225,8 +225,8 @@ class GenericBoundedTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v160(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 83", gradle)
-        self.assertIn('versionName "1.0.60"', gradle)
+        self.assertIn("versionCode 84", gradle)
+        self.assertIn('versionName "1.0.61"', gradle)
         self.assertIn("| 102 |", read("PARITY.md"))
 
 
