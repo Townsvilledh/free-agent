@@ -748,7 +748,7 @@ class MiscountTests(unittest.TestCase):
                  "messages": [asst(WRITING_A_DRAFT)],
                  "task_dir": "/tmp", "steps": [],
                  "produced": [], "baseline": {}}
-        self.assertEqual(len(WRITING_A_DRAFT), 204)
+        self.assertEqual(len(WRITING_A_DRAFT), 202)
         bad = _miscounted_assertion(
             "Drafted an X post (279 characters) announcing "
             "wallet app support for sending Bitcoin over "
