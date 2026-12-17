@@ -8931,7 +8931,10 @@ def _programme_items(state):
             if failure != "empty" or not (
                     extract_dates(obs or "")
                     or _content_words(obs or "")
-                    & _FIELD_WORDS):
+                    & _FIELD_WORDS
+                    or re.search(
+                        r"(?m)^(HEADING|Title):\s*\S",
+                        obs or "")):
                 continue
         if "BROWSER_OK" not in obs and "PAGE" not in obs \
                 and "FETCH_OK" not in obs:
@@ -9480,7 +9483,10 @@ def _held_evidence_candidate(state, earned_only=False):
             if failure != "empty" or not (
                     extract_dates(obs or "")
                     or _content_words(obs or "")
-                    & _FIELD_WORDS):
+                    & _FIELD_WORDS
+                    or re.search(
+                        r"(?m)^(HEADING|Title):\s*\S",
+                        obs or "")):
                 continue
         if "BROWSER_OK" not in obs and "PAGE" not in obs \
                 and "FETCH_OK" not in obs:
