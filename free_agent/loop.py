@@ -9193,6 +9193,12 @@ def _page_fact_finish_defect(state, summary):
         return None
     text = summary or ""
     low = text.lower()
+    # Honest wall/no-value closes carry no field by
+    # design and must land (round-26 wall close).
+    if re.search(r"\b(no value|could not|cannot|"
+                 r"can't|unable|walled|not verified|"
+                 r"no figure)\b", low):
+        return None
     if field == "heading":
         ok = ("documentation examples" not in low
               and not re.search(
@@ -12613,7 +12619,9 @@ class TaskLoop:
             # summary that describes it (round-46
             # route probe paused).
             reply_r, _ur = _deliverable_reply(state)
-            if reply_r and _route_finish_defect(
+            if reply_r and _route_task(
+                    state.get("task_text") or "") \
+                    and _route_finish_defect(
                     state, reply_r) is None and all(
                     reply_r != c[0] for c in candidates):
                 candidates.append(
