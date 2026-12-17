@@ -128,6 +128,20 @@ object FinishChecks {
 
     private val NUMBER_RE = Regex("""\d[\d,]*(?:\.\d+)?""")
 
+    /** (v1.0.64, round-49 transcript probe) Digits
+     *  bound inside an identifier (arm64, SHA-256)
+     *  are part of a name, not asserted amounts —
+     *  mirror of core _number_spans. Free-standing
+     *  figures still count. */
+    private fun identifierBound(
+        text: String, start: Int
+    ): Boolean {
+        if (start > 0 && text[start - 1].isLetter())
+            return true
+        return start >= 2 && text[start - 1] == '-' &&
+            text[start - 2].isLetter()
+    }
+
     /** Numeric literals a text asserts, normalised
      *  (commas dropped, trailing zeros trimmed), excluding
      *  the ones inside date assertions — dates have their
@@ -138,6 +152,8 @@ object FinishChecks {
         stripped = LONG_DATE_US_RE.replace(stripped, " ")
         val out = mutableListOf<String>()
         for (m in NUMBER_RE.findAll(stripped)) {
+            if (identifierBound(stripped, m.range.first))
+                continue
             var n = m.value.replace(",", "").trimEnd('.')
             if ('.' in n) n = n.trimEnd('0').trimEnd('.')
             if (n.isNotEmpty() && n !in out) out.add(n)
@@ -358,6 +374,9 @@ object FinishChecks {
             stripped = LONG_DATE_US_RE.replace(stripped, " ")
             val nums = mutableListOf<String>()
             for (m in NUMBER_RE.findAll(stripped)) {
+                if (identifierBound(
+                        stripped, m.range.first))
+                    continue
                 var n = m.value.replace(",", "").trimEnd('.')
                 if ('.' in n) n = n.trimEnd('0').trimEnd('.')
                 if (n.isNotEmpty()) nums.add(n)
@@ -386,6 +405,8 @@ object FinishChecks {
         stripped: String, nums: List<String>
     ): String {
         for (m in NUMBER_RE.findAll(stripped)) {
+            if (identifierBound(stripped, m.range.first))
+                continue
             var n = m.value.replace(",", "").trimEnd('.')
             if ('.' in n) n = n.trimEnd('0').trimEnd('.')
             if (n.isEmpty()) continue
@@ -730,15 +751,29 @@ object FinishChecks {
             """find|check|verify|fetch|download|""" +
             """install|deploy|file)\b""" +
             """|\.md\b|https?://"""))
-        val writing = (!has(
+        // (v1.0.64, round-49 writing-b) Quoted
+        // material is copy to fix, not an instruction:
+        // a rewrite source containing "send" must not
+        // read as a send demand. Mirror of core
+        // _strip_quoted_spans in the writing detector.
+        val unquoted = task
+            .replace(Regex("\"[^\"\n]*\""), " ")
+            .replace(
+                Regex("(?<![A-Za-z])'[^'\n]*'" +
+                    "(?![A-Za-z])"), " ")
+            .lowercase()
+        fun hasU(p: String) =
+            Regex(p, RegexOption.IGNORE_CASE)
+                .containsMatchIn(unquoted)
+        val writing = (!hasU(
             """\b(save|search|find|check|verify|""" +
             """fetch|download|install|deploy|""" +
             """send|post it|publish|current|""" +
             """latest|today|price|deadline|""" +
             """file)\b|\.md\b|https?://""") &&
-            (has(
+            (hasU(
             """\brewrite\b[^.]*\b(one|single|""" +
-            """clear)\b[^.]*\bsentence\b""") || has(
+            """clear)\b[^.]*\bsentence\b""") || hasU(
             """\b(draft|write|compose|create)\b""" +
             """[^.]*\b(post|tweet|caption|bio|""" +
             """headline|tagline|announcement|""" +

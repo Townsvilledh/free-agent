@@ -148,8 +148,8 @@ class NativePinTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v155(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 86", gradle)
-        self.assertIn('versionName "1.0.63"', gradle)
+        self.assertIn("versionCode 87", gradle)
+        self.assertIn('versionName "1.0.64"', gradle)
 
 
 if __name__ == "__main__":

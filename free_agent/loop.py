@@ -730,6 +730,23 @@ def _number_spans(text, words=True):
     for m in _NUMBER_RE.finditer(text):
         if _excluded(m.start()):
             continue
+        # (v1.0.64, round-49 transcript probe) Digits
+        # bound inside an identifier are not asserted
+        # amounts: "arm64" anchored a contradiction
+        # whose answers were "SHA-256" and "3 MB" —
+        # three unrelated tokens read as one amount
+        # disagreeing with itself, and the canonical
+        # status answer parked. A digit run glued to a
+        # letter (arm64, v8a) or hyphen-glued after
+        # letters (SHA-256, GPT-4) is part of a name;
+        # a free-standing figure ("64 MB", "12-word",
+        # "100-5000") still counts exactly as before.
+        i = m.start()
+        if i and text[i - 1].isalpha():
+            continue
+        if i >= 2 and text[i - 1] == "-" \
+                and text[i - 2].isalpha():
+            continue
         n = _norm_number(m.group(0))
         if n:
             found.append((m.start(), m.end(), n))
@@ -6897,6 +6914,23 @@ def _plan_sections(text):
         r"(?:day|step|phase)\s+\d+\b", text or ""))
 
 
+def _strip_quoted_spans(text):
+    """Quoted material removed: words inside quotes
+    are the material a task operates on, not
+    instructions to her (round-49 writing-b: the
+    rewrite source said "send money", the bare
+    exclusion verb read it as a send demand and
+    the finish economy never fired). Double,
+    curly and single quotes; an apostrophe inside
+    a word never opens a span."""
+    text = text or ""
+    text = re.sub(r'"[^"\n]*"', " ", text)
+    text = re.sub(r"\u201c[^\u201d\n]*\u201d", " ", text)
+    text = re.sub(r"(?<![A-Za-z])'[^'\n]*'"
+                  r"(?![A-Za-z])", " ", text)
+    return text
+
+
 def _short_form_writing_task(task):
     """Short-form copy whose constraints ride in the
     ask: draft a post/caption/bio/headline, or rewrite
@@ -6908,7 +6942,13 @@ def _short_form_writing_task(task):
     over copy needing zero tools). Held-out phrasings;
     a file, search, current fact or posting action
     asked of her is never short-form economy."""
-    low = (task or "").lower()
+    # (v1.0.64, round-49 writing-b) Exclusions and
+    # the shape itself are read outside quoted
+    # material: a rewrite source containing "send"
+    # or "today" is copy to fix, not a send or a
+    # current-fact demand; a send/save/current
+    # demand outside the quotes still excludes.
+    low = _strip_quoted_spans(task or "").lower()
     if re.search(
             r"\b(save|search|find|check|verify|fetch|"
             r"download|install|deploy|send|post it|"
@@ -6984,6 +7024,197 @@ def _status_answer_ready(state):
     if named and not named.issubset(set(run)):
         return None
     return run
+
+
+def _step_field(step, name, default=None):
+    if isinstance(step, dict):
+        return step.get(name, default)
+    return getattr(step, name, default)
+
+
+def _named_source_files(task):
+    """Workspace files the ask names as sources, in
+    order, deduped. Quoted content is material, not
+    a filename demand."""
+    text = _strip_quoted_spans(task or "")
+    out = []
+    for m in re.finditer(
+            r"\b([\w][\w.\-]*\.(?:txt|md|csv|json|log))\b",
+            text, re.I):
+        name = m.group(1)
+        if name.lower() not in [x.lower() for x in out]:
+            out.append(name)
+    return out
+
+
+def _read_source_steps(state, names):
+    """{name: step} for named files with a successful
+    read_file step whose result carried content."""
+    got = {}
+    for step in state.get("steps") or []:
+        if _step_field(step, "kind") != "tool" \
+                or _step_field(step, "tool") != "read_file":
+            continue
+        args = _step_field(step, "args_summary") or ""
+        result = (_step_result_full(step)
+                  or _step_field(step, "result_summary")
+                  or "")
+        if not result.strip() \
+                or result.lstrip().lower().startswith(
+                    ("error", "sentinel denied")):
+            continue
+        for name in names:
+            if name in args:
+                got[name] = step
+    return got
+
+
+def _open_plan_items(state):
+    return [it for it in (state.get("plan") or [])
+            if isinstance(it, dict)
+            and it.get("status") == "open"]
+
+
+def _evidence_finish_ready(state):
+    """(kind, detail) when the evidence a bounded
+    ask needs is fully in hand and the next call
+    should finish carrying it (round-49 battery1:
+    summary-b read both wallets then churned plain
+    text and parked; files-b wrote its summary,
+    re-read every note, rewrote and timed out;
+    verify-a fetched the structured answer at
+    step 1, then claimed the URL as an output,
+    errored a write and bounced for 600s). Kinds:
+    workspace-summary (every named source read, a
+    summarise/compare answer owed in the finish),
+    combine-files (sources read AND the combined
+    file written after them), readback (a saved
+    note read back), verify-structured (the
+    fetched structured source states the field).
+    Open plan items, a second-source demand, or a
+    send/search/output demand the evidence does
+    not satisfy never lock."""
+    task = state.get("task_text") or ""
+    low = _strip_quoted_spans(task).lower()
+    if _open_plan_items(state):
+        return None
+    steps = state.get("steps") or []
+    names = _named_source_files(task)
+    reads = _read_source_steps(state, names) if names \
+        else {}
+    all_read = bool(names) and len(reads) == len(names)
+
+    # Combine/merge named sources into one file:
+    # lock only after the combined file is written
+    # (the pre-write steer rides its own ledger).
+    if all_read and re.search(
+            r"\b(combine|merge|join|consolidate)\b", low) \
+            and re.search(
+                r"\b(summary|combined|output|one)\b"
+                r"[^.]*\bfile\b|\binto\b[^.]*\bfile\b",
+                low):
+        last_read = max(
+            _step_field(st, "n", 0) or 0
+            for st in reads.values())
+        for rel in state.get("produced") or []:
+            base = str(rel).rsplit("/", 1)[-1]
+            if base.startswith("_lille_") \
+                    or base.lower() in [
+                        n.lower() for n in names]:
+                continue
+            if not base.lower().endswith((".txt", ".md")):
+                continue
+            changed = (state.get("changed_step")
+                       or {}).get(rel, 0)
+            if changed > last_read:
+                return ("combine-files",
+                        (names, rel))
+        return None
+
+    # Summarise/compare named sources in the finish
+    # itself: no output file, send, search or
+    # computation demanded beyond the reading.
+    if all_read and re.search(
+            r"\b(summarise|summarize|summary|compare|"
+            r"comparison|differences?|contrast)\b", low) \
+            and not re.search(
+                r"\b(save|write|create|send|search|"
+                r"fetch|download|calculate|compute|"
+                r"total|average|count)\b", low):
+        return ("workspace-summary", names)
+
+    # Save a note, then read it back: once a produced
+    # file has been read back after its last change,
+    # the read-back is the finish line.
+    if re.search(r"\b(save|write)\b", low) \
+            and re.search(
+                r"\bread\b[^.]*\bback\b|\bword for word\b"
+                r"|\bread it\b", low) \
+            and not re.search(
+                r"\b(send|search|fetch|download)\b", low):
+        for rel in state.get("produced") or []:
+            base = str(rel).rsplit("/", 1)[-1]
+            if base.startswith("_lille_"):
+                continue
+            changed = (state.get("changed_step")
+                       or {}).get(rel, 0)
+            for step in steps:
+                if _step_field(step, "kind") == "tool" \
+                        and _step_field(step, "tool") \
+                        == "read_file" \
+                        and base in (
+                            _step_field(
+                                step, "args_summary")
+                            or "") \
+                        and (_step_field(step, "n", 0)
+                             or 0) > changed:
+                    return ("readback", rel)
+
+    # Verify against a structured source: the fetch
+    # already states the field the ask checks.
+    if _verify_shaped(state) and not re.search(
+            r"\b(two|both|second|another|mirror|"
+            r"compare)\b[^.]*\b(source|sources|page|"
+            r"pages|mirror|mirrors)\b|\bmore than one\b",
+            low):
+        fetched = any(
+            _step_field(st, "kind") == "tool"
+            and _step_field(st, "tool") in _FETCH_TOOLS
+            for st in steps)
+        if fetched:
+            fields = _structured_answer_fields(state)
+            if fields:
+                return ("verify-structured", fields)
+    return None
+
+
+def _combine_write_ready(state):
+    """Named sources all read for a combine-into-one-
+    file ask, combined file not yet written: the
+    one-write steer (write once, complete, then
+    finish — no plain-text churn, no re-reading the
+    sources, no second rewrite)."""
+    task = state.get("task_text") or ""
+    low = _strip_quoted_spans(task).lower()
+    if _open_plan_items(state):
+        return None
+    if not re.search(
+            r"\b(combine|merge|join|consolidate)\b", low):
+        return None
+    if not re.search(
+            r"\b(summary|combined|output|one)\b[^.]*"
+            r"\bfile\b|\binto\b[^.]*\bfile\b", low):
+        return None
+    names = _named_source_files(task)
+    if not names:
+        return None
+    reads = _read_source_steps(state, names)
+    if len(reads) != len(names):
+        return None
+    ready = _evidence_finish_ready(state)
+    if ready and ready[0] == "combine-files":
+        return None
+    return names
 
 
 # Technical competence (Ethuram phone verdict
@@ -11177,6 +11408,12 @@ class TaskLoop:
             c = messages[i].get("content") or ""
             if len(c) <= 190:
                 continue
+            # (v1.0.64) A sentinel denial is a repair
+            # instruction (the allowed tool list), not
+            # evidence: stubbing it mid-run loses the
+            # very list the model must repair from.
+            if c.startswith("SENTINEL DENIED"):
+                continue
             messages[i] = dict(
                 messages[i],
                 content=c[:130] + " …[compacted — full result is in "
@@ -11676,6 +11913,8 @@ class TaskLoop:
             # v1.0.33 ledgers (round-18 fixes 1 + 6).
             "code_steered": state.get("code_steered", False),
             "generic_steered": state.get("generic_steered", False),
+            "combine_steered": state.get(
+                "combine_steered", False),
             "route_bounces": state.get("route_bounces", 0),
             "preserved_reply": state.get("preserved_reply"),
             "started_at": state.get("started_at"),
@@ -11805,6 +12044,7 @@ class TaskLoop:
             "dated_second_steered": False,
             "notfound_steered": 0, "notfound_steered_at": 0,
             "code_steered": False, "generic_steered": False,
+            "combine_steered": False,
             "route_bounces": 0, "preserved_reply": None,
             # (v1.0.40, round-25 fix 2) Run wall start,
             # for wall-pressure earning; deterministic
@@ -11945,6 +12185,8 @@ class TaskLoop:
                 "notfound_steered_at", 0),
             "code_steered": snap.get("code_steered", False),
             "generic_steered": snap.get("generic_steered", False),
+            "combine_steered": snap.get(
+                "combine_steered", False),
             "route_bounces": snap.get("route_bounces", 0),
             "preserved_reply": snap.get("preserved_reply"),
             "started_at": snap.get("started_at")
@@ -14092,6 +14334,83 @@ class TaskLoop:
                 "carrying it."})
             self._checkpoint(state)
             return
+        # (v1.0.64, round-49 summary/files/verify)
+        # EVIDENCE-IN-HAND ECONOMY: the bounded ask's
+        # evidence is complete; the next call finishes
+        # carrying it instead of plain-text churn,
+        # re-reads, rewrites and mirror fetches over
+        # an answer already held.
+        evidence = _evidence_finish_ready(state)
+        if evidence:
+            kind, detail = evidence
+            state["generic_steered"] = True
+            self._finish_only = True
+            if kind == "workspace-summary":
+                content = (
+                    "Sources read (" +
+                    ", ".join(detail) +
+                    "). Finish NOW carrying the "
+                    "requested summary/comparison "
+                    "itself: exact shape, counts and "
+                    "table the ask states, each point "
+                    "safely under any word limit, "
+                    "facts only from those files. No "
+                    "re-read, script, extra file or "
+                    "plain-text description.")
+            elif kind == "combine-files":
+                names, rel = detail
+                content = (
+                    f"Combined file written ({rel}) "
+                    "from " + ", ".join(names) +
+                    ". Finish NOW naming " + rel +
+                    " as output and carrying every "
+                    "fact it combines. No re-read, "
+                    "rewrite or plain-text "
+                    "description.")
+            elif kind == "readback":
+                content = (
+                    f"Note saved and read back "
+                    f"({detail}). Finish NOW naming "
+                    f"{detail} as output, quoting "
+                    "its contents word for word. No "
+                    "re-read, rewrite or plain text.")
+            else:  # verify-structured
+                shown = "; ".join(
+                    f"{host}: {text}"
+                    for host, text in detail[:3])
+                content = (
+                    f"Answer held ({shown}). Finish "
+                    "NOW: value, source address, "
+                    "criterion verdict; outputs "
+                    "empty. No re-open, report file "
+                    "or plain text.")
+            messages.append({"role": "user",
+                             "content": content})
+            self._checkpoint(state)
+            return
+        # (v1.0.64, round-49 files-b) COMBINE ONE-
+        # WRITE STEER: sources read, combined file
+        # not yet written — write it once, complete,
+        # then finish. Its own ledger: the write
+        # itself must stay possible, so this steer
+        # never locks finish-only.
+        if not state.get("combine_steered"):
+            combine_names = _combine_write_ready(state)
+            if combine_names:
+                state["combine_steered"] = True
+                messages.append({"role": "user",
+                    "content":
+                    "Sources read (" +
+                    ", ".join(combine_names) +
+                    "). Write the one combined "
+                    "summary file NOW, once, keeping "
+                    "every fact (names, dates, "
+                    "amounts, places, counts), then "
+                    "finish naming it and carrying "
+                    "every fact. No plain text, "
+                    "re-read or second rewrite."})
+                self._checkpoint(state)
+                return
         # (v1.0.63, round-48 writing-a/b) SHORT-FORM
         # WRITING ECONOMY: copy whose constraints ride
         # in the ask finishes finish-only from the
@@ -15180,7 +15499,11 @@ class TaskLoop:
                     self._refresh_produced(state, step_no)
                     if state.get("produced") or any(
                             s.tool in EXECUTION_TOOLS
-                            for s in steps if s.kind == "tool"):
+                            for s in steps
+                            if s.kind == "tool") or (
+                            state.get("generic_steered")
+                            and len(_deliverable_units(
+                                content)) >= 2):
                         pending = content
                         # (v1.0.20, battery fix 1) A pending
                         # finish that is mostly repetition must
