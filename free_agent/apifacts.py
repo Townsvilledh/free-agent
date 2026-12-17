@@ -294,6 +294,11 @@ def _listing_title(lines, i, prefix):
         r"\s*", "", (prefix or "").strip(" \u00b7-|"))
     title = re.sub(r"\s+(upcoming|open now)$", "",
                    title, flags=re.I).strip()
+    # A status word alone is not a title (round-49
+    # battery1: a listing item titled "Upcoming").
+    if title.lower() in ("upcoming", "open now",
+                         "online", "open", "closed"):
+        title = ""
     if len(title) >= 8 and re.search(r"[A-Za-z]{3}",
                                      title):
         return title[:110]
@@ -305,6 +310,10 @@ def _listing_title(lines, i, prefix):
             continue
         cand = re.sub(r"\s+(upcoming|open now)$", "",
                       cand, flags=re.I).strip()
+        if cand.lower() in ("upcoming", "open now",
+                            "online", "open",
+                            "closed"):
+            continue
         if re.search(r"[A-Za-z]{3}", cand):
             return cand[:110]
     return None

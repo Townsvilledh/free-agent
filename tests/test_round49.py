@@ -6,11 +6,13 @@ answer finish economy, phone-defect five keep-list.
 Held-out phrasings throughout — no battery text."""
 import unittest
 
+from free_agent import apifacts
 from free_agent.loop import (
     TaskLoop, _claim_audit_task,
     _generic_filler_defect, _route_finish_defect,
     _short_form_writing_task, _status_answer_ready,
-    _technical_echo_defect, ungrounded_urls)
+    _technical_echo_defect, ungrounded_urls,
+    unsourced_items)
 
 
 class ApiEvidenceUrlGroundingTest(unittest.TestCase):
@@ -35,6 +37,37 @@ class ApiEvidenceUrlGroundingTest(unittest.TestCase):
     def test_no_evidence_still_bounces(self):
         self.assertTrue(ungrounded_urls(
             "See https://nowhere.example.org/", []))
+
+    def test_api_evidence_grounds_listed_items(self):
+        summary = (
+            "- Zeta Cup — deadline 28 March 2027 "
+            "https://listings.example.org/online\n"
+            "- Eta Jam — deadline 02 April 2027 "
+            "https://listings.example.org/online")
+        state = {
+            "task_text": "Find hackathons open now "
+                         "online with deadlines",
+            "messages": [], "steps": [],
+            "api_evidence": [
+                "Zeta Cup Mar 12-28, 2027 "
+                "https://listings.example.org/online",
+                "Eta Jam Apr 01-02, 2027 "
+                "https://listings.example.org/online"]}
+        self.assertEqual(
+            unsourced_items(summary, state), [])
+
+    def test_status_word_is_not_a_title(self):
+        import datetime
+        body = (
+            "<div>Upcoming</div>"
+            "<div>Dec 17-19, 2027 · Online</div>"
+            "<div>Zeta Real Cup Upcoming</div>"
+            "<div>Dec 20-22, 2027 · Online</div>")
+        items = apifacts.parse_dated_listing(
+            body, datetime.date(2027, 12, 1))
+        titles = [t for _d, _s, t, _p in items]
+        self.assertNotIn("Upcoming", titles)
+        self.assertIn("Zeta Real Cup", titles)
 
 
 class ProseDeliverableGateTest(unittest.TestCase):

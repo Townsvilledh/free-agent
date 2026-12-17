@@ -1946,9 +1946,19 @@ def _produced_texts(state):
 
 def _item_corpus(state):
     """Everything the steps actually fetched or produced —
-    the pool a listed report item must trace to."""
+    the pool a listed report item must trace to.
+    (v1.0.63 repair, round-49 battery1 research-a)
+    Keyless-API evidence rides the state, not the
+    messages: its titles ground the dated-listing
+    summary's own items, exactly as its hosts ground
+    its URLs. Without it the deterministic dated
+    close was rejected for listing items its own
+    fetched evidence named."""
     return ("\n".join(_observation_texts(state["messages"]))
-            + "\n" + "\n".join(_assistant_texts(state["messages"])))
+            + "\n" + "\n".join(_assistant_texts(state["messages"]))
+            + "\n" + "\n".join(
+                str(e) for e in
+                (state.get("api_evidence") or [])))
 
 
 def _premise_weekdays(task_text):
@@ -11671,6 +11681,12 @@ class TaskLoop:
             "started_at": state.get("started_at"),
             "det_rejections": list(
                 state.get("det_rejections") or []),
+            # v1.0.63 repair: keyless-API candidate +
+            # evidence ride the checkpoint — a resumed
+            # run must not refetch or lose grounding.
+            "api_candidate": state.get("api_candidate"),
+            "api_evidence": list(
+                state.get("api_evidence") or []),
             "ts": self.clock(),
         }
         try:
@@ -11797,6 +11813,7 @@ class TaskLoop:
             # on the record, not vanish).
             "started_at": self.clock(),
             "det_rejections": [],
+            "api_candidate": None, "api_evidence": [],
             "_last_fp": dict(baseline),
         }
         # Lessons ride the prompt snapshot, frozen at task
@@ -11934,6 +11951,9 @@ class TaskLoop:
             or self.clock(),
             "det_rejections": list(
                 snap.get("det_rejections") or []),
+            "api_candidate": snap.get("api_candidate"),
+            "api_evidence": list(
+                snap.get("api_evidence") or []),
         }
         if state["schemas_escalated"]:
             self.tool_names = None
@@ -13699,6 +13719,13 @@ class TaskLoop:
                   "with plan_note done=[that item] — "
                   "do not re-verify it, do not drop it; "
                   "then finish at zero open items.")
+        # (v1.0.63 repair, round-48/49 code-a timeouts)
+        # With no open plan items, the next call is
+        # finish-only: re-verification churn after
+        # proof spent the wall into route latency.
+        # Open items keep plan_note available first.
+        if not open_items:
+            self._finish_only = True
         messages.append({"role": "user", "content":
             f"{rel} is already proven: you executed it "
             "green after its last change and have since "
