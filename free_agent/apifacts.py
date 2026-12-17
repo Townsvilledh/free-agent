@@ -49,7 +49,7 @@ _ASSETS = {
 }
 
 
-def _fetch_json(url, timeout=8):
+def _fetch_json(url, timeout=25):
     req = urllib.request.Request(
         url, headers={"User-Agent": _UA,
                       "Accept": "application/json"})
@@ -97,38 +97,47 @@ def fetch_price(task):
     if not asset:
         return None
     cb_pair, kr_pair, bn_sym = _ASSETS[asset]
-    figures = []  # (host, value, evidence line)
-    try:
+    # Parallel hosts: egress latency per host is
+    # ~10s on this network; sequential fetches ate
+    # the wall the API path exists to save.
+    import concurrent.futures
+
+    def _coinbase():
         d = _fetch_json(
             f"https://api.coinbase.com/v2/prices/"
             f"{cb_pair}/spot")
         v = float(d["data"]["amount"])
-        figures.append(("api.coinbase.com", v,
-                        f"Coinbase spot {cb_pair}: {v}"))
-    except Exception:
-        pass
-    try:
+        return ("api.coinbase.com", v,
+                f"Coinbase spot {cb_pair}: {v}")
+
+    def _kraken():
         d = _fetch_json(
             f"https://api.kraken.com/0/public/Ticker"
             f"?pair={kr_pair}")
         result = d.get("result") or {}
         first = next(iter(result.values()))
         v = float(first["c"][0])
-        figures.append(("api.kraken.com", v,
-                        f"Kraken ticker {kr_pair}: {v}"))
-    except Exception:
-        pass
-    if len(figures) < 2:
-        try:
-            d = _fetch_json(
-                f"https://data-api.binance.vision/api/v3/"
-                f"ticker/price?symbol={bn_sym}")
-            v = float(d["price"])
-            figures.append(
-                ("data-api.binance.vision", v,
-                 f"Binance public {bn_sym}: {v}"))
-        except Exception:
-            pass
+        return ("api.kraken.com", v,
+                f"Kraken ticker {kr_pair}: {v}")
+
+    def _binance():
+        d = _fetch_json(
+            f"https://data-api.binance.vision/api/v3/"
+            f"ticker/price?symbol={bn_sym}")
+        v = float(d["price"])
+        return ("data-api.binance.vision", v,
+                f"Binance public {bn_sym}: {v}")
+
+    figures = []
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=3) as pool:
+        futs = [pool.submit(fn) for fn in
+                (_coinbase, _kraken, _binance)]
+        for fut in futs:
+            try:
+                figures.append(fut.result(timeout=40))
+            except Exception:
+                pass
     figures = [f for f in figures if f[1] > 0]
     if len(figures) < 2:
         return None
@@ -192,11 +201,17 @@ def fetch_hackathons(task, today=None):
     if not hackathon_task(task):
         return None
     today = today or datetime.date.today()
-    try:
-        d = _fetch_json(
-            "https://devpost.com/api/hackathons"
-            "?status[]=open&challenge_type[]=online")
-    except Exception:
+    d = None
+    for _attempt in range(2):
+        try:
+            d = _fetch_json(
+                "https://devpost.com/api/hackathons"
+                "?status[]=open&challenge_type[]=online",
+                timeout=30)
+            break
+        except Exception:
+            d = None
+    if d is None:
         return None
     items = []
     for h in d.get("hackathons") or []:
