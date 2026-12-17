@@ -12167,6 +12167,22 @@ class TaskLoop:
         if demand_files or fetch_demanded or \
                 _successful_fetch_observed(state):
             bad = _ungrounded_numbers(summary, state, demand_files)
+            # (v1.0.60 repair, round-46 generic) A
+            # steered open-ended design allocates the
+            # stated budget: figures at or under the
+            # largest number in the ask are design
+            # arithmetic, not evidence claims. Larger
+            # invented figures still bounce.
+            if bad and state.get("generic_steered"):
+                task_nums = [
+                    float(n.replace(",", ""))
+                    for n in re.findall(
+                        r"\d[\d,]*\.?\d*",
+                        state.get("task_text") or "")]
+                cap = max(task_nums) if task_nums else 0
+                bad = [n for n in bad
+                       if float(str(n).replace(",", ""))
+                       > cap]
             if bad:
                 # (v1.0.32, fix 4) Name the figures the
                 # evidence DOES hold, so the re-finish
