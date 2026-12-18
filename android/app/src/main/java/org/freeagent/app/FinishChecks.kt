@@ -710,12 +710,20 @@ object FinishChecks {
                     (rel, text) ->
                     val stem = rel.substringBeforeLast(".")
                         .lowercase()
+                    val label = text.trim()
+                        .split(Regex("""\s+"""))
+                        .take(2).joinToString(" ")
+                        .lowercase().trim('.', ',', ':', ';')
                     h.isNotEmpty() && (
                         h in text.lowercase()
                             .replace(Regex("""\s+"""), " ") ||
                             h == stem.replace(
                                 Regex("""[_\-\s]+"""), " ") ||
-                            h.replace(" ", "_") == stem)
+                            h.replace(" ", "_") == stem ||
+                            rel.lowercase() in h ||
+                            stem in h ||
+                            (label.length >= 3 &&
+                                label in h))
                 }
                 if (hits.size == 1) hits[0].key else null
             }
@@ -782,7 +790,7 @@ object FinishChecks {
                             }
                         }
                     }
-                    if (rel != null) {
+                    run {
                         for (tok in properTokens(cell)) {
                             val lowerInSource = Regex(
                                 """\b""" + Regex.escape(
@@ -804,8 +812,11 @@ object FinishChecks {
                             if (!negated && !inSource) {
                                 return "your table cell " +
                                     "\"$cell\" asserts $tok, " +
-                                    "which its source " +
-                                    "($rel) never mentions " +
+                                    "which " +
+                                    (if (rel != null)
+                                        "its source ($rel) "
+                                    else "no source read ") +
+                                    "never mentions " +
                                     "— ground each cell in " +
                                     "the source it describes"
                             }

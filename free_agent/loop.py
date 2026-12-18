@@ -4056,9 +4056,20 @@ def _summary_table_grounding_defect(state, summary,
                 os.path.basename(rel))[0].lower()
             stem_words = " ".join(
                 re.split(r"[_\-\s]+", stem))
+            # (repair, battery2 summary-b) Headers carry
+            # decoration — "Wallet A (from wallet_a.txt)"
+            # — so containment both ways counts: the
+            # header naming the file, or the source's
+            # own label phrase standing in the header.
+            label = " ".join(
+                text.strip().split()[:2]).lower() \
+                .strip(".,:;")
             if head in " ".join(text.lower().split()) \
                     or head == stem_words \
-                    or head.replace(" ", "_") == stem:
+                    or head.replace(" ", "_") == stem \
+                    or os.path.basename(rel).lower() in head \
+                    or stem in head \
+                    or (len(label) >= 3 and label in head):
                 hits.append(rel)
         return hits[0] if len(hits) == 1 else None
 
@@ -4127,11 +4138,14 @@ def _summary_table_grounding_defect(state, summary,
                                     f"\"{sent.strip()}\" — "
                                     "present the whole "
                                     "list the source gives")
-                    # Proper names: asserted-but-absent,
-                    # or negated-but-listed (mapped
-                    # columns only — an unmapped column
-                    # cannot convict on absence).
-                    if rel:
+                    # Proper names: asserted-but-absent
+                    # (mapped: absent from its source;
+                    # unmapped: absent from every source
+                    # — repair, battery2 summary-b asserted
+                    # a name no source mentions under a
+                    # decorated header), or
+                    # negated-but-listed (mapped only).
+                    if True:
                         for tok in _proper_tokens(cell):
                             # A capitalised generic word
                             # whose lowercase form the
@@ -4157,7 +4171,7 @@ def _summary_table_grounding_defect(state, summary,
                             in_source = bool(re.search(
                                 r"\b" + re.escape(tok)
                                 + r"\b", scope_text))
-                            if negated and in_source:
+                            if negated and in_source and rel:
                                 for sent in re.split(
                                         r"(?<=[.!?])\s+|\n+",
                                         scope_text):
@@ -4188,8 +4202,11 @@ def _summary_table_grounding_defect(state, summary,
                                 return (
                                     f"your table cell "
                                     f"\"{cell}\" asserts "
-                                    f"{tok}, which its "
-                                    f"source ({rel}) never "
+                                    f"{tok}, which "
+                                    + (f"its source ({rel}) "
+                                       if rel else
+                                       "no source read ")
+                                    + "never "
                                     "mentions — ground each "
                                     "cell in the source it "
                                     "describes, or remove "

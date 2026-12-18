@@ -108,6 +108,34 @@ class SummaryTableGroundingTest(unittest.TestCase):
                        "Dakar only"), [])
             self.assertIsNotNone(defect)
 
+    def test_decorated_header_maps_and_swap_bounces(self):
+        # Header decoration must not unmap the column:
+        # a cell quoting the OTHER source's list, and a
+        # name no source mentions, both bounce.
+        table = (
+            "| Difference | Plan Alpha (from "
+            "alpha.txt) | Plan Beta (from beta.txt) |\n"
+            "|---|---|---|\n"
+            "| Coverage | \"It covers Dakar, Accra and "
+            "Mombasa.\" | \"It covers Dakar, Accra and "
+            "Abidjan.\" |")
+        with tempfile.TemporaryDirectory() as tmp:
+            defect = _summary_table_grounding_defect(
+                _summary_state(tmp), table, [])
+            self.assertIsNotNone(defect)
+            self.assertIn("Mombasa", defect)
+
+    def test_unmapped_invented_name_bounces(self):
+        table = (
+            "| Aspect | First | Second |\n"
+            "|---|---|---|\n"
+            "| Coverage | Dakar and Mombasa | Dakar |")
+        with tempfile.TemporaryDirectory() as tmp:
+            defect = _summary_table_grounding_defect(
+                _summary_state(tmp), table, [])
+            self.assertIsNotNone(defect)
+            self.assertIn("Mombasa", defect)
+
     def test_unread_sources_never_judged(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = _summary_state(tmp)

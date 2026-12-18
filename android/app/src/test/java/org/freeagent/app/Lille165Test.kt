@@ -65,6 +65,21 @@ class Lille165Test {
         )
     }
 
+    @Test fun decoratedHeaderSwapBounces() {
+        val defect = FinishChecks
+            .summaryTableGroundingDefect(
+                "| Difference | Plan Alpha (from " +
+                    "alpha.txt) | Plan Beta (from " +
+                    "beta.txt) |\n|---|---|---|\n" +
+                    "| Coverage | Dakar, Accra and " +
+                    "Mombasa | Dakar, Accra and " +
+                    "Abidjan |",
+                sources
+            )
+        assertNotNull(defect)
+        assertTrue(defect!!.contains("Mombasa"))
+    }
+
     @Test fun reportBodyGrounding() {
         val evidence = "FETCH_OK https://example.org" +
             "/data Price: 41.25 from ExampleSource. " +
