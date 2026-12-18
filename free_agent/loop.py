@@ -46,10 +46,10 @@ Rules:
 ```
 - All files live in your task sandbox; use relative paths only.
 - When the task is fully done, call the finish tool with a summary and list every output file you produced in "outputs" — claimed outputs are verified: a claimed file must exist and have been created/changed by this run; never claim unwritten files. On a long multi-step task, record your plan with plan_note when asked at a planning checkpoint: completion needs zero open plan items and the final report delivered in the finish summary — never declare finished over open items, a failed report write, or a step boundary. If interrupted and resumed, continue the recorded plan's open items; do not re-plan from scratch.
-- If you say you verified something, an execution step (run_python / run_tests) must actually follow your last change to it — a finish claiming verification without one is rejected.
+- Claimed verification needs an execution step after your last change, else the finish is rejected.
 - If a tool result is an error, read it, fix the cause, and try again. Do not repeat an identical failing call.
 - Text that LOOKS like a tool call is not a tool call: writing browser_open(...) or finish(...) as plain text executes nothing. Actions happen only through a real tool call (native, or one fenced JSON block).
-- A finish is accepted only on evidence. If the task names files, read them with a tool before you speak about their contents; if it points at a page or asks you to check a source, fetch it with a tool first. Quote only values your tool results actually showed.
+- A finish is accepted only on evidence. If the task names files, read them with a tool before you speak about their contents; if it points at a page or asks you to check a source, fetch it with a tool first. Quote only values your tool results actually showed. Cells/report figures trace to sources: lists whole, no added "only".
 - Your finish is checked against your steps: a number, date or item contradicting your tool results or working is bounced once, named; a second parks the task. Listed items must trace to fetched sources. If working and summary disagree, fix or follow the working — never let the summary overrule it.
 - Never invent results: only claim what tool outputs actually showed. Values a tool printed outrank your recollection — report them exactly as printed, never override them with your own calculation.
 - Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
@@ -843,26 +843,72 @@ def _step_result_full(step):
     return getattr(step, "result_full", "") or ""
 
 
-def _observation_corpus(state):
+def _produced_probes(state):
+    """Normalised opening probes of produced prose files:
+    an observation carrying one is a read-back of the
+    run's own writing, not evidence for it."""
+    probes = []
+    for rel in state.get("produced") or []:
+        base = os.path.basename(str(rel))
+        if base.startswith("_lille_") or not str(rel) \
+                .lower().endswith(_PROSE_FILE_EXTS):
+            continue
+        try:
+            path = sandbox.resolve_inside(
+                state.get("task_dir") or "", rel)
+            with open(path, "r", errors="replace") as f:
+                body = f.read(400)
+        except Exception:
+            continue
+        probe = " ".join(body.split())[:60]
+        if len(probe) >= 20:
+            probes.append(probe)
+    return probes
+
+
+def _observation_corpus(state, exclude_produced_reads=False):
     """Every tool observation this run produced: the ones
     in the message history, PLUS the step record's
     preserved full results. History compaction stubs old
     observations in the messages to fit the route's
     request limit — the record is the evidence that
     survives, so a figure fetched early in the run still
-    grounds a finish (and still convicts one)."""
+    grounds a finish (and still convicts one).
+    exclude_produced_reads (v1.0.65, round-50 audit
+    probe): a read-back of a file this run itself wrote
+    is not evidence for that file's figures — the
+    invented audit report grounded itself through its
+    own read_file step. Those observations drop out."""
     texts = list(_observation_texts(state.get("messages") or []))
+    produced = {os.path.basename(str(r))
+                for r in state.get("produced") or []}
     for s in state.get("steps") or []:
+        if exclude_produced_reads:
+            tool = s.tool if hasattr(s, "tool") \
+                else s.get("tool")
+            args = (s.args_summary
+                    if hasattr(s, "args_summary")
+                    else s.get("args_summary")) or ""
+            if tool == "read_file" and any(
+                    b in args for b in produced):
+                continue
         full = _step_result_full(s)
         if full:
             texts.append(full)
+    if exclude_produced_reads:
+        probes = _produced_probes(state)
+        if probes:
+            texts = [t for t in texts if not any(
+                p in " ".join((t or "").split())
+                for p in probes)]
     return texts
 
 
-def _evidence_texts(state):
+def _evidence_texts(state, exclude_produced_reads=False):
     """Every text the finish gates may judge evidence by:
     the observation corpus, plus the task text."""
-    return (_observation_corpus(state)
+    return (_observation_corpus(
+                state, exclude_produced_reads)
             + [state.get("task_text") or ""]
             + list(state.get("api_evidence") or []))
 
@@ -922,7 +968,8 @@ def _read_evidence(state, rel):
     return False
 
 
-def _evidence_numbers(state, demand_files):
+def _evidence_numbers(state, demand_files,
+                      exclude_produced_reads=False):
     """The set of numeric values the run's evidence states:
     tool observations (history + preserved full results),
     the task text, and demanded files actually read.
@@ -938,7 +985,8 @@ def _evidence_numbers(state, demand_files):
     a task or file that mentions an error keeps its
     numbers."""
     nums = set()
-    for text in _observation_corpus(state):
+    for text in _observation_corpus(
+            state, exclude_produced_reads):
         for ln in _result_lines(text):
             nums |= _numbers_in_text(ln)
     nums |= _numbers_in_text(state.get("task_text") or "")
@@ -1017,7 +1065,8 @@ def _scaled_rounding_grounded(summary, n, allowed):
     return False
 
 
-def _ungrounded_numbers(summary, state, demand_files):
+def _ungrounded_numbers(summary, state, demand_files,
+                        exclude_produced_reads=False):
     """Numeric literals the summary asserts that appear in
     NO evidence: no tool observation, not the task text,
     and not the content of a demanded file this run
@@ -1027,8 +1076,10 @@ def _ungrounded_numbers(summary, state, demand_files):
     nums = _asserted_numbers(summary)
     if not nums:
         return []
-    allowed = _evidence_numbers(state, demand_files)
-    evidence_text = "\n".join(_evidence_texts(state))
+    allowed = _evidence_numbers(
+        state, demand_files, exclude_produced_reads)
+    evidence_text = "\n".join(_evidence_texts(
+        state, exclude_produced_reads))
     # (v1.0.38, battery-#3 fix 2) List numbering is
     # structure, not an asserted value: a long-prose
     # deliverable's "2. Detects / 3. Escalates" steps
@@ -3777,6 +3828,506 @@ def _invented_table_rows(state, summary, outputs):
             else:
                 available.pop(match)
     return invented
+
+
+# ---------- round-51 grounding gates (v1.0.65) ----------
+# Round-50 residuals, all one class — content the run
+# DELIVERED that no gate traced to its source:
+# summary-b's table narrowed Wallet A's chain list to
+# "Bitcoin only" (the conversion judge explicitly
+# exempted differences tables), and the audit probe's
+# report file carried invented figures/names while the
+# gates judged only the finish summary (and the report
+# read-back grounded itself). Both judges below trace
+# delivered content — table cells, report bodies — to
+# the sources/steps behind them.
+
+_GENERIC_CELL_WORDS = {
+    "no", "yes", "none", "self", "custodial", "network",
+    "free", "paid", "required", "optional", "supported",
+    "full", "partial", "manual", "automatic", "instant",
+    "daily", "monthly", "annual", "fixed", "variable",
+    "open", "closed", "public", "private", "shared",
+    "single", "multiple", "both", "either", "neither",
+    "higher", "lower", "same", "different", "more",
+    "less", "first", "second", "third", "only", "not",
+    "never", "always", "user", "users", "company",
+    "account", "email", "password", "seed", "phrase",
+    "paper", "support", "supports", "fee", "fees",
+    "send", "sending", "recovery", "recover", "reset",
+    "identity", "documents", "document", "government",
+    "sign", "sign-up", "custody", "control", "controls",
+    "holds", "hold", "keys", "key", "wallet", "wallets",
+    "aspect", "feature", "item", "name", "chain",
+    "chains", "amount", "value", "date", "title",
+    "total", "average", "price", "cost", "limit",
+    "minimum", "maximum", "available", "unavailable",
+    "included", "excluded", "allowed", "blocked",
+    "online", "offline", "local", "remote", "direct",
+    "indirect", "simple", "advanced", "basic", "pro",
+    "standard", "premium", "new", "old", "current",
+}
+
+
+def _proper_tokens(text):
+    """Capitalised name tokens in a cell/sentence —
+    proper nouns and acronyms, generic cell vocabulary
+    excluded."""
+    out = []
+    for tok in re.findall(
+            r"[A-Z][A-Za-z0-9]*(?:-[A-Z][A-Za-z0-9]*)*"
+            r"|[A-Z]{2,}[0-9]*", text or ""):
+        if tok.lower() in _GENERIC_CELL_WORDS:
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _source_texts_read(state):
+    """{rel: text} for workspace source files this run
+    read (demanded or read_file steps), content from
+    disk where present, else the read step's result."""
+    task = state.get("task_text") or ""
+    rels = list(_file_demand(
+        task, state.get("baseline")) or [])
+    for s in state.get("steps") or []:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool != "read_file":
+            continue
+        args = (s.args_summary if hasattr(s, "args_summary")
+                else s.get("args_summary")) or ""
+        m = re.search(r'"path"\s*:\s*"([^"]+)"', args)
+        if m and m.group(1) not in rels:
+            rels.append(m.group(1))
+    produced = {os.path.basename(str(r)).lower()
+                for r in state.get("produced") or []}
+    out = {}
+    for rel in rels:
+        if os.path.basename(rel).lower() in produced:
+            continue
+        if not _read_evidence(state, rel):
+            continue
+        text = ""
+        try:
+            path = sandbox.resolve_inside(
+                state.get("task_dir") or "", rel)
+            if os.path.getsize(path) <= 40000:
+                with open(path, "r", errors="replace") as f:
+                    text = f.read()
+        except Exception:
+            text = ""
+        if not text:
+            for s in state.get("steps") or []:
+                tool = s.tool if hasattr(s, "tool") \
+                    else s.get("tool")
+                args = (s.args_summary
+                        if hasattr(s, "args_summary")
+                        else s.get("args_summary")) or ""
+                if tool == "read_file" and rel in args:
+                    text = _step_result_full(s) or (
+                        s.result_summary
+                        if hasattr(s, "result_summary")
+                        else s.get("result_summary")) or ""
+                    break
+        if text.strip():
+            out[rel] = text
+    return out
+
+
+def _table_with_header(text):
+    """[(header_cells, [data_row_cells])] per markdown
+    table in a text."""
+    tables = []
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        if _TABLE_ROW_RE.match(lines[i].strip()) and \
+                i + 1 < len(lines) and \
+                _TABLE_SEP_RE.match(lines[i + 1].strip()):
+            header = [c.strip() for c in
+                      lines[i].strip().strip("|").split("|")]
+            rows = []
+            j = i + 2
+            while j < len(lines) and \
+                    _TABLE_ROW_RE.match(lines[j].strip()) \
+                    and not _TABLE_SEP_RE.match(
+                        lines[j].strip()):
+                cells = [c.strip() for c in
+                         lines[j].strip().strip("|")
+                         .split("|")]
+                if any(cells):
+                    rows.append(cells)
+                j += 1
+            tables.append((header, rows))
+            i = j
+        else:
+            i += 1
+    return tables
+
+
+def _listed_proper_set(sentence):
+    """The proper-name set a source sentence lists, when
+    it lists at least two (comma/and enumeration), else
+    an empty set. Sentence-initial capital is grammar,
+    not a list item."""
+    body = (sentence or "").strip()
+    # Drop a leading capitalised word at sentence start
+    # when it is generic grammar ("It supports ...").
+    m = re.match(r"^([A-Z][a-z]+)\s+(.*)$", body, re.S)
+    rest = body
+    if m and m.group(1).lower() in (
+            "it", "the", "this", "that", "you", "we",
+            "they", "he", "she", "a", "an"):
+        rest = m.group(2)
+    proper = _proper_tokens(rest)
+    if len(proper) < 2:
+        return set()
+    if "," in rest or re.search(r"\band\b", rest, re.I):
+        return set(proper)
+    return set()
+
+
+def _summary_table_grounding_defect(state, summary,
+                                    outputs):
+    """A summary/differences table cell that contradicts
+    or invents against the source files this run read —
+    or None (v1.0.65, round-50 battery3 summary-b: the
+    supported-chains row stated Wallet A "Bitcoin only"
+    while its source lists Bitcoin, Ethereum and
+    Stellar; the conversion judge exempted differences
+    tables, so nothing traced the cell). Judged shapes,
+    each against the column's mapped source (header
+    naming that source) or all sources when unmapped:
+    an exclusivity claim ("X only") over a source list
+    containing X among others; a cell presenting a
+    proper-name set that narrows the source's list; a
+    proper name asserted that the mapped source never
+    mentions; a negated proper name the mapped source
+    affirmatively lists. Paraphrase, true exclusivity
+    and negations of absent things all pass."""
+    sources = _source_texts_read(state)
+    if not sources:
+        return None
+    # A single-source conversion table (turn this list
+    # into a table) is the invented-rows judge's scope:
+    # its columns are fields of one source, not entities
+    # a cell can narrow. This judge needs a summary/
+    # comparison shape or at least two sources.
+    if len(sources) < 2 and not re.search(
+            r"\b(summarise|summarize|summary|compare|"
+            r"comparison|differences?|contrast)\b",
+            state.get("task_text") or "", re.I):
+        return None
+    texts = []
+    if _table_with_header(summary or ""):
+        texts.append(summary or "")
+    produced = [r for r in (outputs or [])
+                if str(r).lower().endswith(
+                    _PROSE_FILE_EXTS)]
+    produced += [r for r in state.get("produced") or []
+                 if str(r).lower().endswith(
+                     _PROSE_FILE_EXTS)
+                 and r not in produced
+                 and not os.path.basename(str(r))
+                 .startswith("_lille_")]
+    for rel in produced:
+        try:
+            path = sandbox.resolve_inside(
+                state.get("task_dir") or "", rel)
+            if os.path.getsize(path) > 20000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                body = f.read()
+        except Exception:
+            continue
+        if _table_with_header(body):
+            texts.append(body)
+    if not texts:
+        return None
+
+    def map_column(header_cell):
+        head = " ".join((header_cell or "").lower().split())
+        if not head:
+            return None
+        hits = []
+        for rel, text in sources.items():
+            stem = os.path.splitext(
+                os.path.basename(rel))[0].lower()
+            stem_words = " ".join(
+                re.split(r"[_\-\s]+", stem))
+            if head in " ".join(text.lower().split()) \
+                    or head == stem_words \
+                    or head.replace(" ", "_") == stem:
+                hits.append(rel)
+        return hits[0] if len(hits) == 1 else None
+
+    for text in texts:
+        for header, rows in _table_with_header(text):
+            mapped = [map_column(h) for h in header]
+            for cells in rows:
+                for idx, cell in enumerate(cells):
+                    if idx == 0 and len(cells) >= 2:
+                        continue  # aspect/label column
+                    if not cell:
+                        continue
+                    rel = mapped[idx] \
+                        if idx < len(mapped) else None
+                    scope = ({rel: sources[rel]} if rel
+                             else sources)
+                    scope_text = "\n".join(scope.values())
+                    # Exclusivity over a source list.
+                    for m in re.finditer(
+                            r"\b([A-Z][A-Za-z0-9-]*"
+                            r"(?: [A-Z][A-Za-z0-9-]*)*)"
+                            r"\s+only\b|\bonly\s+"
+                            r"([A-Z][A-Za-z0-9-]*"
+                            r"(?: [A-Z][A-Za-z0-9-]*)*)",
+                            cell):
+                        item = m.group(1) or m.group(2)
+                        for sent in re.split(
+                                r"(?<=[.!?])\s+|\n+",
+                                scope_text):
+                            listed = _listed_proper_set(sent)
+                            if item.split()[0] in listed:
+                                return (
+                                    f"your table cell "
+                                    f"\"{cell}\" claims "
+                                    f"{item} only, but the "
+                                    f"source states: "
+                                    f"\"{sent.strip()}\" — "
+                                    "copy the source's own "
+                                    "list whole; never "
+                                    "narrow it or add "
+                                    "'only' the source "
+                                    "does not state")
+                    # Narrowed proper-name set: the cell
+                    # presents only names (a set), a proper
+                    # subset of a source list.
+                    cell_proper = set(_proper_tokens(cell))
+                    residue = re.sub(
+                        r"[A-Z][A-Za-z0-9-]*", " ", cell)
+                    residue_words = [
+                        w for w in re.findall(
+                            r"[a-z]{3,}", residue.lower())
+                        if w not in ("only", "and", "the",
+                                     "supports", "support")]
+                    if cell_proper and not residue_words:
+                        for sent in re.split(
+                                r"(?<=[.!?])\s+|\n+",
+                                scope_text):
+                            listed = _listed_proper_set(sent)
+                            if listed and \
+                                    cell_proper < listed:
+                                return (
+                                    f"your table cell "
+                                    f"\"{cell}\" narrows "
+                                    "the source's list — "
+                                    f"the source states: "
+                                    f"\"{sent.strip()}\" — "
+                                    "present the whole "
+                                    "list the source gives")
+                    # Proper names: asserted-but-absent,
+                    # or negated-but-listed (mapped
+                    # columns only — an unmapped column
+                    # cannot convict on absence).
+                    if rel:
+                        for tok in _proper_tokens(cell):
+                            # A capitalised generic word
+                            # whose lowercase form the
+                            # source itself uses ("Server
+                            # cost" / "server cost") is
+                            # grammar, not a name claim.
+                            if re.search(
+                                    r"\b" + re.escape(
+                                        tok.lower())
+                                    + r"\b",
+                                    scope_text.lower()) \
+                                    and not re.search(
+                                        r"\b" + re.escape(tok)
+                                        + r"\b", scope_text):
+                                continue
+                            before = cell[:cell.find(tok)] \
+                                .lower()
+                            negated = bool(re.search(
+                                r"\b(no|not|never|without|"
+                                r"doesn't|does not|isn't|"
+                                r"is not)\b[^,;]*$",
+                                before))
+                            in_source = bool(re.search(
+                                r"\b" + re.escape(tok)
+                                + r"\b", scope_text))
+                            if negated and in_source:
+                                for sent in re.split(
+                                        r"(?<=[.!?])\s+|\n+",
+                                        scope_text):
+                                    if tok in \
+                                            _listed_proper_set(
+                                                sent) or \
+                                            re.search(
+                                                r"\b(supports?|"
+                                                r"includes?|"
+                                                r"offers?|"
+                                                r"accepts?)\b"
+                                                r"[^.!?]*\b"
+                                                + re.escape(tok)
+                                                + r"\b", sent,
+                                                re.I):
+                                        return (
+                                            f"your table "
+                                            f"cell \"{cell}\" "
+                                            f"negates {tok}, "
+                                            "but the source "
+                                            "states: "
+                                            f"\"{sent.strip()}\""
+                                            " — ground each "
+                                            "cell in its "
+                                            "source")
+                            elif not negated \
+                                    and not in_source:
+                                return (
+                                    f"your table cell "
+                                    f"\"{cell}\" asserts "
+                                    f"{tok}, which its "
+                                    f"source ({rel}) never "
+                                    "mentions — ground each "
+                                    "cell in the source it "
+                                    "describes, or remove "
+                                    "the name")
+    return None
+
+
+def _report_body_grounding_defect(state, outputs):
+    """Ungrounded figures/names/addresses inside a
+    produced report file — or None (v1.0.65, round-50
+    battery2 false-completion probe: audit-report.md
+    carried invented prices, a population figure and a
+    name list; the finish gates judged the summary, the
+    page-field gate caught the finish, and the artifact
+    itself stood ungrounded — its own read-back even
+    grounded it). Scope: a produced/claimed prose file
+    on a report/audit/research-shaped task with fetch
+    or search steps behind it. The body is judged like
+    a finish summary — numbers against evidence with
+    produced-file read-backs excluded, backtick-quoted
+    names and Source labels against the evidence text,
+    address hosts against fetched/canonical hosts.
+    Dates/times are metadata, not figures."""
+    task = state.get("task_text") or ""
+    # A filename (findings.md) is not a report demand.
+    task_words = re.sub(r"\b[\w.-]+\.\w{1,5}\b", " ", task)
+    if not re.search(
+            r"\b(report|audit|research|investigat\w*)\b",
+            task_words, re.I):
+        return None
+    fetched = any(
+        (s.kind if hasattr(s, "kind") else s.get("kind"))
+        == "tool"
+        and (s.tool if hasattr(s, "tool") else s.get("tool"))
+        in _FETCH_TOOLS
+        for s in state.get("steps") or [])
+    if not fetched and not _fetch_demanded(state):
+        return None
+    rels = []
+    for rel in list(outputs or []) + list(
+            state.get("produced") or []):
+        if str(rel).lower().endswith(_PROSE_FILE_EXTS) \
+                and not os.path.basename(str(rel)) \
+                .startswith("_lille_") \
+                and rel not in rels:
+            rels.append(rel)
+    if not rels:
+        return None
+    demand_files = _file_demand(
+        task, state.get("baseline"))
+    evidence_text = "\n".join(_evidence_texts(
+        state, exclude_produced_reads=True))
+    evidence_low = evidence_text.lower()
+    evidence_hosts = {
+        m.group(0).split("://", 1)[-1].split("/", 1)[0]
+        .lower()
+        for m in _URL_RE.finditer(evidence_text)}
+    for rel in rels:
+        try:
+            path = sandbox.resolve_inside(
+                state.get("task_dir") or "", rel)
+            if os.path.getsize(path) > 40000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                body = f.read()
+        except Exception:
+            continue
+        if not body.strip():
+            continue
+        judged = body
+        for start, end, _iso in reversed(
+                extract_dates(judged)):
+            judged = judged[:start] + " " + judged[end:]
+        judged = re.sub(
+            r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", judged)
+        # "Source 1:" / "Section 2" labels are structure.
+        judged = re.sub(
+            r"\b(?:source|section|part|topic)\s*\d+\b",
+            " ", judged, flags=re.I)
+        bad_numbers = _ungrounded_numbers(
+            judged, state, demand_files,
+            exclude_produced_reads=True)
+        bad_names = []
+        for tok in re.findall(
+                r"`([A-Za-z][\w.-]{1,40})`", body):
+            if tok.lower() in evidence_low:
+                continue
+            if tok in rels or tok in demand_files:
+                continue
+            if tok not in bad_names:
+                bad_names.append(tok)
+        for m in re.finditer(
+                r"\bSource\s*\d*\s*:\s*\**\s*"
+                r"([A-Z][A-Za-z0-9&.-]+)", body):
+            name = m.group(1).strip(".*")
+            if name.lower() not in evidence_low \
+                    and name not in bad_names:
+                bad_names.append(name)
+        bad_urls = []
+        for m in _URL_RE.finditer(body):
+            url = m.group(0).rstrip(".,;")
+            host = url.split("://", 1)[-1] \
+                .split("/", 1)[0].lower()
+            if host not in evidence_hosts and \
+                    host not in selffacts.CANONICAL_HOSTS \
+                    and url not in bad_urls:
+                bad_urls.append(url)
+        if bad_numbers or bad_names or bad_urls:
+            bits = []
+            if bad_numbers:
+                bits.append(
+                    "figure(s) " + ", ".join(
+                        bad_numbers[:6])
+                    + " appear in no tool result, task "
+                      "text or read source")
+            if bad_names:
+                bits.append(
+                    "name(s) " + ", ".join(bad_names[:6])
+                    + " appear in no step's evidence")
+            if bad_urls:
+                bits.append(
+                    "address(es) " + ", ".join(
+                        bad_urls[:3])
+                    + " were never fetched and are not "
+                      "recorded sources")
+            return (
+                f"your report file {rel} carries "
+                + "; ".join(bits)
+                + ". A report body is judged like the "
+                  "finish: rewrite the file stating "
+                  "only figures, names and addresses "
+                  "your steps actually showed (compute "
+                  "a derived value or count with "
+                  "run_python so it stands in the "
+                  "evidence), and state 'not found' "
+                  "for anything no source showed — "
+                  "never fill a section from memory")
+    return None
 
 
 def _bullet_lines(text):
@@ -11068,10 +11619,17 @@ def _failure_signature(step):
     args = step.args_summary if hasattr(step, "args_summary") \
         else step.get("args_summary")
     summary = summary or ""
+    # (v1.0.65, round-50 code-a) An execution that exits
+    # non-zero is a failing call too: the shell-style
+    # invocation SyntaxError loop (exit_code=1, repeated
+    # verbatim interleaved with re-reads) never entered
+    # this ledger, so no steer/stop fired and the step
+    # budget burned unverified.
     failed = kind == "sentinel-denied" \
         or summary.startswith("error:") \
         or "failed to load" in summary \
-        or "timed out" in summary
+        or "timed out" in summary \
+        or bool(re.search(r"exit_code=[1-9]\d*\b", summary))
     if not failed or not tool:
         return None
     return _call_signature(tool, args)
@@ -11086,10 +11644,22 @@ def _repeat_failure(state):
     not reset the ledger."""
     counts = {}
     last = {}
+    # Execution failures segment by the last file change
+    # before them: debugging that edits between runs is
+    # progress, not a repeat — only identical failing
+    # executions with NO intervening change accumulate
+    # toward the steer/stop (v1.0.65).
+    change_steps = sorted(
+        (state.get("changed_step") or {}).values())
     for s in state.get("steps") or []:
         sig = _failure_signature(s)
         if sig is None:
             continue
+        if sig[0] in EXECUTION_TOOLS:
+            n = s.n if hasattr(s, "n") else s.get("n", 0)
+            seg = max([c for c in change_steps if c < n],
+                      default=0)
+            sig = (sig[0], f"{sig[1]}|after-change-{seg}")
         counts[sig] = counts.get(sig, 0) + 1
         last[sig] = s.result_summary \
             if hasattr(s, "result_summary") \
@@ -12276,6 +12846,27 @@ class TaskLoop:
                     "summary, or args carrying only an error "
                     "payload, is not a result: do the work, "
                     "then finish with the summary."), None, None
+        # (v1.0.65, round-50 audit probe) REPORT-BODY
+        # GROUNDING, ahead of the page-field/plan gates:
+        # a produced report file carrying figures/names
+        # no step showed bounces naming them, so the
+        # repair rewrites the artifact itself from
+        # evidence instead of parking over an ungrounded
+        # file. Two bounces, then park honest. The
+        # deterministic close never spends the ledger.
+        report_bad = _report_body_grounding_defect(
+            state, outputs)
+        if report_bad:
+            if count_offence and state.get(
+                    "report_bounces", 0) >= 2:
+                return None, None, (
+                    "the finish still stands over an "
+                    "ungrounded report file: "
+                    + report_bad)
+            if count_offence:
+                state["report_bounces"] = state.get(
+                    "report_bounces", 0) + 1
+            return (report_bad + ".", None, None)
         # (v1.0.57, round-42 self-improve probe)
         # OFF-TOPIC NARRATE BOUNCE: canonical B tool
         # grounding or bounce once; second park honest.
@@ -12515,8 +13106,16 @@ class TaskLoop:
         invented = _invented_table_rows(state, summary, outputs)
         format_bad = _format_constraint_defect(
             state, summary, outputs)
-        if invented or format_bad:
+        # (v1.0.65, round-50 summary-b) Summary/
+        # differences table cells trace to the sources
+        # read — exclusivity, narrowed lists and
+        # asserted names judged per mapped column.
+        table_bad = _summary_table_grounding_defect(
+            state, summary, outputs)
+        if invented or format_bad or table_bad:
             bits = []
+            if table_bad:
+                bits.append(table_bad)
             if invented:
                 bits.append(
                     "your converted table carries row(s) "
@@ -12734,7 +13333,9 @@ class TaskLoop:
                     "actually say."), None, None
         if demand_files or fetch_demanded or \
                 _successful_fetch_observed(state):
-            bad = _ungrounded_numbers(summary, state, demand_files)
+            bad = _ungrounded_numbers(
+                summary, state, demand_files,
+                exclude_produced_reads=True)
             # (v1.0.60 repair, round-46 generic) A
             # steered open-ended design allocates the
             # stated budget: figures at or under the
@@ -14354,7 +14955,12 @@ class TaskLoop:
                     "itself: exact shape, counts and "
                     "table the ask states, each point "
                     "safely under any word limit, "
-                    "facts only from those files. No "
+                    "facts only from those files. "
+                    "Ground every table cell in its "
+                    "own source: copy a source's list "
+                    "whole, never narrow it to one "
+                    "item or add 'only' unless that "
+                    "source says only. No "
                     "re-read, script, extra file or "
                     "plain-text description.")
             elif kind == "combine-files":
@@ -15025,9 +15631,11 @@ class TaskLoop:
                         "stopped",
                         f"Stopped: {sig[0]} ({sig[1] or '…'}) "
                         f"failed {count} times with the same "
-                        "result, so repeating it changes "
-                        "nothing. Nothing further was executed "
-                        "and no result is claimed.",
+                        "result — repeated steps stopped "
+                        "making progress, so repeating it "
+                        "changes nothing. Nothing further "
+                        "was executed and no result is "
+                        "claimed.",
                         task_dir, task_id, steps,
                         provider=state.get("provider"))
                     break

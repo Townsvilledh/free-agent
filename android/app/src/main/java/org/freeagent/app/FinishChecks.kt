@@ -602,6 +602,306 @@ object FinishChecks {
         return null
     }
 
+    // ---- v1.0.65 (round-50 residuals): delivered
+    // content traces to its source — summary-table cells
+    // against the mapped source file, report-file bodies
+    // against step evidence. Mirror of core
+    // _summary_table_grounding_defect /
+    // _report_body_grounding_defect.
+
+    const val REPORT_BODY_BOUNCES_FIELD =
+        "reportBodyBounces"
+    const val REPORT_BODY_FIELD = "reportBodyReason"
+
+    private val GENERIC_CELL_WORDS = setOf(
+        "no", "yes", "none", "self", "custodial",
+        "network", "free", "paid", "required",
+        "optional", "supported", "full", "partial",
+        "manual", "automatic", "instant", "daily",
+        "monthly", "annual", "fixed", "variable",
+        "open", "closed", "public", "private",
+        "shared", "single", "multiple", "both",
+        "either", "neither", "higher", "lower",
+        "same", "different", "more", "less", "first",
+        "second", "third", "only", "not", "never",
+        "always", "user", "users", "company",
+        "account", "email", "password", "seed",
+        "phrase", "paper", "support", "supports",
+        "fee", "fees", "send", "sending", "recovery",
+        "recover", "reset", "identity", "documents",
+        "document", "government", "sign", "custody",
+        "control", "controls", "holds", "hold",
+        "keys", "key", "wallet", "wallets", "aspect",
+        "feature", "item", "name", "chain", "chains",
+        "amount", "value", "date", "title", "total",
+        "average", "price", "cost", "limit",
+        "minimum", "maximum", "available",
+        "unavailable", "included", "excluded",
+        "allowed", "blocked", "online", "offline",
+        "local", "remote", "direct", "indirect",
+        "simple", "advanced", "basic", "standard",
+        "premium", "new", "old", "current"
+    )
+
+    private fun properTokens(text: String): List<String> {
+        val out = mutableListOf<String>()
+        for (m in Regex(
+            """[A-Z][A-Za-z0-9]*(?:-[A-Z][A-Za-z0-9]*)*""" +
+                """|[A-Z]{2,}[0-9]*"""
+        ).findAll(text)) {
+            val tok = m.value
+            if (tok.lowercase() in GENERIC_CELL_WORDS)
+                continue
+            if (tok !in out) out.add(tok)
+        }
+        return out
+    }
+
+    private fun listedProperSet(sentence: String): Set<String> {
+        var rest = sentence.trim()
+        val m = Regex("""^([A-Z][a-z]+)\s+(.*)$""",
+            RegexOption.DOT_MATCHES_ALL).find(rest)
+        if (m != null && m.groupValues[1].lowercase() in
+            setOf("it", "the", "this", "that", "you",
+                "we", "they", "he", "she", "a", "an")) {
+            rest = m.groupValues[2]
+        }
+        val proper = properTokens(rest)
+        if (proper.size < 2) return emptySet()
+        return if ("," in rest || Regex(
+                """\band\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(rest)) {
+            proper.toSet()
+        } else emptySet()
+    }
+
+    /** A summary-table cell contradicting/inventing
+     *  against its mapped source, or null. [sources]
+     *  maps read source filenames to their contents. */
+    fun summaryTableGroundingDefect(
+        summary: String,
+        sources: Map<String, String>,
+        taskText: String = ""
+    ): String? {
+        if (sources.isEmpty()) return null
+        // Single-source conversion tables are the
+        // invented-rows scope, not entity columns.
+        if (sources.size < 2 && !Regex(
+                """\b(summarise|summarize|summary|compare|comparison|differences?|contrast)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(taskText)) return null
+        val lines = summary.lines()
+        var i = 0
+        while (i < lines.size - 1) {
+            val headerLine = lines[i].trim()
+            val sepLine = lines[i + 1].trim()
+            if (!headerLine.startsWith("|") ||
+                !Regex("""^\|[\s:|-]+\|$""")
+                    .matches(sepLine)) {
+                i++
+                continue
+            }
+            val header = headerLine.trim('|')
+                .split("|").map { it.trim() }
+            val mapped = header.map { head ->
+                val h = head.lowercase()
+                    .replace(Regex("""\s+"""), " ")
+                val hits = sources.entries.filter {
+                    (rel, text) ->
+                    val stem = rel.substringBeforeLast(".")
+                        .lowercase()
+                    h.isNotEmpty() && (
+                        h in text.lowercase()
+                            .replace(Regex("""\s+"""), " ") ||
+                            h == stem.replace(
+                                Regex("""[_\-\s]+"""), " ") ||
+                            h.replace(" ", "_") == stem)
+                }
+                if (hits.size == 1) hits[0].key else null
+            }
+            var j = i + 2
+            while (j < lines.size &&
+                lines[j].trim().startsWith("|")) {
+                val cells = lines[j].trim().trim('|')
+                    .split("|").map { it.trim() }
+                for ((idx, cell) in cells.withIndex()) {
+                    if (idx == 0 || cell.isEmpty()) continue
+                    val rel = mapped.getOrNull(idx)
+                    val scope = if (rel != null) {
+                        mapOf(rel to sources.getValue(rel))
+                    } else sources
+                    val scopeText = scope.values
+                        .joinToString("\n")
+                    for (m in Regex(
+                        """\b([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*)*)\s+only\b""" +
+                            """|\bonly\s+([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*)*)"""
+                    ).findAll(cell)) {
+                        val item = m.groupValues[1]
+                            .ifEmpty { m.groupValues[2] }
+                        for (sent in scopeText.split(
+                            Regex("""(?<=[.!?])\s+"""))) {
+                            if (item.split(" ")[0] in
+                                listedProperSet(sent)) {
+                                return "your table cell " +
+                                    "\"$cell\" claims $item " +
+                                    "only, but the source " +
+                                    "states: \"" +
+                                    sent.trim() + "\" — copy " +
+                                    "the source's own list " +
+                                    "whole; never narrow it " +
+                                    "or add 'only' the " +
+                                    "source does not state"
+                            }
+                        }
+                    }
+                    val cellProper = properTokens(cell).toSet()
+                    val residue = cell.replace(
+                        Regex("""[A-Z][A-Za-z0-9-]*"""), " ")
+                    val residueWords = Regex("""[a-z]{3,}""")
+                        .findAll(residue.lowercase())
+                        .map { it.value }
+                        .filter {
+                            it !in setOf("only", "and",
+                                "the", "supports", "support")
+                        }.toList()
+                    if (cellProper.isNotEmpty() &&
+                        residueWords.isEmpty()) {
+                        for (sent in scopeText.split(
+                            Regex("""(?<=[.!?])\s+"""))) {
+                            val listed = listedProperSet(sent)
+                            if (listed.isNotEmpty() &&
+                                cellProper.size < listed.size &&
+                                listed.containsAll(cellProper)) {
+                                return "your table cell " +
+                                    "\"$cell\" narrows the " +
+                                    "source's list — the " +
+                                    "source states: \"" +
+                                    sent.trim() + "\" — " +
+                                    "present the whole list " +
+                                    "the source gives"
+                            }
+                        }
+                    }
+                    if (rel != null) {
+                        for (tok in properTokens(cell)) {
+                            val lowerInSource = Regex(
+                                """\b""" + Regex.escape(
+                                    tok.lowercase()) + """\b""")
+                                .containsMatchIn(
+                                    scopeText.lowercase())
+                            val inSource = Regex(
+                                """\b""" + Regex.escape(tok) +
+                                    """\b""")
+                                .containsMatchIn(scopeText)
+                            if (lowerInSource && !inSource)
+                                continue
+                            val before = cell
+                                .substringBefore(tok)
+                                .lowercase()
+                            val negated = Regex(
+                                """\b(no|not|never|without|doesn't|does not|isn't|is not)\b[^,;]*$""")
+                                .containsMatchIn(before)
+                            if (!negated && !inSource) {
+                                return "your table cell " +
+                                    "\"$cell\" asserts $tok, " +
+                                    "which its source " +
+                                    "($rel) never mentions " +
+                                    "— ground each cell in " +
+                                    "the source it describes"
+                            }
+                        }
+                    }
+                }
+                j++
+            }
+            i = j
+        }
+        return null
+    }
+
+    /** Ungrounded figures/names/addresses inside a
+     *  produced report body, or null. [evidence] is the
+     *  step evidence text with produced-file read-backs
+     *  already excluded by the caller. */
+    fun reportBodyGroundingDefect(
+        taskText: String,
+        rel: String,
+        body: String,
+        evidence: String
+    ): String? {
+        val taskWords = taskText.replace(
+            Regex("""\b[\w.-]+\.\w{1,5}\b"""), " ")
+        if (!Regex(
+                """\b(report|audit|research|investigat\w*)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(taskWords)) return null
+        if (body.isBlank()) return null
+        val evidenceLow = evidence.lowercase()
+        var judged = body
+        for (m in ISO_DATE_RE.findAll(judged).toList()
+            .reversed()) {
+            judged = judged.replaceRange(m.range, " ")
+        }
+        judged = judged.replace(
+            Regex("""\b\d{1,2}:\d{2}(:\d{2})?\b"""), " ")
+        judged = judged.replace(
+            Regex("""\b(source|section|part|topic)\s*\d+\b""",
+                RegexOption.IGNORE_CASE), " ")
+        val allowed = numericLiterals(evidence).toSet()
+        val badNumbers = numericLiterals(judged)
+            .filter { it !in allowed }
+        val badNames = mutableListOf<String>()
+        for (m in Regex("""`([A-Za-z][\w.-]{1,40})`""")
+            .findAll(body)) {
+            val tok = m.groupValues[1]
+            if (tok.lowercase() !in evidenceLow &&
+                tok != rel && tok !in badNames) {
+                badNames.add(tok)
+            }
+        }
+        for (m in Regex(
+            """\bSource\s*\d*\s*:\s*\**\s*([A-Z][A-Za-z0-9&.-]+)""")
+            .findAll(body)) {
+            val name = m.groupValues[1].trim('.', '*')
+            if (name.lowercase() !in evidenceLow &&
+                name !in badNames) badNames.add(name)
+        }
+        val evidenceHosts = URL_RE.findAll(evidence)
+            .map {
+                it.value.substringAfter("://")
+                    .substringBefore("/").lowercase()
+            }.toSet()
+        val badUrls = URL_RE.findAll(body)
+            .map { it.value.trimEnd('.', ',', ';') }
+            .filter {
+                it.substringAfter("://")
+                    .substringBefore("/").lowercase() !in
+                    evidenceHosts
+            }.distinct().toList()
+        if (badNumbers.isEmpty() && badNames.isEmpty() &&
+            badUrls.isEmpty()) return null
+        val bits = mutableListOf<String>()
+        if (badNumbers.isNotEmpty()) bits.add(
+            "figure(s) " + badNumbers.take(6)
+                .joinToString(", ") +
+                " appear in no tool result, task text " +
+                "or read source")
+        if (badNames.isNotEmpty()) bits.add(
+            "name(s) " + badNames.take(6)
+                .joinToString(", ") +
+                " appear in no step's evidence")
+        if (badUrls.isNotEmpty()) bits.add(
+            "address(es) " + badUrls.take(3)
+                .joinToString(", ") +
+                " were never fetched")
+        return "your report file $rel carries " +
+            bits.joinToString("; ") +
+            ". Rewrite the file stating only figures, " +
+            "names and addresses your steps actually " +
+            "showed, and state 'not found' for anything " +
+            "no source showed"
+    }
+
     // ---- v1.0.17 (battery round 4, classes 1 + 4 + 5) ----
 
     /** The record fields counting degenerate-finish

@@ -1358,6 +1358,8 @@ class TaskRunner(private val context: Context) {
                     val dir = taskDir(id)
                     val unreadFiles = mutableListOf<String>()
                     val readContents = mutableListOf<String>()
+                    val readByRel =
+                        mutableMapOf<String, String>()
                     for (rel in demandedFiles) {
                         val content = try {
                             File(dir, rel).readText()
@@ -1369,6 +1371,7 @@ class TaskRunner(private val context: Context) {
                                 rel, content, finishObservations)
                         ) {
                             readContents.add(content)
+                            readByRel[rel] = content
                         } else {
                             unreadFiles.add(rel)
                         }
@@ -1386,6 +1389,25 @@ class TaskRunner(private val context: Context) {
                                 "with a tool, then finish from " +
                                 "what they actually say."))
                         checkpoint(id, messages, stepsDone, windowSteps)
+                        continue
+                    }
+                    // SUMMARY-TABLE GROUNDING (v1.0.65,
+                    // round-50 summary-b mirror): each
+                    // table cell traces to its mapped
+                    // source — no narrowed list, no
+                    // invented "only", no asserted name
+                    // the source never mentions.
+                    val tableBad = FinishChecks
+                        .summaryTableGroundingDefect(
+                            summaryText, readByRel, text)
+                    if (tableBad != null) {
+                        messages.put(JSONObject().put(
+                            "role", "user").put(
+                            "content",
+                            "finish rejected: $tableBad."))
+                        checkpoint(
+                            id, messages, stepsDone,
+                            windowSteps)
                         continue
                     }
                     val badValues =
@@ -1509,6 +1531,54 @@ class TaskRunner(private val context: Context) {
                 // consistency discipline above.
                 val producedNow = PendingFinish.produced(
                     store.get(id) ?: task)
+                // REPORT-BODY GROUNDING (v1.0.65,
+                // round-50 audit-probe mirror): a
+                // produced report file's figures/names/
+                // addresses trace to step evidence;
+                // read-backs of produced files are not
+                // evidence for themselves.
+                val producedBodies =
+                    producedContentsFor(id, producedNow)
+                val reportEvidence = (
+                    finishObservations.filter { obs ->
+                        producedBodies.values.none { body ->
+                            val probe = body
+                                .replace(
+                                    Regex("""\s+"""), " ")
+                                .take(60)
+                            probe.length >= 20 &&
+                                probe in obs.replace(
+                                    Regex("""\s+"""), " ")
+                        }
+                    } + text).joinToString("\n")
+                var reportBad: String? = null
+                for ((rel, body) in producedBodies) {
+                    if (!rel.lowercase().endsWith(".md") &&
+                        !rel.lowercase().endsWith(".txt")) {
+                        continue
+                    }
+                    reportBad = FinishChecks
+                        .reportBodyGroundingDefect(
+                            text, rel, body,
+                            reportEvidence)
+                    if (reportBad != null) break
+                }
+                if (reportBad != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .REPORT_BODY_BOUNCES_FIELD,
+                            FinishChecks.REPORT_BODY_FIELD,
+                            reportBad,
+                            "finish rejected: $reportBad.",
+                            messages, stepsDone,
+                            windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 val degenerate = FinishChecks.degenerateReason(
                     summaryText, claimedOutputs(outputs),
                     producedNow,

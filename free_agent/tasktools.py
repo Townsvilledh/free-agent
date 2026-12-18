@@ -157,7 +157,7 @@ TOOL_SCHEMAS = [
             "path": {"type": "string", "description": "Relative dir, default '.'"}}}}},
     {"type": "function", "function": {
         "name": "run_python",
-        "description": "Run a Python program in the sandbox (no network, 30s default timeout). Returns exit code, stdout, stderr.",
+        "description": "Run Python code in the sandbox (no network, 30s default timeout). To run a script file with arguments, pass the invocation itself, e.g. code=\"python3 tool.py --test\" — it is executed directly with argv preserved. Returns exit code, stdout, stderr.",
         "parameters": {"type": "object", "properties": {
             "code": {"type": "string"},
             "timeout": {"type": "integer", "description": "Seconds, max 120"}},
@@ -788,6 +788,8 @@ def _h_run_python(task_dir, args):
                            timeout=args.get("timeout", 30))
     parts = [f"exit_code={r['exit_code']}",
              f"network_isolated={r['network_isolated']}"]
+    if r.get("translated"):
+        parts.append(r["translated"])
     if r["timed_out"]:
         parts.append("TIMED OUT")
     if r["stdout"]:
