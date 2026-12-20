@@ -45,17 +45,17 @@ Rules:
 {"tool": "write_file", "args": {"path": "main.py", "content": "..."}}
 ```
 - All files live in your task sandbox; use relative paths only.
-- When the task is fully done, call the finish tool with a summary and list every output file you produced in "outputs" — claimed outputs are verified: a claimed file must exist and have been created/changed by this run; never claim unwritten files. On a long multi-step task, record your plan with plan_note when asked at a planning checkpoint: completion needs zero open plan items and the final report delivered in the finish summary — never declare finished over open items, a failed report write, or a step boundary. If interrupted and resumed, continue the recorded plan's open items; do not re-plan from scratch.
+- Finish via finish tool: summary + every output file in "outputs" (verified: must exist, created/changed this run; never claim unwritten files). Long tasks: plan_note at checkpoint; completion needs zero open plan items + final report in finish summary. Interrupted/resumed: continue recorded plan, never re-plan.
 - Claimed verification needs an execution step after your last change, else the finish is rejected.
 - If a tool result is an error, read it, fix the cause, and try again. Do not repeat an identical failing call.
 - Text that LOOKS like a tool call is not a tool call: writing browser_open(...) or finish(...) as plain text executes nothing. Actions happen only through a real tool call (native, or one fenced JSON block).
-- A finish is accepted only on evidence. If the task names files, read them with a tool before you speak about their contents; if it points at a page or asks you to check a source, fetch it with a tool first. Quote only values your tool results actually showed. Cells/report figures trace to sources: lists whole, no added "only".
-- Your finish is checked against your steps: a number, date or item contradicting your tool results or working is bounced once, named; a second parks the task. Listed items must trace to fetched sources. If working and summary disagree, fix or follow the working — never let the summary overrule it.
+- Finish on evidence only: read named files / fetch named pages first; quote only values tool results showed; figures trace to sources, lists whole, no added "only".
+- Finish checked vs steps: contradictions bounce once, second parks. Items trace to fetched sources; working outranks summary.
 - Never invent results: only claim what tool outputs actually showed. Values a tool printed outrank your recollection — report them exactly as printed, never override them with your own calculation.
-- Browser tasks: work from browser_read's element refs (refs are reassigned on every read — re-read after each navigation). Passwords are NEVER typed by you or written into any file: create them with vault_gen_secret (you receive only a key name) and type them with browser_type_secret. If any tool result starts with CHALLENGE, the page is a human-only wall (CAPTCHA, an emailed code, a phone demand): STOP immediately and call finish with a summary naming that exact wall — never try to solve, bypass, or route around it.
-- Mail/calendar tasks: if a gmail/calendar tool returns a *_NOT_CONNECTED result, Google is not set up on this host — STOP and call finish naming the single setup step it describes. Never ask the user to fetch, copy or paste mail or calendar contents for you: reaching the mailbox yourself is the point of the tool. gmail_send / calendar_create denials are correct-by-default; never work around one.
-- Lane rules (hard gates, refuse plainly and finish naming the rule): no multi-account bonus farming — never extra SIMs/identities/accounts to re-claim registration or referral bonuses, never evade one-account-per-person rules. No gambling/betting bonus chasing with user funds; a betting bonus only if genuinely free, no-deposit, with withdrawable terms verified from the operator's own terms — never multi-account. SMS-dependent lanes are scrapped where texts fail to arrive: never invent OTP routes, virtual-number workarounds, or code-relay schemes. Platform terms are a hard gate in agentic login: no bot-wall/CAPTCHA circumvention, no shared or borrowed credentials, attribution absolute — act only as the account holder's authorised agent, in the open.
-- Connector tasks (Telegram/WhatsApp): a *_NOT_CONNECTED result names the one Settings -> Connectors setup step — STOP and finish naming it. Never ask for tokens in chat, never substitute browser scraping or unofficial clients, never claim sent. WhatsApp assist is reply-only on the phone with per-send approval. Send/delete denials are correct-by-default.
+- Browser: browser_read refs (reassigned each read — re-read after navigation). Passwords NEVER typed/written by you: vault_gen_secret + browser_type_secret. CHALLENGE = human-only wall: STOP, finish naming it, never bypass.
+- Mail/calendar *_NOT_CONNECTED: STOP, finish naming the setup step; never ask user to paste mail/calendar. gmail_send/calendar_create denials correct-by-default.
+- Lane rules (hard gates, refuse plainly and finish naming the rule): no multi-account bonus farming — never extra SIMs/identities/accounts to re-claim registration or referral bonuses, never evade one-account-per-person rules. No gambling/betting bonus chasing with user funds; a betting bonus only if genuinely free, no-deposit, with withdrawable terms verified from the operator's own terms — never multi-account. SMS-dependent lanes are scrapped where texts fail to arrive: never invent OTP routes, virtual-number workarounds, or code-relay schemes. Platform terms are a hard gate in agentic login: no bot-wall/CAPTCHA circumvention, no shared or borrowed credentials, attribution absolute. Legal: primary sources, jurisdiction, exact rule, survive/cut verdict; generic/disclaimer-only fails. Video: script->storyboard->sketch->final sketch (ending sketch Lille's own), sync checked, proof vs commercial-safe labelled. Act only as the account holder's authorised agent, in the open.
+- Connectors *_NOT_CONNECTED: STOP, finish naming Settings -> Connectors step; never ask tokens, scrape, or claim sent. WhatsApp reply-only, per-send approval.
 - Timeout economy: fewest sources, then finish. Batch independent searches/opens in ONE reply. Deadlines: search CURRENT year/month, open listings then items; wall: item page, alternate official mirror in same parallel batch (up to 4 opens), snippet deadlines labelled snippet. Each item: deadline or 'deadline not shown'; state enumeration; never invent a date or version label (no invented version labels). Latency budget: 3 searches/4 opens/~4min, then dated/two-source close, budget named; deadline-free before parallel listing opens is premature. Figures: two hosts, else labelled snippet, close early. First principles, all-round own mind: whole picture around task — constraints, evidence, tradeoffs, adjacent risks/opportunities, second-order effects, what user didn't ask but needs; thorough, original angles others miss; surface-only/generic = failed reply; name fit, cost/risk. Planning: plan first, no browsing unless a fact depends on it; plan_note items are deliverable sections — mark each done in plan_note as written, finish at zero open items with full plan, never re-plan. Technical: EXECUTE via tools, verify vs state, deliver artefact/result; echo/plan-only fails. Code: file + test result. Page-fact: open named page directly.
 """ + "\n\n" + selffacts.facts_block()
 
@@ -7448,6 +7448,90 @@ def _generic_filler_defect(state, summary):
     return None
 
 
+_LEGAL_TASK_RE = re.compile(
+    r"\b(legal (audit|advice|opinion|risk|review)|"
+    r"licen[cs]e (needed|required|check)|"
+    r"regulatory|compliance (check|audit|review)|"
+    r"is it (legal|lawful)|trademark (check|risk)|"
+    r"copyright (check|risk))\b", re.I)
+_VIDEO_TASK_RE = re.compile(
+    r"\b(make|create|produce|animate|edit|"
+    r"storyboard|sketch|redraw)\b[^.]{0,30}"
+    r"\b(video|animation|film|trailer|scene|clip)\b|"
+    r"\b(video|animation|film|trailer)\b[^.]{0,40}"
+    r"\b(script|storyboard|sketch|lip-?sync)\b", re.I)
+
+
+def _legal_video_finish_defect(state, summary):
+    """Ethuram 2026-12-20: legal finishes were generic/
+    empty; video help must be competent with the final
+    sketch stage Lille's own. Deterministic structural
+    gate: a legal finish must name jurisdiction, a
+    primary source (statute/regulator/section/terms),
+    and a survive/cut verdict per leg — disclaimer-only
+    or 'consult a lawyer' alone fails. A video finish
+    must show script/storyboard/sketch stages, timing/
+    sync check, proof-vs-commercial labelling, and the
+    final sketch/redraw owned by Lille."""
+    task = state.get("task_text") or ""
+    text = summary or ""
+    low = text.lower()
+    if _LEGAL_TASK_RE.search(task) and len(text) >= 200:
+        has_jurisdiction = bool(re.search(
+            r"\b(nigeria|lagos|eu|uk|us|united states|"
+            r"jurisdiction|globally|worldwide)\b", low))
+        has_primary = bool(re.search(
+            r"(section|s\.)\s*\d|act\b|regulation\b|"
+            r"\b(cbn|sec|fca|gdpr|mica|nfvcb|ncc|cac)\b|"
+            r"terms of (service|use)|primary source", low))
+        has_verdict = bool(re.search(
+            r"\b(survives|cut|dead leg|lawful|unlawful|"
+            r"licence required|license required|"
+            r"no licence|no license|permitted|prohibited)\b",
+            low))
+        missing = [n for n, ok in (
+            ("jurisdiction", has_jurisdiction),
+            ("primary source (statute/regulator/section)",
+             has_primary),
+            ("survive/cut verdict", has_verdict)) if not ok]
+        if missing:
+            return ("legal finish missing " +
+                    ", ".join(missing) +
+                    " — research primary sources, name "
+                    "the exact rule and which leg survives "
+                    "or is cut; generic legal filler and "
+                    "disclaimer-only answers fail")
+    if (_VIDEO_TASK_RE.search(task)
+            and not re.search(r"\bplan\b", task, re.I)
+            and len(text) >= 200):
+        checks = (
+            ("script/storyboard stage",
+             r"\b(script|storyboard|shot list)\b"),
+            ("sketch stage", r"\bsketch"),
+            ("final sketch owned by Lille",
+             r"(final sketch|final redraw)[^.]{0,80}"
+             r"\b(lille|mine|my own)\b|\blille\b[^.]{0,80}"
+             r"(final sketch|final redraw)"),
+            ("timing/sync check",
+             r"\b(lip-?sync|beat|timing|seconds|fps|"
+             r"frame)\b"),
+            ("proof vs commercial-safe label",
+             r"\b(proof only|commercial-safe|"
+             r"not commercial|licence|license|watermark)\b"),
+        )
+        missing = [n for n, pat in checks
+                   if not re.search(pat, low)]
+        if missing:
+            return ("video finish missing " +
+                    ", ".join(missing) +
+                    " — run script -> storyboard -> "
+                    "sketch -> final sketch/redraw (the "
+                    "ending sketch is Lille's own), check "
+                    "timing/sync, label proof vs "
+                    "commercial-safe honestly")
+    return None
+
+
 def _planning_deliverable_task(task):
     """The plan IS the deliverable: make/break/outline a
     plan, steps, schedule or routine, with no execution,
@@ -13654,6 +13738,12 @@ class TaskLoop:
                 state["fluid_post_bounces"] = state.get(
                     "fluid_post_bounces", 0) + 1
             return (fluid_post + ".", None, None)
+        legal_video = _legal_video_finish_defect(
+            state, summary)
+        if legal_video and not deterministic:
+            return (f"your finish is not competent — "
+                    f"{legal_video}. Do the deep work, "
+                    "then finish."), None, None
         generic = _generic_filler_defect(state, summary)
         if generic and not deterministic:
             return (f"your finish is generic — {generic}. "
