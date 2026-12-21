@@ -49,8 +49,14 @@ component below:
    a private task; it never spills to an untrusted one); writes a
    metadata-only audit trail. The Android app calls the same keyless
    endpoint directly (POST, never prompt-in-URL), mirrors the
-   cooldown/auto-continue behaviour, and enforces the same policy
-   on-device before any request leaves the phone. Search has its own
+   cooldown/auto-continue behaviour, and — since v1.0.50, completed
+   v1.0.67 — enforces the same policy on-device before any request
+   leaves the phone: deterministic classification/redaction in
+   chat, task and history paths, per-route preparation so fallback
+   never spills private content to a public/may-train route, and
+   escalation only with consent over the exact redacted payload.
+   No on-device model ships yet; Private mode routes to
+   zero-retention own-key routes or keeps content on the phone. Search has its own
    live keyless chain (`tools/search_tool.py`): DuckDuckGo Instant →
    Wikipedia → Open Library.
 3. **Memory** (`memory/`): `SOUL.md` persona, `USER.md` user facts,

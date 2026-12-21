@@ -1,8 +1,8 @@
 # Privacy Policy — Lille
 
-**Last updated: 26 November 2026**
+**Last updated: 21 December 2026**
 
-Lille is a free, open-source (MIT) Android app. This policy is
+Lille is a free, open-source (AGPL-3.0-or-later) Android app. This policy is
 short because there is very little to say: **Lille has no
 servers, no accounts of its own, no telemetry, no analytics,
 and no ads. The developers receive no data about you or your
@@ -49,9 +49,21 @@ Lille's brain runs on free public AI endpoints (see
 KEYLESS.md). When you chat or give Lille a task, the content
 you type is sent to those public services so they can answer
 — that's how the app works, and no account or API key is
-involved. Because those services are public, **don't put
-secrets — passwords, keys, private documents — into chats or
-tasks.** Any credentials Lille itself holds (for example, a
+involved. Because those services are public, Lille classifies
+what you type **on your phone, before anything is sent**:
+secret-bearing content (seed phrases, private keys, codes,
+cards, BVN/NIN, passwords) is blocked from public routes
+and from may-train routes, and only ever goes to a private
+route you set up (your own computer, or a zero-retention
+own-key route) — or, only if you approve the exact redacted
+copy she shows you, redacted. Personal content (emails,
+phone numbers, addresses, account numbers) reaches public
+routes only redacted, and never a may-train route. Fallback
+between routes can never widen this: if a private route
+fails, your private content does not spill to a public one.
+Detection is deterministic pattern matching, not magic — a
+secret phrased unusually can still slip past, so **don't
+put secrets into chats or tasks** remains the safest rule. Any credentials Lille itself holds (for example, a
 password she generated for a task) live only in the encrypted
 vault on your device, and leave it only inside your own
 encrypted backup.

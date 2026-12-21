@@ -211,6 +211,10 @@ class MainActivity : AppCompatActivity() {
          *  route's overall deadline. The watchdog bounds
          *  silence from these stamps. */
         var brainStartedAt = 0L
+        /** v1.0.67 privacy: tiers this flight's walk may
+         *  touch (intersection across queued messages).
+         *  Fallback narrows, never widens. */
+        var privacyTiers: Set<Privacy.Tier>? = null
         var lastMovementAt = 0L
         var hordeDeadlineAt = 0L
     }
@@ -378,6 +382,22 @@ class MainActivity : AppCompatActivity() {
      *  added in Settings joins the very next message. */
     private val vault by lazy { DeviceVault(this) }
     private var brainChain: List<BrainFailure.Route> = BrainFailure.KEYLESS_CHAIN
+
+    /** v1.0.67 escalation consent: chatId -> exact redacted
+     *  payload awaiting the user's "send redacted". */
+    private val pendingPrivacyConsent = mutableMapOf<String, String>()
+
+    private fun groqZdrConfirmed(): Boolean =
+        getSharedPreferences("lille_privacy", MODE_PRIVATE)
+            .getBoolean(Privacy.GROQ_ZDR_PREF, false)
+
+    /** Chain this flight may walk under its privacy tiers. */
+    private fun effectiveChain(flight: Flight):
+        List<BrainFailure.Route> {
+        val tiers = flight.privacyTiers ?: return brainChain
+        val zdr = groqZdrConfirmed()
+        return brainChain.filter { Privacy.tierOf(it, zdr) in tiers }
+    }
 
     private fun refreshBrainChain() {
         brainChain = BrainFailure.chain(
@@ -1920,18 +1940,60 @@ class MainActivity : AppCompatActivity() {
         // locally only, honest line, nothing sent. Personal
         // reaches the brain redacted; display keeps original.
         refreshBrainChain()
-        val privacyPrep = Privacy.gateForChain(outgoing, brainChain)
-        if (privacyPrep.action == Privacy.Action.BLOCK) {
-            appendAssistantMessage(chatId,
-                "I kept that on this phone only — it looks " +
-                "secret-bearing (${privacyPrep.kinds.joinToString(", ")}) " +
-                "and no private route is set up, so I did not " +
-                "send it to a public route. Add a zero-retention " +
-                "own key in Settings, or rephrase without the secret.")
-            return
+        // v1.0.67 privacy completion: classification before
+        // routing, per-flight tier restriction so fallback
+        // can never spill raw private content from a private
+        // route to a public/may-train one, and escalation
+        // consent showing the EXACT redacted payload.
+        val flight0 = flightFor(chatId)
+        fun restrict(tiers: Set<Privacy.Tier>) {
+            flight0.privacyTiers = flight0.privacyTiers
+                ?.intersect(tiers) ?: tiers
         }
-        if (privacyPrep.action == Privacy.Action.SEND_REDACTED) {
-            outgoing = privacyPrep.payload
+        val consentPayload = pendingPrivacyConsent[chatId]
+        if (consentPayload != null &&
+            raw.lowercase() == "send redacted") {
+            pendingPrivacyConsent.remove(chatId)
+            outgoing = consentPayload
+            restrict(Privacy.allowedTiers(Privacy.Cls.PERSONAL))
+        } else {
+            val cls = Privacy.classify(outgoing)
+            val zdr = groqZdrConfirmed()
+            val chainTiers = brainChain
+                .map { Privacy.tierOf(it, zdr) }.toSet()
+            when (cls) {
+                Privacy.Cls.SECRET -> {
+                    if (chainTiers.none {
+                            it == Privacy.Tier.T0 ||
+                                it == Privacy.Tier.T1 }) {
+                        val payload =
+                            Privacy.consentPayload(outgoing)
+                        pendingPrivacyConsent[chatId] = payload
+                        val kinds = Privacy.findings(outgoing)
+                            .map { it.first }.distinct()
+                            .joinToString(", ")
+                        appendAssistantMessage(chatId,
+                            "I kept that on this phone only — " +
+                            "it looks secret-bearing ($kinds) " +
+                            "and no private route is set up, " +
+                            "so nothing was sent to a public " +
+                            "route. If you want me to work on " +
+                            "a redacted copy instead, this is " +
+                            "exactly what would be sent:\n\n" +
+                            payload + "\n\nReply \"send " +
+                            "redacted\" to send that copy, or " +
+                            "add a zero-retention own key in " +
+                            "Settings to keep it private.")
+                        return
+                    }
+                    restrict(Privacy.allowedTiers(cls))
+                }
+                Privacy.Cls.PERSONAL -> {
+                    outgoing = Privacy.redact(outgoing)
+                    restrict(Privacy.allowedTiers(cls))
+                }
+                Privacy.Cls.PUBLIC -> Unit
+            }
         }
 
         // v0.12 — WALLET PROMPTS (WALLET.md): money moves
@@ -2559,7 +2621,11 @@ class MainActivity : AppCompatActivity() {
                 flight.history.add(
                     JSONObject()
                         .put("role", m.optString("role"))
-                        .put("content", m.optString("content"))
+                        // v1.0.67: history is content too —
+                        // the brain's working copy is redacted;
+                        // the store/display keep the original.
+                        .put("content", Privacy.redact(
+                            m.optString("content")))
                 )
             }
             flight.seeded = true
@@ -3910,6 +3976,7 @@ class MainActivity : AppCompatActivity() {
         flight.pendingLiveReaction = null
         if (chatId == renderedChatId) liveBubble = null
         val next = flight.queue.startNext()
+        if (next == null) flight.privacyTiers = null
         if (next == null) {
             if (chatId == activeChatId) updateComposerState()
             return
@@ -4179,7 +4246,8 @@ class MainActivity : AppCompatActivity() {
             // routes for keys actually saved (OwnKeyRoutes).
             refreshBrainChain()
             val now = System.currentTimeMillis()
-            val first = BrainFailure.firstHealthy(brainChain, routeCoolingUntil, now)
+            val chain = effectiveChain(flight)
+            val first = BrainFailure.firstHealthy(chain, routeCoolingUntil, now)
             if (first == null) {
                 // Wake on new capacity: the SHORTEST
                 // cooldown, no floor, no escalation. The
@@ -4506,6 +4574,23 @@ class MainActivity : AppCompatActivity() {
     private fun askBrainNow(chatId: String, userText: String, attempt: Int, reframed: Boolean,
                             carry: String, continuations: Int, historyText: String) {
         val flight = flightFor(chatId)
+        // v1.0.67: this is the public (T3) route. A
+        // privacy-restricted flight never spills here via
+        // continuation/reframe — deliver what is in hand.
+        val tiers = flight.privacyTiers
+        if (tiers != null && Privacy.Tier.T3 !in tiers) {
+            if (carry.isNotBlank()) {
+                deliverChatAnswer(chatId, historyText, carry)
+            } else {
+                val shown = "I kept that private — no " +
+                    "private route could answer, and I will " +
+                    "not send it to a public route."
+                replaceCurrentReply(chatId, shown)
+                chatStore.appendMessage(chatId, "assistant", shown)
+                finishFlight(chatId)
+            }
+            return
+        }
         flight.waiting = false
         if (chatId == activeChatId) updateComposerState()
         val gen = flight.generation
@@ -4789,7 +4874,8 @@ class MainActivity : AppCompatActivity() {
         BrainLane.shared.chatFinished(System.currentTimeMillis())
         noteRouteFailure(route)
         val next = BrainFailure.pickNext(
-            route, brainChain, routeCoolingUntil, System.currentTimeMillis()
+            route, effectiveChain(flight), routeCoolingUntil,
+            System.currentTimeMillis()
         )
         if (next != null) {
             dispatchBrainRoute(chatId, userText, attempt, reframed, historyText, next)

@@ -231,8 +231,13 @@ class Config:
             # own free-model auto-router (verified present in the keyless
             # GET /models list 2026-11-26; the individual :free roster
             # rotates, the router id does not).
+            # T1 zero-retention own-key (v1.0.67): trusted
+            # ONLY because router hardcodes provider
+            # {zdr:true, data_collection:"deny"} on every
+            # OpenRouter request, both transports, failing
+            # closed when no ZDR endpoint matches.
             ProviderCfg("openrouter-free", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
-                        ["openrouter/free"], trusted_for_private=False,
+                        ["openrouter/free"], trusted_for_private=True,
                         enabled=bool(os.environ.get("OPENROUTER_API_KEY"))),
             # AgentRouter free credit. Community relay, unknown retention
             # => NOT trusted for private content.

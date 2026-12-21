@@ -66,6 +66,34 @@ _PATTERNS = [
     ("account-cue", PERSONAL, re.compile(
         r"(?i)\b(account (?:number|no\.?))\b\s*(?:is|:)?\s*(\d[\d\s-]{7,}\d)"),
      r"\1 [REDACTED-ACCOUNT]"),
+    # v1.0.67 held-out expansion (Ethuram 21 Dec: privacy
+    # stops waiting). Same list mirrored in Privacy.kt.
+    ("pem-key", SECRET, re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?"
+        r"-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED-KEY]"),
+    ("xprv", SECRET, re.compile(r"\bxprv[1-9A-HJ-NP-Za-km-z]{50,}\b"),
+     "[REDACTED-KEY]"),
+    ("password-is", SECRET, re.compile(
+        r"(?i)\b(password|passcode|pin)\s+(?:is|:)\s*\S+"),
+     r"\1 [REDACTED-SECRET]"),
+    ("code-reversed", SECRET, re.compile(
+        r"(?i)\b\d{4,8}\s+is\s+(?:my|the)\s+(code|otp|pin)\b"),
+     r"[REDACTED-CODE] is the \1"),
+    ("seed-cue-words", SECRET, re.compile(
+        r"(?i)\b(my words|backup phrase|wallet words|"
+        r"recovery words)\b\s*(?:are|is|:)?\s*"
+        r"((?:[a-z]{3,8}\s+){11,23}[a-z]{3,8})"),
+     r"\1 [REDACTED-SEED]"),
+    ("entropy-token", SECRET, re.compile(
+        r"\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*\d)(?=.*[a-z])"
+        r"(?=.*[A-Z])(?![0-9a-fA-F]+\b)[A-Za-z0-9_-]{32,}\b"),
+     "[REDACTED-TOKEN]"),
+    ("sort-code", PERSONAL, re.compile(
+        r"(?i)\b(sort code)\b\s*(?:is|:)?\s*\d{2}[-\s]\d{2}[-\s]\d{2}\b"),
+     r"\1 [REDACTED-ACCOUNT]"),
+    ("address-label", PERSONAL, re.compile(
+        r"(?i)\b(address)\s*:\s*[^.\n]+"),
+     r"\1: [REDACTED-ADDRESS]"),
 ]
 _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 
@@ -208,3 +236,64 @@ def settings_privacy_page():
         lines.append(f"{label_of(route)} — tier {tier_of(route)}")
     lines += ["", GROQ_ZDR_GUIDANCE, "", GEMINI_WARNING]
     return "\n".join(lines)
+
+
+def _is_tool_message(m):
+    c = str(m.get("content", ""))
+    return m.get("role") == "tool" or c.startswith(
+        ("Tool result", "FETCH_OK", "PAGE URL:"))
+
+def prepare_messages(messages, route, groq_zdr_confirmed=False):
+    """Per-route preparation of a whole message list
+    (v1.0.67). This is the fallback-spill fix: every route
+    in a walk gets ITS OWN prepared payload or is skipped,
+    so raw private content admitted to a T0/T1 route can
+    never fall through to a public/may-train route.
+    Secret in a genuine user message: T0/T1 raw only,
+    blocked elsewhere (consent-redacted is a chat-surface
+    choice, never silent). Secret/personal spans in tool
+    or history content: redacted for T2/T3, blocked T4.
+    Returns {action, messages, class, tier, label, kinds}.
+    """
+    tier = tier_of(route, groq_zdr_confirmed)
+    user_body = "\n".join(
+        str(m.get("content", "")) for m in messages
+        if m.get("role") == "user" and not _is_tool_message(m))
+    all_body = "\n".join(
+        str(m.get("content", "")) for m in messages
+        if m.get("role") != "system")
+    cls_user, cls_all = classify(user_body), classify(all_body)
+    kinds = sorted({k for k, _ in findings(all_body)})
+    base = {"class": cls_all, "tier": tier,
+            "label": label_of(route, groq_zdr_confirmed),
+            "kinds": kinds}
+    if tier in ("T0", "T1"):
+        return {**base, "action": "send", "messages": messages}
+    if tier == "T4" and cls_all != PUBLIC:
+        return {**base, "action": "block", "messages": []}
+    if cls_user == SECRET:
+        return {**base, "action": "block", "messages": []}
+    if cls_all == PUBLIC:
+        return {**base, "action": "send", "messages": messages}
+    out = []
+    for m in messages:
+        m = dict(m)
+        if m.get("role") != "system":
+            m["content"] = redact(str(m.get("content", "")))
+        out.append(m)
+    return {**base, "action": "send_redacted", "messages": out}
+
+def allowed_tiers(cls):
+    """Tiers a walk may touch for this content class.
+    Privacy overrides availability: fallback narrows,
+    never widens."""
+    if cls == SECRET:
+        return ("T0", "T1")
+    if cls == PERSONAL:
+        return ("T0", "T1", "T2", "T3")
+    return ("T0", "T1", "T2", "T3", "T4")
+
+def consent_payload(text):
+    """Exact redacted payload shown for escalation consent;
+    what is shown is byte-identical to what may be sent."""
+    return redact(text)

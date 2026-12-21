@@ -257,7 +257,10 @@ class Router:
         and cached by intermediaries. Keyless providers send no
         Authorization header at all.
         """
-        body = json.dumps({"model": provider.models[0], "messages": messages}).encode()
+        payload = {"model": provider.models[0], "messages": messages}
+        if provider.name.startswith("openrouter"):
+            payload["provider"] = dict(privacy.OPENROUTER_PROVIDER_PARAMS)
+        body = json.dumps(payload).encode()
         url = provider.base_url.rstrip("/") + provider.chat_path
         req = urllib.request.Request(url, data=body, method="POST")
         req.add_header("Content-Type", "application/json")
@@ -324,8 +327,11 @@ class Router:
         mid-body, so the caller can auto-continue instead of losing
         the whole answer. A provider that ignores stream=true and
         answers with one plain JSON body is handled too."""
-        body = json.dumps({"model": provider.models[0], "messages": messages,
-                           "stream": True}).encode()
+        payload = {"model": provider.models[0], "messages": messages,
+                   "stream": True}
+        if provider.name.startswith("openrouter"):
+            payload["provider"] = dict(privacy.OPENROUTER_PROVIDER_PARAMS)
+        body = json.dumps(payload).encode()
         url = provider.base_url.rstrip("/") + provider.chat_path
         req = urllib.request.Request(url, data=body, method="POST")
         req.add_header("Content-Type", "application/json")
@@ -768,7 +774,7 @@ class Router:
         per-task override is the only way past, audit-logged
         metadata-only by the walks."""
         if override_privacy:
-            return messages, private
+            return messages, private, False
         # Round-36 battery defect repair: fetched/tool
         # content is public data that can carry secret-
         # SHAPED spans (registry hex addresses, page
@@ -783,9 +789,9 @@ class Router:
             str(m.get("content", "")) for m in messages
             if m.get("role") == "user" and not _is_tool(m))
         if privacy.classify(user_body) == privacy.SECRET:
-            return messages, True
+            return messages, True, True
         if private:
-            return messages, private
+            return messages, private, True
         redacted, changed = [], False
         for m in messages:
             m = dict(m)
@@ -795,7 +801,10 @@ class Router:
                     m["content"] = privacy.redact(c)
                     changed = True
             redacted.append(m)
-        return (redacted, private) if changed else (messages, private)
+        # v1.0.67: may-train (T4) routes never receive
+        # non-public content, redacted or not.
+        return ((redacted, private, True) if changed
+                else (messages, private, False))
 
     def complete(self, messages, tools=None, category="task", private=False,
                  override_privacy=False):
@@ -808,14 +817,15 @@ class Router:
         recovery is near is waited out in-run and the walk
         retried — the caller only sees the queued result when
         recovery is genuinely minutes away."""
-        messages, private = self._privacy_gate(
+        messages, private, exclude_t4 = self._privacy_gate(
             messages, private, override_privacy)
         waits, waited_for = 0, []
         self._wait_total = 0.0
         while True:
             result = self._complete_walk(
                 messages, tools=tools, category=category,
-                private=private, override_privacy=override_privacy)
+                private=private, override_privacy=override_privacy,
+                exclude_t4=exclude_t4)
             if not self._wait_out_recovery(result, category, waits,
                                            waited_for):
                 return result
@@ -824,7 +834,7 @@ class Router:
             waits += 1
 
     def _complete_walk(self, messages, tools=None, category="task", private=False,
-                       override_privacy=False):
+                       override_privacy=False, exclude_t4=False):
         """One pass over the route chain (the pre-v1.0.15
         complete() body)."""
         now = self.clock()
@@ -839,6 +849,10 @@ class Router:
                     unlock_times.append(self.clock() + 30)
                 break
             if not p.enabled or not p.models:
+                continue
+            if exclude_t4 and privacy.tier_of(p.name) == "T4" \
+                    and not override_privacy:
+                self.audit.append(RouteEvent(p.name, category, "skipped-privacy"))
                 continue
             if private and not p.trusted_for_private and not override_privacy:
                 self.audit.append(RouteEvent(p.name, category, "skipped-privacy"))
@@ -1014,10 +1028,11 @@ class Router:
         provider excluded); a second hit replaces the reply
         with chatguard.PLAIN_LINE and the rejected text
         stays in the audit only."""
-        messages, private = self._privacy_gate(
+        messages, private, exclude_t4 = self._privacy_gate(
             messages, private, override_privacy)
         result = self._chat_once(messages, category=category,
-                                 private=private, override_privacy=override_privacy)
+                                 private=private, override_privacy=override_privacy,
+                                 exclude_t4=exclude_t4)
         text = result.get("text") or ""
         if not result.get("queued") and recovery.is_refusal(text):
             user_text = ""
@@ -1036,7 +1051,8 @@ class Router:
                     break
             self.audit.append(RouteEvent(result.get("provider") or "none", category, "refusal-reframed-retry"))
             retry = self._chat_once(new_messages, category=category,
-                                    private=private, override_privacy=override_privacy)
+                                    private=private, override_privacy=override_privacy,
+                                    exclude_t4=exclude_t4)
             if retry.get("queued"):
                 return retry
             retry["reframed_from_refusal"] = True
@@ -1053,7 +1069,7 @@ class Router:
                                      f"guard-rejected-{reason}"))
         retry = self._chat_once(
             messages, category=category, private=private,
-            override_privacy=override_privacy,
+            override_privacy=override_privacy, exclude_t4=exclude_t4,
             exclude={provider} if provider else None)
         retry_text = retry.get("text") or ""
         if retry.get("queued"):
@@ -1067,7 +1083,7 @@ class Router:
                 "guard_rejected": True}
 
     def _chat_once(self, messages, category="public", private=False, override_privacy=False,
-                   exclude=None):
+                   exclude=None, exclude_t4=False):
         """One logical chat call: a walk over the chain, plus
         (v1.0.15, class 1) in-run waiting when the walk ends
         queued with a near recovery — same contract as
@@ -1078,7 +1094,8 @@ class Router:
             result = self._chat_walk(messages, category=category,
                                      private=private,
                                      override_privacy=override_privacy,
-                                     exclude=exclude)
+                                     exclude=exclude,
+                                     exclude_t4=exclude_t4)
             if not self._wait_out_recovery(result, category, waits,
                                            waited_for):
                 return result
@@ -1087,7 +1104,7 @@ class Router:
             waits += 1
 
     def _chat_walk(self, messages, category="public", private=False, override_privacy=False,
-                   exclude=None):
+                   exclude=None, exclude_t4=False):
         now = self.clock()
         walk_started = now
         tried = []            # (provider, status) actually attempted
@@ -1103,6 +1120,10 @@ class Router:
             if not p.enabled or not p.models:
                 continue
             if exclude and p.name in exclude:
+                continue
+            if exclude_t4 and privacy.tier_of(p.name) == "T4" \
+                    and not override_privacy:
+                self.audit.append(RouteEvent(p.name, category, "skipped-privacy"))
                 continue
             if private and not p.trusted_for_private and not override_privacy:
                 self.audit.append(RouteEvent(p.name, category, "skipped-privacy"))

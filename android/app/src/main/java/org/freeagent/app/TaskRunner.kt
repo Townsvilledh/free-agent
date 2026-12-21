@@ -967,7 +967,16 @@ class TaskRunner(private val context: Context) {
                 store.update(id, TaskStates.FAILED) {
                     it.put(
                         "note",
-                        "Stopped at a step that could not be completed."
+                        if (reply.optBoolean("privacyBlocked"))
+                            "Kept private: this task carries " +
+                            "secret-bearing content and no " +
+                            "private route is set up, so it " +
+                            "was not sent to a public route. " +
+                            "Add a zero-retention own key in " +
+                            "Settings, or rephrase without " +
+                            "the secret."
+                        else
+                            "Stopped at a step that could not be completed."
                     )
                     it.put("lastBrainRoute", reply.optString("route", ""))
                     it.put("lastBrainHttp", httpCode)
@@ -2933,10 +2942,18 @@ class TaskRunner(private val context: Context) {
     private fun exportSpec(task: JSONObject, reason: String? = null) {
         val id = task.optString("id")
         val dir = File(context.filesDir, "specs").apply { mkdirs() }
+        // v1.0.67: an exported spec is content leaving the
+        // phone's trust boundary — classify first. Private
+        // text exports redacted and marked private; the
+        // runner lane must never receive it raw.
+        val rawText = task.optString("text")
+        val cls = Privacy.classify(rawText)
         val spec = JSONObject()
             .put("task_id", id)
-            .put("task_text", task.optString("text"))
-            .put("private", false)
+            .put("task_text", if (cls == Privacy.Cls.PUBLIC)
+                rawText else Privacy.redact(rawText))
+            .put("private", cls != Privacy.Cls.PUBLIC)
+            .put("privacyClass", cls.name)
             .put("needs_runner", true)
             .put("runner", "github-actions:lille-task.yml")
         if (reason != null) spec.put("reason", reason)
@@ -3157,7 +3174,34 @@ class TaskRunner(private val context: Context) {
             }
         }
 
-        fun attempt(routeName: String, call: () -> JSONObject): JSONObject? {
+        // v1.0.67 privacy: every route gets its own
+        // prepared payload or is skipped — fallback can
+        // never spill raw private content to a public or
+        // may-train route. Blocked routes are not failures
+        // and never narrated; if every route blocks, the
+        // caller gets an honest privacy stop (http 451
+        // internal marker, plain note on the record).
+        var privacyBlocked = false
+        val pairs = (0 until messages.length()).map {
+            val m = messages.optJSONObject(it)
+            (m?.optString("role") ?: "user") to
+                (m?.optString("content") ?: "")
+        }
+        val groqZdr = context.getSharedPreferences(
+            "lille_privacy", android.content.Context.MODE_PRIVATE)
+            .getBoolean(Privacy.GROQ_ZDR_PREF, false)
+        fun attempt(route: BrainFailure.Route,
+                    call: (JSONArray) -> JSONObject): JSONObject? {
+            val routeName = route.key
+            val prep = Privacy.prepareMessages(pairs, route, groqZdr)
+            if (prep.action == Privacy.Action.BLOCK) {
+                privacyBlocked = true
+                return null
+            }
+            val prepared = JSONArray()
+            for ((role, content) in prep.messages)
+                prepared.put(JSONObject()
+                    .put("role", role).put("content", content))
             val now = System.currentTimeMillis()
             val restWait = (restUntil.optLong(routeName, 0L) - now)
                 .coerceAtLeast(0L)
@@ -3196,7 +3240,7 @@ class TaskRunner(private val context: Context) {
                 )
             }
             val r = try {
-                call()
+                call(prepared)
             } catch (e: IOException) {
                 lastIo = e
                 return null
@@ -3248,10 +3292,10 @@ class TaskRunner(private val context: Context) {
                 if (!lanHealthy(base)) continue
                 val model = vault.getSecret(OwnKeyRoutes.LAN_MODEL_VAULT_KEY)
                     ?.ifBlank { null } ?: OwnKeyRoutes.LAN_DEFAULT_MODEL
-                attempt(route.key) {
+                attempt(route) { prepared ->
                     callOpenAi(
                         base.trimEnd('/') + "/chat/completions",
-                        model, null, messages,
+                        model, null, prepared,
                         RouteDeadline.OWN_KEY_ROUTE_MS
                     )
                 }?.let { return it }
@@ -3269,11 +3313,11 @@ class TaskRunner(private val context: Context) {
             } else {
                 null
             }
-            attempt(spec.route.key) {
+            attempt(spec.route) { prepared ->
                 callOpenAi(
                     OwnKeyRoutes.chatUrl(spec, customBase),
                     OwnKeyRoutes.chatModel(spec, customModel),
-                    key, messages,
+                    key, prepared,
                     RouteDeadline.OWN_KEY_ROUTE_MS
                 )
             }?.let { return it }
@@ -3281,14 +3325,20 @@ class TaskRunner(private val context: Context) {
         // The keyless fallback (OWN KEYS LEAD: walked only
         // after every present own-key route has had its
         // attempt — or first, when no key is saved at all).
-        attempt("pollinations") {
+        attempt(BrainFailure.Route.POLLINATIONS) { prepared ->
             callOpenAi(
-                TEXT_ENDPOINT, MODEL, null, messages,
+                TEXT_ENDPOINT, MODEL, null, prepared,
                 RouteDeadline.KEYLESS_ROUTE_MS
             )
         }
             ?.let { return it }
-        attempt("horde") { callHorde(messages) }?.let { return it }
+        attempt(BrainFailure.Route.HORDE) { prepared ->
+            callHorde(prepared) }?.let { return it }
+        if (privacyBlocked && attempted == 0 &&
+            rateLimit == null && lastFailure == null) {
+            return JSONObject().put("http", 451)
+                .put("privacyBlocked", true)
+        }
         rateLimit?.let {
             return it.put("restMs", BrainPacing.restMs(bindingWaits))
         }

@@ -64,9 +64,12 @@ object VisionEngine {
                         "could not read image")
                 val b64 = Base64.encodeToString(
                     jpeg, Base64.NO_WRAP)
-                val prompt = if (caption.isNotBlank())
+                // v1.0.67: caption is content too — redact
+                // before it leaves the phone.
+                val safeCaption = Privacy.redact(caption)
+                val prompt = if (safeCaption.isNotBlank())
                     "Describe this image for the user, " +
-                    "answering their caption: $caption"
+                    "answering their caption: $safeCaption"
                 else "Describe this image plainly: " +
                     "what is shown, any text visible."
                 val body = JSONObject()

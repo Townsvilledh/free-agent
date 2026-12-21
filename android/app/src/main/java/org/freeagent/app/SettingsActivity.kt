@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -521,6 +522,22 @@ class SettingsActivity : AppCompatActivity() {
         val block = newBlock()
         block.addView(blockTitle("Privacy"))
         block.addView(blockHint(Privacy.settingsPrivacyPage()))
+        // v1.0.67: Groq zero-retention confirmation. Lille
+        // cannot verify Groq's toggle; the label says "you
+        // confirmed" and only then is Groq tier T1.
+        val prefs = getSharedPreferences(
+            "lille_privacy", MODE_PRIVATE)
+        val zdr = Switch(this)
+        zdr.text = "I turned on Zero Data Retention in " +
+            "Groq Data Controls"
+        zdr.setTextColor(0xFFF5EFE7.toInt())
+        zdr.isChecked = prefs.getBoolean(
+            Privacy.GROQ_ZDR_PREF, false)
+        zdr.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(
+                Privacy.GROQ_ZDR_PREF, on).apply()
+        }
+        block.addView(zdr)
         block.addView(blockTitle("What Lille learned"))
         val learned = try {
             val store = AgentStateStore(this)

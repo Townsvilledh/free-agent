@@ -55,16 +55,16 @@ class PrivacyTest(unittest.TestCase):
         from free_agent.router import Router
         r = Router.__new__(Router)
         msgs = [{"role": "user", "content": SEED}]
-        _, private = r._privacy_gate(msgs, False, False)
+        _, private, _t4 = r._privacy_gate(msgs, False, False)
         self.assertTrue(private)
         # Tool-result secret shapes redact, never block.
-        tool_msgs, priv2 = r._privacy_gate(
+        tool_msgs, priv2, _ = r._privacy_gate(
             [{"role": "user", "content": "check registry"},
              {"role": "tool", "content": "addr " + "b" * 64}],
             False, False)
         self.assertFalse(priv2)
         self.assertNotIn("b" * 64, tool_msgs[1]["content"])
-        msgs2, _ = r._privacy_gate(
+        msgs2, _, _ = r._privacy_gate(
             [{"role": "user", "content": "mail a@example.com"}],
             False, False)
         self.assertNotIn("a@example.com", msgs2[0]["content"])
@@ -177,8 +177,8 @@ class HostParityAndVersionTest(unittest.TestCase):
         with open(os.path.join(
                 ROOT, "android/app/build.gradle")) as f:
             gradle = f.read()
-        self.assertIn("versionCode 89", gradle)
-        self.assertIn('versionName "1.0.66"', gradle)
+        self.assertIn("versionCode 90", gradle)
+        self.assertIn('versionName "1.0.67"', gradle)
 
 if __name__ == "__main__":
     unittest.main()

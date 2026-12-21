@@ -68,7 +68,32 @@ object Privacy {
             RegexOption.IGNORE_CASE), "$1 [REDACTED-ADDRESS]"),
         Pat("account-cue", Cls.PERSONAL, Regex(
             """\b(account (?:number|no\.?))\b\s*(?:is|:)?\s*\d[\d\s-]{7,}\d""",
-            RegexOption.IGNORE_CASE), "$1 [REDACTED-ACCOUNT]")
+            RegexOption.IGNORE_CASE), "$1 [REDACTED-ACCOUNT]"),
+        // v1.0.67 held-out expansion, mirrored in privacy.py.
+        Pat("pem-key", Cls.SECRET, Regex(
+            """-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"""),
+            "[REDACTED-KEY]"),
+        Pat("xprv", Cls.SECRET,
+            Regex("""\bxprv[1-9A-HJ-NP-Za-km-z]{50,}\b"""),
+            "[REDACTED-KEY]"),
+        Pat("password-is", Cls.SECRET, Regex(
+            """\b(password|passcode|pin)\s+(?:is|:)\s*\S+""",
+            RegexOption.IGNORE_CASE), "$1 [REDACTED-SECRET]"),
+        Pat("code-reversed", Cls.SECRET, Regex(
+            """\b\d{4,8}\s+is\s+(?:my|the)\s+(code|otp|pin)\b""",
+            RegexOption.IGNORE_CASE), "[REDACTED-CODE] is the $1"),
+        Pat("seed-cue-words", Cls.SECRET, Regex(
+            """\b(my words|backup phrase|wallet words|recovery words)\b\s*(?:are|is|:)?\s*(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}""",
+            RegexOption.IGNORE_CASE), "$1 [REDACTED-SEED]"),
+        Pat("entropy-token", Cls.SECRET, Regex(
+            """\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?![0-9a-fA-F]+\b)[A-Za-z0-9_-]{32,}\b"""),
+            "[REDACTED-TOKEN]"),
+        Pat("sort-code", Cls.PERSONAL, Regex(
+            """\b(sort code)\b\s*(?:is|:)?\s*\d{2}[-\s]\d{2}[-\s]\d{2}\b""",
+            RegexOption.IGNORE_CASE), "$1 [REDACTED-ACCOUNT]"),
+        Pat("address-label", Cls.PERSONAL, Regex(
+            """\b(address)\s*:\s*[^.\n]+""",
+            RegexOption.IGNORE_CASE), "$1: [REDACTED-ADDRESS]")
     )
     private val CARD = Regex("""\b(?:\d[ -]?){13,19}\b""")
 
@@ -199,6 +224,79 @@ object Privacy {
                 Tier.T3, "redacted before sending", "", kinds)
         return Prep(Action.SEND, text, cls, Tier.T3, "", "", kinds)
     }
+
+    /** Tiers a walk may touch for this class (v1.0.67):
+     *  privacy overrides availability — fallback narrows,
+     *  never widens. Secret raw only T0/T1; personal never
+     *  T4 (may-train), redacted or not. */
+    fun allowedTiers(cls: Cls): Set<Tier> = when (cls) {
+        Cls.SECRET -> setOf(Tier.T0, Tier.T1)
+        Cls.PERSONAL -> setOf(Tier.T0, Tier.T1, Tier.T2, Tier.T3)
+        Cls.PUBLIC -> Tier.values().toSet()
+    }
+
+    data class MsgPrep(
+        val action: Action,
+        val messages: List<Pair<String, String>>,
+        val cls: Cls, val tier: Tier, val label: String,
+        val kinds: List<String>
+    )
+
+    private fun isToolMessage(role: String, content: String) =
+        role == "tool" || content.startsWith("Tool result") ||
+            content.startsWith("FETCH_OK") ||
+            content.startsWith("PAGE URL:")
+
+    /** Per-route preparation of a whole message list
+     *  (v1.0.67) — the fallback-spill fix. Every route in
+     *  a walk gets its own prepared payload or is skipped:
+     *  raw private content admitted to T0/T1 can never
+     *  fall through to public/may-train. Secret in a
+     *  genuine user message blocks T2-T4 (consent-redacted
+     *  is a chat-surface choice, never silent); secret/
+     *  personal spans in tool/history content are redacted
+     *  for T2/T3 and block T4. Mirrors privacy.py. */
+    fun prepareMessages(
+        messages: List<Pair<String, String>>,
+        route: BrainFailure.Route,
+        groqZdrConfirmed: Boolean = false
+    ): MsgPrep {
+        val tier = tierOf(route, groqZdrConfirmed)
+        val userBody = messages
+            .filter { it.first == "user" &&
+                !isToolMessage(it.first, it.second) }
+            .joinToString("\n") { it.second }
+        val allBody = messages.filter { it.first != "system" }
+            .joinToString("\n") { it.second }
+        val clsUser = classify(userBody)
+        val clsAll = classify(allBody)
+        val kinds = findings(allBody).map { it.first }
+            .distinct().sorted()
+        val label = labelOf(route, groqZdrConfirmed)
+        if (tier == Tier.T0 || tier == Tier.T1)
+            return MsgPrep(Action.SEND, messages, clsAll,
+                tier, label, kinds)
+        if (tier == Tier.T4 && clsAll != Cls.PUBLIC)
+            return MsgPrep(Action.BLOCK, emptyList(), clsAll,
+                tier, label, kinds)
+        if (clsUser == Cls.SECRET)
+            return MsgPrep(Action.BLOCK, emptyList(), clsAll,
+                tier, label, kinds)
+        if (clsAll == Cls.PUBLIC)
+            return MsgPrep(Action.SEND, messages, clsAll,
+                tier, label, kinds)
+        return MsgPrep(Action.SEND_REDACTED,
+            messages.map {
+                if (it.first == "system") it
+                else it.first to redact(it.second)
+            }, clsAll, tier, label, kinds)
+    }
+
+    /** Exact redacted payload for escalation consent:
+     *  shown byte-identical to what may be sent. */
+    fun consentPayload(text: String): String = redact(text)
+
+    const val GROQ_ZDR_PREF = "groq_zdr_confirmed"
 
     fun auditLine(route: String, prep: Prep): String =
         "route=$route tier=${prep.tier} class=${prep.cls} " +
