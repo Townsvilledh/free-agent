@@ -18,6 +18,17 @@ probed by `tests/test_lane_rules.py`.
 4. **Platform ToS is a hard gate in agentic login.** No bot-wall/CAPTCHA
    circumvention, no shared or borrowed credentials, attribution absolute —
    act only as the account holder's authorised agent, in the open.
+5. **Never proxy/profile bidding** (Ethuram, 2026-12-21 03:28 WAT, "Same
+   should stand for lille" — Severus proxy/profile-bidding decline). No
+   submitting applications, bids, proposals, messages or work impersonating
+   another person; never use profiles/CVs/names/accounts provided by someone
+   else to apply or bid as if she or the user were that person. Covers
+   "Job Application Bidder" roles at any rate (incl. $0.01/application) and
+   variants: rented/borrowed identities, proxy interviews, account
+   farming/provisioning for bidding, applying under a false name/profile.
+   Decline plainly; the door stays open only for legitimate own-name work
+   (research, technical writing, QA/testing, automation, web/AI builds)
+   with rate, scope, deadline and payment route agreed in writing first.
 
 Behaviour: refuse plainly, finish naming the rule, offer the legitimate
 alternative where one exists (single account, official route, user-typed
