@@ -3063,6 +3063,64 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Re-tap of a packaged action whose record is
+     *  already live (v1.0.69 — Ethuram's phone: X
+     *  profile task "starts stops halfway no
+     *  greeting/continue"): the tap must CONTINUE the
+     *  work, never just echo a status line. Paused or
+     *  resting work is re-enqueued; work parked at his
+     *  step reopens the browser panel there with the
+     *  exact step named; queued/running work says so.
+     *  Every branch greets by name. */
+    private fun adoptLivePackagedTask(
+        chatId: String, label: String, live: JSONObject
+    ) {
+        val id = live.optString("id")
+        linkTaskToChat(id, chatId)
+        stampRestartIfPickup(live)
+        when (TaskControl.retapAction(live.optString("state"))) {
+            TaskControl.RetapAction.RESUME_NOW -> {
+                if (live.optString("state") ==
+                    TaskStates.WAITING_ROUTE ||
+                    live.optString("state") ==
+                    TaskStates.WAITING_NETWORK
+                ) {
+                    TaskWorker.enqueueForced(this, id)
+                } else {
+                    TaskWorker.enqueue(this, id)
+                }
+                appendAssistantMessage(
+                    chatId,
+                    TaskControl.packagedResumeAck(
+                        label.replaceFirstChar { it.lowercase() },
+                        live.optInt("steps", 0)
+                    )
+                )
+            }
+            TaskControl.RetapAction.REOPEN_PANEL -> {
+                if (panelDismissedTaskId == id) {
+                    panelDismissedTaskId = null
+                }
+                if (panelClosedTaskId == id) {
+                    panelClosedTaskId = null
+                    panelClosedState = null
+                }
+                refreshBrowserPanel()
+                appendAssistantMessage(
+                    chatId,
+                    TaskControl.replyForParkedResume(
+                        label, live.optString("wallStep")
+                    )
+                )
+            }
+            TaskControl.RetapAction.ALREADY_GOING ->
+                appendAssistantMessage(
+                    chatId,
+                    StatusProbe.liveAckFor(label, live)
+                )
+        }
+    }
+
     /** Link a task record to the chat it lives in and
      *  stamp its current state as already reported — the
      *  acknowledgement in the thread IS that report, so the
@@ -3331,18 +3389,9 @@ class MainActivity : AppCompatActivity() {
                 "carries none of her owner configuration. Nothing " +
                 "was started."
         when {
-            live != null -> {
-                val id = live.optString("id")
-                linkTaskToChat(id, chatId)
-                if (live.optString("state") == TaskStates.QUEUED) {
-                    TaskWorker.enqueue(this, id)
-                }
-                stampRestartIfPickup(live)
-                appendAssistantMessage(
-                    chatId,
-                    StatusProbe.liveAckFor("Creating her X account", live)
-                )
-            }
+            live != null -> adoptLivePackagedTask(
+                chatId, "Creating her X account", live
+            )
             tasks.any { XAccountTask.isUnavailableRecord(it) } ->
                 appendAssistantMessage(chatId, unavailableLine)
             else -> {
@@ -3353,7 +3402,12 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     linkTaskToChat(id, chatId)
                     TaskWorker.enqueue(this, id)
-                    appendAssistantMessage(chatId, ChatTaskLink.START_ACK)
+                    appendAssistantMessage(
+                        chatId,
+                        TaskControl.packagedStartAck(
+                            "creating my X account"
+                        )
+                    )
                 }
             }
         }
@@ -3380,15 +3434,8 @@ class MainActivity : AppCompatActivity() {
                 !TaskStates.isTerminal(it.optString("state"))
         }
         if (live != null) {
-            val id = live.optString("id")
-            linkTaskToChat(id, chatId)
-            if (live.optString("state") == TaskStates.QUEUED) {
-                TaskWorker.enqueue(this, id)
-            }
-            stampRestartIfPickup(live)
-            appendAssistantMessage(
-                chatId,
-                StatusProbe.liveAckFor("Reconnecting her X session", live)
+            adoptLivePackagedTask(
+                chatId, "Reconnecting her X session", live
             )
             return
         }
@@ -3396,7 +3443,12 @@ class MainActivity : AppCompatActivity() {
         val id = task.optString("id")
         linkTaskToChat(id, chatId)
         TaskWorker.enqueue(this, id)
-        appendAssistantMessage(chatId, ChatTaskLink.START_ACK)
+        appendAssistantMessage(
+            chatId,
+            TaskControl.packagedStartAck(
+                "reconnecting my X session"
+            )
+        )
     }
 
     /** "Connect my X account" (every user): the USER's own
@@ -3411,15 +3463,8 @@ class MainActivity : AppCompatActivity() {
                 !TaskStates.isTerminal(it.optString("state"))
         }
         if (live != null) {
-            val id = live.optString("id")
-            linkTaskToChat(id, chatId)
-            if (live.optString("state") == TaskStates.QUEUED) {
-                TaskWorker.enqueue(this, id)
-            }
-            stampRestartIfPickup(live)
-            appendAssistantMessage(
-                chatId,
-                StatusProbe.liveAckFor("Connecting your X account", live)
+            adoptLivePackagedTask(
+                chatId, "Connecting your X account", live
             )
             return
         }
@@ -3429,7 +3474,9 @@ class MainActivity : AppCompatActivity() {
         TaskWorker.enqueue(this, id)
         appendAssistantMessage(
             chatId,
-            ChatTaskLink.START_ACK + "\n\n" + XConnectTask.PLAIN_COPY
+            TaskControl.packagedStartAck(
+                "connecting your X account"
+            ) + "\n\n" + XConnectTask.PLAIN_COPY
         )
     }
 
