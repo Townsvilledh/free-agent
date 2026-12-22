@@ -121,7 +121,8 @@ object PlanAct {
         "approve", "approved", "approve it", "approve the plan",
         "approve send", "go ahead", "go ahead please",
         "yes go ahead", "yes, go ahead", "proceed", "do it",
-        "yes do it", "send it", "yes send it"
+        "yes do it", "send it", "yes send it",
+        "yes", "run it", "start", "start it", "ok go"
     )
 
     fun isApprovalMessage(text: String): Boolean {
@@ -145,8 +146,8 @@ object PlanAct {
                     "anything else and nothing is sent " +
                     "or deleted."
             else ->
-                "Plan ready — she has laid out the work and is " +
-                    "waiting for your word. Say \"approve\" here " +
+                "Plan ready — waiting for your word, not running " +
+                    "yet. Say \"approve\" (or \"yes\") here " +
                     "and she carries it out."
         }
 }

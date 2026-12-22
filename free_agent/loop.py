@@ -5029,7 +5029,7 @@ def _number_demanded(task_text):
     # demand still stands.
     return bool(re.search(
         r"\b(?:prices?|how many|how much|count|counts|"
-        r"total|amount|figure|figures|numbers?)\b", low))
+        r"total|amount|figure|figures|numbers?|minimum)\b", low))
 
 
 def _date_demanded(task_text):
@@ -5676,12 +5676,25 @@ def degenerate_finish(state, summary, outputs, guarded=False):
             and re.search(
                 r"\bno (?:figure|value|deadline|price) "
                 r"is claimed\b", summary, re.I))
+        # (v1.0.68, phone 22 Dec) Honest no-figure close:
+        # plainly could-not-verify + what was checked is a
+        # real answer; bouncing it twice parked the task.
+        low_sum = summary.lower()
+        honest_no_figure = (
+            any(x in low_sum for x in (
+                "could not verify", "couldn't verify",
+                "could not confirm", "no live figure",
+                "no live quote"))
+            and any(x in low_sum for x in (
+                "checked", "tried", "source")))
         if not asserted and not claimed \
-                and not honest_coverage:
+                and not honest_coverage and not honest_no_figure:
             if _number_demanded(state.get("task_text") or ""):
                 return ("the task asks for a figure and the summary "
-                        "states none — report the figure the work "
-                        "produced")
+                        "states none — fetch the figure live with "
+                        "a tool and report it with its source, or "
+                        "state plainly that it could not be "
+                        "verified and what you checked")
             if _date_demanded(state.get("task_text") or ""):
                 return ("the task asks for a date or time and the "
                         "summary states none — report the date or "

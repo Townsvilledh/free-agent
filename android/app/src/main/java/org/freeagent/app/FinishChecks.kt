@@ -1490,10 +1490,28 @@ object FinishChecks {
                         "and claims no produced output — report " +
                         "the value your tools computed"
                 }
-                if (numberDemanded(taskText)) {
+                // Honest no-figure close (v1.0.68, phone
+                // 22 Dec): a summary that plainly says the
+                // figure could not be verified live, and
+                // names what was checked, is a real answer
+                // — bouncing it twice parked the task
+                // instead of reporting the blocker.
+                val lowSum = summary.lowercase()
+                val honestNoFigure =
+                    ("could not verify" in lowSum ||
+                        "couldn't verify" in lowSum ||
+                        "could not confirm" in lowSum ||
+                        "no live figure" in lowSum ||
+                        "no live quote" in lowSum) &&
+                        ("checked" in lowSum ||
+                            "tried" in lowSum ||
+                            "source" in lowSum)
+                if (numberDemanded(taskText) && !honestNoFigure) {
                     return "the task asks for a figure and the " +
-                        "summary states none — report the figure " +
-                        "the work produced"
+                        "summary states none — fetch the figure " +
+                        "live with a tool and report it with its " +
+                        "source, or state plainly that it could " +
+                        "not be verified and what you checked"
                 }
                 if (dateDemanded(taskText)) {
                     return "the task asks for a date or time and " +
@@ -1649,7 +1667,8 @@ object FinishChecks {
         val low = taskText.lowercase()
         return listOf(
             "price", "how many", "how much", "count",
-            "total", "amount", "figure", "numbers"
+            "total", "amount", "figure", "numbers",
+            "minimum", "at least how"
         ).any { it in low }
     }
 

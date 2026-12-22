@@ -206,16 +206,23 @@
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_expand" />
-            <ImageButton
+            <!-- v1.0.68: takeover is a labelled button, not
+                 an icon only he had to guess (phone 22 Dec:
+                 "can't see what she's doing, take control"). -->
+            <Button
                 android:id="@+id/browserPanelAction"
-                android:layout_width="38dp"
+                android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/bg_icon_button"
                 android:contentDescription="Take over"
-                android:padding="8dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_takeover" />
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="Take over"
+                android:textAllCaps="false"
+                android:textColor="@color/lille_text_primary"
+                android:textSize="13sp" />
             <ImageButton
                 android:id="@+id/browserPanelClose"
                 android:layout_width="38dp"
@@ -239,6 +246,7 @@
             android:id="@+id/browserPanelContainer"
             android:layout_width="match_parent"
             android:layout_height="300dp"
+            android:background="#000000"
             android:layout_marginTop="8dp" />
     </LinearLayout>
 

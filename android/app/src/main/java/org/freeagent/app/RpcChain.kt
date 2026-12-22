@@ -79,7 +79,10 @@ object RpcChain {
      *  the ERC-20 balanceOf shape. */
     fun parseUint256Word(hexData: String): BigInteger? {
         val t = hexData.trim()
-        if (!t.startsWith("0x") || t.length != 66) return null
+        // Some endpoints trim leading zero bytes (a zero
+        // WETH balance answering "0x0"); the value is
+        // still exact, so accept 1-64 hex digits.
+        if (!t.startsWith("0x") || t.length !in 3..66) return null
         return try {
             BigInteger(t.substring(2), 16)
         } catch (e: Exception) {

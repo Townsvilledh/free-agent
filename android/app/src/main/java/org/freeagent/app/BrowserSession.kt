@@ -319,6 +319,12 @@ object BrowserSession {
         }
         val created = onMain {
             val wv = WebView(context.applicationContext)
+            // v1.0.68 (phone 22 Dec, white/black flashing):
+            // a fresh WebView blanks WHITE on every load
+            // inside Lille's black panel — page dark, load
+            // white, page dark. Paint the blank black so
+            // loads read as the app, not a strobe.
+            wv.setBackgroundColor(android.graphics.Color.BLACK)
             if (multiProfileSupported()) {
                 WebViewCompat.setProfile(wv, wanted)
             }

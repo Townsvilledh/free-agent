@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var browserPanelContainer: FrameLayout
     private lateinit var browserPanelWaiting: TextView
     private lateinit var browserPanelExpand: ImageButton
-    private lateinit var browserPanelAction: ImageButton
+    private lateinit var browserPanelAction: Button
     private lateinit var browserPanelClose: ImageButton
     private lateinit var browserChip: TextView
     private var panelState: BrowserPanel.State = BrowserPanel.State.HIDDEN
@@ -3572,14 +3572,37 @@ class MainActivity : AppCompatActivity() {
                 // description (BrowserPanel's pinned labels).
                 browserPanelAction.visibility = View.VISIBLE
                 if (state == BrowserPanel.State.WATCH) {
-                    browserPanelAction.setImageResource(R.drawable.ic_takeover)
+                    browserPanelAction.text = BrowserPanel.TAKE_OVER_LABEL
                     browserPanelAction.contentDescription =
                         BrowserPanel.TAKE_OVER_LABEL
                 } else {
-                    browserPanelAction.setImageResource(R.drawable.ic_handback)
+                    browserPanelAction.text = BrowserPanel.HAND_BACK_LABEL
                     browserPanelAction.contentDescription =
                         BrowserPanel.HAND_BACK_LABEL
                 }
+                // Visible feedback (v1.0.68): one plain line
+                // naming where she is and what state the
+                // work is in — never a silent flashing panel.
+                val host = panelTaskId?.let {
+                    BrowserSession.currentUrl(it)
+                }?.substringAfter("://")?.substringBefore("/")
+                    ?.takeIf { it.isNotEmpty() }
+                browserPanelWaiting.text = when (state) {
+                    BrowserPanel.State.PARKED ->
+                        "Waiting for your step" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — do it here, then tap Done — hand back."
+                    BrowserPanel.State.USER_HOLD ->
+                        "You're driving" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — Lille is paused; tap Done — hand back " +
+                            "and she continues."
+                    else ->
+                        "She's working" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — tap Take over to drive it yourself."
+                }
+                browserPanelWaiting.visibility = View.VISIBLE
                 if (browserPanelContainer.childCount == 0) {
                     BrowserSession.attachTo(
                         this, browserPanelContainer, panelTaskId
