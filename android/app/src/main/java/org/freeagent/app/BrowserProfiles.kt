@@ -53,4 +53,34 @@ object BrowserProfiles {
      *  binding enforces: a lane bound to one profile
      *  never serves the other without a fresh WebView. */
     fun sharesJar(a: String, b: String): Boolean = a == b
+
+    /**
+     * Which jar a UI attach (in-chat panel /
+     * BrowserActivity) must show for a lane (v1.0.70 —
+     * Ethuram's phone: her X profile task "goes back"
+     * and never completes). The attach runs on the UI
+     * thread, which never binds a profile, so it used
+     * to resolve to [USER] and DESTROY her lille-own
+     * WebView — wiping the signup page mid-flow, and
+     * wiping the parked human-check page before he
+     * could pass it; the worker then recreated a blank
+     * lille-own page and the flow restarted. An attach
+     * is a VIEW of the lane's page, never a profile
+     * switch: an existing WebView keeps its own jar;
+     * a fresh lane takes the task record's stamped jar.
+     * Without multi-profile support there is only the
+     * shared jar to show (the worker still parks the
+     * own-account flow honestly) — the panel must
+     * never throw on the UI thread.
+     */
+    fun attachProfile(
+        laneProfile: String,
+        laneHasWebView: Boolean,
+        recordProfile: String?,
+        multiProfileSupported: Boolean
+    ): String {
+        if (!multiProfileSupported) return USER
+        if (laneHasWebView) return forRecord(laneProfile)
+        return forRecord(recordProfile ?: laneProfile)
+    }
 }

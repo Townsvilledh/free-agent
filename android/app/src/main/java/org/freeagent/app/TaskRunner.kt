@@ -235,6 +235,25 @@ class TaskRunner(private val context: Context) {
         // onto a record the user already stopped.
         val entryState = task.optString("state")
         if (TaskStates.isTerminal(entryState)) return entryState
+        // HONEST RETRY AT THE DOOR (v1.0.70): a FAILED /
+        // NEEDS_RUNNER record reaching the runner was
+        // explicitly re-enqueued (his re-tap / resume
+        // word — no auto path enqueues these states).
+        // Requeue through QUEUED, the legal edge, before
+        // any export or RUNNING stamp: without this the
+        // RUNNING transition threw inside the worker
+        // and the record never moved again.
+        TaskStates.retryRequeue(entryState)?.let { requeue ->
+            store.update(id, requeue) {
+                it.remove("note")
+                EventLog.append(
+                    it, "retry_requeue",
+                    System.currentTimeMillis(),
+                    JSONObject().put("from", entryState)
+                )
+            }
+            task = store.get(id) ?: task
+        }
         val text = task.optString("text")
         val browserTask = isBrowserTask(task)
         // TOOL AVAILABILITY (v1.0.3, TaskTools): a general
@@ -2204,7 +2223,15 @@ class TaskRunner(private val context: Context) {
                 sawToolWork = true
             }
             if (browserToolsActive) {
-                lastChallenge = trackChallenge(name, observation, lastChallenge)
+                val freshRec = store.get(id) ?: task
+                lastChallenge = trackChallenge(
+                    name, observation, lastChallenge,
+                    ownMailboxCode =
+                        LilleXState.isCreationTask(freshRec) &&
+                            XCreationPhases.isOwnMailboxCode(
+                                freshRec, "code"
+                            )
+                )
                 if (UserHandoff.isHandoffObservation(observation)) {
                     // The handler recorded the cleaned step on
                     // the task record; read it back from the
@@ -2363,13 +2390,20 @@ class TaskRunner(private val context: Context) {
      *  switch is Lille working, not the wall disappearing. */
     private fun trackChallenge(
         tool: String, observation: String,
-        current: BrowserPerception.Challenge?
+        current: BrowserPerception.Challenge?,
+        ownMailboxCode: Boolean = false
     ): BrowserPerception.Challenge? {
         if (!tool.startsWith("browser_") && !tool.startsWith("x_")) {
             return current
         }
         val m = CHALLENGE_RE.find(observation)
         if (m != null) {
+            // v1.0.70: her own mailbox code (creation
+            // lane, address committed) is her work in
+            // EMAIL_VERIFY, never a park for Ethuram.
+            if (ownMailboxCode && m.groupValues[1] == "code") {
+                return null
+            }
             return BrowserPerception.Challenge(
                 m.groupValues[1], m.groupValues[2].take(200)
             )

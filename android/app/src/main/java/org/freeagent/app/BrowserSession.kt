@@ -287,8 +287,11 @@ object BrowserSession {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
-    private fun ensure(context: Context, lane: Lane): WebView {
-        val wanted = boundProfile()
+    private fun ensure(
+        context: Context, lane: Lane,
+        wantedProfile: String = boundProfile()
+    ): WebView {
+        val wanted = wantedProfile
         if (wanted == BrowserProfiles.LILLE_OWN &&
             !BrowserProfiles.canRunOwnAccountFlow(
                 multiProfileSupported())
@@ -709,10 +712,19 @@ object BrowserSession {
      *  can pass — the exact parked page. Main thread
      *  only (activity lifecycle). */
     fun attachTo(
-        context: Context, container: ViewGroup, taskId: String? = null
+        context: Context, container: ViewGroup, taskId: String? = null,
+        recordProfile: String? = null
     ) {
         val lane = laneForTask(taskId)
-        val wv = ensure(context, lane)
+        // v1.0.70: the attach is a view of the lane's
+        // page in ITS jar — never the UI thread's
+        // unbound USER default, which destroyed her
+        // lille-own page on every panel show.
+        val wanted = BrowserProfiles.attachProfile(
+            lane.profileId, lane.webView != null,
+            recordProfile, multiProfileSupported()
+        )
+        val wv = ensure(context, lane, wanted)
         (wv.parent as? ViewGroup)?.removeView(wv)
         container.addView(
             wv,

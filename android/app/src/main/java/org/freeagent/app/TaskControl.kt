@@ -543,7 +543,31 @@ object TaskControl {
         TaskStates.PARKED_AT_WALL -> RetapAction.REOPEN_PANEL
         TaskStates.QUEUED, TaskStates.RUNNING ->
             RetapAction.ALREADY_GOING
+        // FAILED / NEEDS_RUNNER included (v1.0.70):
+        // the tap is his explicit retry, and the
+        // runner's door requeues through QUEUED —
+        // before that, this enqueue threw inside the
+        // worker and the record never moved.
         else -> RetapAction.RESUME_NOW
+    }
+
+    /**
+     * The live record a packaged action re-adopts:
+     * the NEWEST non-terminal record carrying one of
+     * [titles] (v1.0.70). The callers used
+     * firstOrNull over the store's file order —
+     * oldest first — so one stale failed/paused
+     * record from an earlier attempt shadowed every
+     * newer run forever: each tap re-adopted the dead
+     * record and the fresh work never started.
+     */
+    fun newestLiveRecord(
+        tasks: List<JSONObject>, titles: Set<String>
+    ): JSONObject? = tasks.filter {
+        it.optString("title") in titles &&
+            !TaskStates.isTerminal(it.optString("state"))
+    }.maxByOrNull {
+        maxOf(it.optLong("createdAt"), it.optLong("updatedAt"))
     }
 
     /** The greeting when a packaged task starts fresh —

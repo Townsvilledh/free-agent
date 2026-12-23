@@ -407,6 +407,48 @@ class TaskWorker(context: Context, params: WorkerParameters) :
             enqueueDelayed(context, taskId, 0L)
         }
 
+        /**
+         * Re-tap of a record that CLAIMS queued/running
+         * (v1.0.70): verify WorkManager actually holds
+         * live work for it before answering "already
+         * under way". A worker that died on an uncaught
+         * throw (or a pending run replaced by a session
+         * pass) leaves the record queued/running with
+         * NO work behind it — every re-tap then echoed
+         * "already under way" forever and nothing moved.
+         * No live work → enqueue now and report the
+         * resume; live work → report already-going.
+         * Callbacks land on the main thread.
+         */
+        fun enqueueIfNoLiveWork(
+            context: Context, taskId: String,
+            onResumed: () -> Unit, onAlreadyGoing: () -> Unit
+        ) {
+            val appContext = context.applicationContext
+            val future = WorkManager.getInstance(appContext)
+                .getWorkInfosForUniqueWork(uniqueName(taskId))
+            future.addListener({
+                val live = try {
+                    future.get().any {
+                        it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                            it.state == androidx.work.WorkInfo.State.RUNNING ||
+                            it.state == androidx.work.WorkInfo.State.BLOCKED
+                    }
+                } catch (e: Exception) {
+                    // Unreadable work state: never claim
+                    // already-going on no evidence.
+                    false
+                }
+                if (live) {
+                    onAlreadyGoing()
+                } else {
+                    enqueue(appContext, taskId)
+                    onResumed()
+                }
+            }, androidx.core.content.ContextCompat
+                .getMainExecutor(appContext))
+        }
+
         /** Enqueue continuation after [delayMs] — the waiting
          *  state's own schedule, taken from the record's
          *  nextRetryAt. REPLACE policy means a fresh enqueue

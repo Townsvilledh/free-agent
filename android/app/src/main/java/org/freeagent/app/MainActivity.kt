@@ -3114,9 +3114,29 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             TaskControl.RetapAction.ALREADY_GOING ->
-                appendAssistantMessage(
-                    chatId,
-                    StatusProbe.liveAckFor(label, live)
+                // v1.0.70: queued/running on the record is
+                // a claim, not proof — a dead worker
+                // leaves that claim with no work behind
+                // it. Verify, and resume if it's a zombie.
+                TaskWorker.enqueueIfNoLiveWork(
+                    this, id,
+                    onResumed = {
+                        appendAssistantMessage(
+                            chatId,
+                            TaskControl.packagedResumeAck(
+                                label.replaceFirstChar {
+                                    it.lowercase()
+                                },
+                                live.optInt("steps", 0)
+                            )
+                        )
+                    },
+                    onAlreadyGoing = {
+                        appendAssistantMessage(
+                            chatId,
+                            StatusProbe.liveAckFor(label, live)
+                        )
+                    }
                 )
         }
     }
@@ -3380,10 +3400,13 @@ class MainActivity : AppCompatActivity() {
         val chatId = activeChatId
         val store = TaskStore(this)
         val tasks = store.all()
-        val live = tasks.firstOrNull {
-            LilleXState.isCreationTask(it) &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        // A hollow-build stub is not live work: it must
+        // neither be re-adopted nor block a build that
+        // now carries her kit (v1.0.70).
+        val live = TaskControl.newestLiveRecord(
+            tasks.filter { !XAccountTask.isUnavailableRecord(it) },
+            setOf(XAccountTask.TITLE, XAccountTask.LEGACY_TITLE)
+        )
         val unavailableLine =
             "Her X account can't be created from this build — it " +
                 "carries none of her owner configuration. Nothing " +
@@ -3392,7 +3415,7 @@ class MainActivity : AppCompatActivity() {
             live != null -> adoptLivePackagedTask(
                 chatId, "Creating her X account", live
             )
-            tasks.any { XAccountTask.isUnavailableRecord(it) } ->
+            !XIdentityKit.fromBuildConfig().isPresent() ->
                 appendAssistantMessage(chatId, unavailableLine)
             else -> {
                 val task = XAccountTask.create(this)
@@ -3429,10 +3452,9 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
-        val live = store.all().firstOrNull {
-            it.optString("title") == XAccountTask.CONNECT_TITLE &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        val live = TaskControl.newestLiveRecord(
+            store.all(), setOf(XAccountTask.CONNECT_TITLE)
+        )
         if (live != null) {
             adoptLivePackagedTask(
                 chatId, "Reconnecting her X session", live
@@ -3458,10 +3480,9 @@ class MainActivity : AppCompatActivity() {
     private fun startXConnectInChat() {
         val chatId = activeChatId
         val store = TaskStore(this)
-        val live = store.all().firstOrNull {
-            it.optString("title") == XConnectTask.TITLE &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        val live = TaskControl.newestLiveRecord(
+            store.all(), setOf(XConnectTask.TITLE)
+        )
         if (live != null) {
             adoptLivePackagedTask(
                 chatId, "Connecting your X account", live
@@ -3652,7 +3673,8 @@ class MainActivity : AppCompatActivity() {
                 browserPanelWaiting.visibility = View.VISIBLE
                 if (browserPanelContainer.childCount == 0) {
                     BrowserSession.attachTo(
-                        this, browserPanelContainer, panelTaskId
+                        this, browserPanelContainer, panelTaskId,
+                        task?.optString(BrowserProfiles.FIELD)
                     )
                 }
             }

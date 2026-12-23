@@ -39,14 +39,26 @@ object TaskStates {
     )
 
     private val TRANSITIONS: Map<String, Set<String>> = mapOf(
-        QUEUED to setOf(RUNNING, CANCELLED, PAUSED),
+        // NEEDS_RUNNER is a routing verdict the runner
+        // reaches at its door, BEFORE the RUNNING stamp
+        // (host-lane / code-export) — reachable from
+        // every state a record can be enqueued in.
+        // v1.0.70: it was RUNNING-only, so exporting a
+        // queued/paused/waiting record threw an illegal
+        // transition inside the worker and left the
+        // record a zombie in its entry state.
+        QUEUED to setOf(RUNNING, CANCELLED, PAUSED, NEEDS_RUNNER),
         RUNNING to setOf(
             WAITING_NETWORK, WAITING_ROUTE, PAUSED, FAILED,
             COMPLETED, CANCELLED, NEEDS_RUNNER, PARKED_AT_WALL
         ),
-        WAITING_NETWORK to setOf(RUNNING, PAUSED, CANCELLED),
-        WAITING_ROUTE to setOf(RUNNING, PAUSED, CANCELLED),
-        PAUSED to setOf(QUEUED, RUNNING, CANCELLED),
+        WAITING_NETWORK to setOf(
+            RUNNING, PAUSED, CANCELLED, NEEDS_RUNNER
+        ),
+        WAITING_ROUTE to setOf(
+            RUNNING, PAUSED, CANCELLED, NEEDS_RUNNER
+        ),
+        PAUSED to setOf(QUEUED, RUNNING, CANCELLED, NEEDS_RUNNER),
         FAILED to setOf(QUEUED),               // honest retry is allowed
         // v1.0.8: COMPLETED is terminal for the WORK, but
         // the finish-gate AUDIT may reopen a packaged
@@ -64,6 +76,30 @@ object TaskStates {
 
     fun canTransition(from: String, to: String): Boolean =
         TRANSITIONS[from]?.contains(to) == true
+
+    /**
+     * The requeue a runner pass must perform at its
+     * door before the RUNNING stamp, or null when the
+     * entry state runs directly (v1.0.70). FAILED and
+     * NEEDS_RUNNER have no direct edge to RUNNING —
+     * honest retry goes through QUEUED — but nothing
+     * performed that step, so re-tapping a failed
+     * packaged task enqueued a pass that threw
+     * "illegal task transition failed -> running"
+     * inside the worker: the greeting said "picking
+     * it back up" and nothing ever moved again.
+     * Only an explicit enqueue (his tap / resume word)
+     * reaches the runner in these states — the
+     * watchdog and boot recovery never enqueue them —
+     * so requeueing here is his retry, never an
+     * auto-resume.
+     */
+    fun retryRequeue(state: String): String? =
+        if (state == FAILED || state == NEEDS_RUNNER) {
+            QUEUED
+        } else {
+            null
+        }
 
     fun isTerminal(state: String): Boolean =
         state == COMPLETED || state == CANCELLED

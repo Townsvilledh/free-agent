@@ -152,8 +152,8 @@ class NativeLaneDispatchTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v154(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 92", gradle)
-        self.assertIn('versionName "1.0.69"', gradle)
+        self.assertIn("versionCode 93", gradle)
+        self.assertIn('versionName "1.0.70"', gradle)
 
 
 if __name__ == "__main__":

@@ -64,7 +64,10 @@ class BrowserActivity : AppCompatActivity() {
             pickFile.launch(arrayOf("*/*"))
         }
         val container = findViewById<ViewGroup>(R.id.browserContainer)
-        BrowserSession.attachTo(this, container, taskId)
+        BrowserSession.attachTo(
+            this, container, taskId,
+            task?.optString(BrowserProfiles.FIELD)
+        )
 
         findViewById<Button>(R.id.handBackButton).setOnClickListener {
             handBack()
