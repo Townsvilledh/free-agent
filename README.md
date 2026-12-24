@@ -58,7 +58,7 @@ like the money — that rule is the design, not a bug.
 | APK build | GitHub Actions on the public repo (`.github/workflows/build-apk.yml`) | $0 |
 | Hosting | **$0 layered stack — see HOSTING.md**: phone is the host (Layer 0) + GitHub Actions scheduled non-private jobs (Layer 1) + Cloudflare Workers relay (Layer 2) | $0 |
 | Hosting (optional upgrade) | Oracle Cloud Always Free (Layer 3) — only if its signup card check can be passed | $0 |
-| Memory / scheduler / tools | This repo (Python core, MIT) + WorkManager on-device | $0 |
+| Memory / scheduler / tools | This repo (Python core, AGPL-3.0-or-later) + WorkManager on-device | $0 |
 
 ## Honest limits
 - The keyless anonymous tier is **slow by design**: ~1 request at a time,
