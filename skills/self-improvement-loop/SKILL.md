@@ -1,0 +1,3 @@
+# self-improvement-loop
+
+Failed attempt becomes a lesson, never a repeat: record task class, failure mode, fix and evidence in the lesson ledger with secrets and personal data stripped by the privacy plumbing before anything is stored or sent. A candidate skill is drafted from the lesson, passes the licence/safety scanner, and activates only after it improves results on held-out phrasings it was not written from. Every activation is user-visible in a changelog with one-tap revert. Lessons sync as redacted files, never raw transcripts. Study passes run idle-time with battery and data caps; a lesson that does not improve a held-out test is dropped plainly, not kept for pride.

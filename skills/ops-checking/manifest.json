@@ -1,0 +1,6 @@
+{
+  "name": "ops-checking",
+  "licence": "own-work",
+  "triggers": ["ops check", "health check", "stuck task", "error queue", "self-report", "monitor"],
+  "version": "1.0.0"
+}

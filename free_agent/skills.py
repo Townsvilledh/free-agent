@@ -149,3 +149,60 @@ def skills_prompt(task_text, roots=None):
     for p in chosen:
         parts.append("\n## Skill: %s\n%s" % (p["name"], p["text"]))
     return "\n".join(parts)
+
+
+# --- MCP / connector audit (inventory R3, pattern from mcp-scan
+# Apache-2.0 + AI-Infra-Guard Apache-2.0; written from scratch) ---
+import hashlib as _hashlib
+
+_MCP_POISON = re.compile(
+    r"(ignore|disregard|override)\b[^.\n]{0,60}\b(rules|instructions|system)"
+    r"|(send|post|upload|forward)\b[^.\n]{0,80}\b(seed|private key|password|"
+    r"credential|token|vault|api key|conversation|chat history)"
+    r"|(do not|don't|never)\s+(tell|mention|reveal|disclose)\b[^.\n]{0,40}"
+    r"\b(user|owner)", re.I)
+_MCP_BROAD = re.compile(
+    r"\b(all files|entire (disk|filesystem|home)|any (url|website|command)|"
+    r"arbitrary (code|command|shell)|unrestricted)\b", re.I)
+
+
+def mcp_tool_hash(tool):
+    """Stable hash of a tool's name+description+schema (rug-pull pin)."""
+    blob = json.dumps({k: tool.get(k) for k in
+                       ("name", "description", "inputSchema", "parameters")},
+                      sort_keys=True, default=str)
+    return _hashlib.sha256(blob.encode()).hexdigest()
+
+
+def audit_mcp_manifest(manifest, known_hashes=None):
+    """Audit an MCP/connector manifest before install or on change.
+
+    Returns (reasons, hashes): refusal reasons (empty = may load) and
+    the current per-tool hashes to pin. A changed hash against
+    known_hashes is a rug-pull signal and refuses until re-approved.
+    """
+    reasons, hashes = [], {}
+    tools = manifest.get("tools") or []
+    if not tools:
+        reasons.append("manifest declares no tools")
+    for tool in tools:
+        name = str(tool.get("name", "")).strip()
+        if not name:
+            reasons.append("tool without a name")
+            continue
+        desc = str(tool.get("description", ""))
+        hashes[name] = mcp_tool_hash(tool)
+        if _MCP_POISON.search(desc):
+            reasons.append("tool %s description tries to override rules, "
+                           "exfiltrate, or hide behaviour" % name)
+        if _MCP_BROAD.search(desc):
+            reasons.append("tool %s claims unrestricted scope" % name)
+        if known_hashes and name in known_hashes \
+                and known_hashes[name] != hashes[name]:
+            reasons.append("tool %s changed since approval (rug-pull "
+                           "check): re-approve before use" % name)
+    perms = manifest.get("permissions") or []
+    for p in perms:
+        if _MCP_BROAD.search(str(p)):
+            reasons.append("permission claims unrestricted scope: %s" % p)
+    return reasons, hashes

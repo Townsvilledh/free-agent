@@ -1,0 +1,6 @@
+{
+  "name": "red-team-audit-roles",
+  "licence": "own-work",
+  "triggers": ["red team", "red-team", "audit mode", "security review", "threat model"],
+  "version": "1.0.0"
+}
