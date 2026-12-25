@@ -1,0 +1,13 @@
+{
+  "name": "security-self-audit",
+  "licence": "own-work",
+  "triggers": [
+    "red team",
+    "red-team",
+    "prompt injection",
+    "jailbreak",
+    "security review",
+    "threat model"
+  ],
+  "version": "1.0.0"
+}

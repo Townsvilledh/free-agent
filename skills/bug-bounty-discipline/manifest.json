@@ -1,0 +1,12 @@
+{
+  "name": "bug-bounty-discipline",
+  "licence": "own-work",
+  "triggers": [
+    "bug bounty",
+    "bounty",
+    "vulnerability report",
+    "security audit",
+    "pentest"
+  ],
+  "version": "1.0.0"
+}

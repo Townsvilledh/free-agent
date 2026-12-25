@@ -803,6 +803,11 @@ class TaskRunner(private val context: Context) {
             for (skill in skillStore.match(text)) {
                 parts.add(skillStore.render(skill))
             }
+            // Built-in skill packs (25 Dec): own-written,
+            // licence/safety-scanned, trigger-selected —
+            // Android mirror of free_agent/skills.py.
+            val builtin = BuiltinSkills.promptFor(text)
+            if (builtin.isNotBlank()) parts.add(builtin)
             if (plan != null && plan.browserDomains.isNotEmpty()) {
                 val cards = SiteCards(
                     stateStore.io(AgentStateStore.SECTION_CARDS)

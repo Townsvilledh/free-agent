@@ -1,0 +1,13 @@
+{
+  "name": "hackathon-entry",
+  "licence": "own-work",
+  "triggers": [
+    "hackathon",
+    "competition",
+    "grant",
+    "application",
+    "prize",
+    "contest"
+  ],
+  "version": "1.0.0"
+}

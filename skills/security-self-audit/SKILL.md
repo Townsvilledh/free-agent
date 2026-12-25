@@ -1,0 +1,3 @@
+# security-self-audit
+
+Audit your own product the way an attacker would, on systems you own or are authorised to test. Threat-model first: assets, trust boundaries, who can reach what. Probe the agent surface: prompt injection through pasted links/files, tool-call smuggling, credential leakage into logs/chat, approval-gate bypass, privacy routing downgrade. Every finding needs a reproduced case and a severity grounded in real impact, not scanner output. Fix, then re-run the same probe as a regression test. A clean scan is evidence about the probes you ran, never proof of safety — say which probes ran.

@@ -1,0 +1,4 @@
+# bug-bounty-discipline
+
+Authorised targets only: work solely on programs/targets with published scope or written permission. Scope allowlist first — list in-scope hosts/repos, auto-drop everything off-scope, read the program policy and exclusions verbatim before touching anything.
+Anti-duplicate discipline: search disclosed reports and known issues before hunting; a duplicate or slop report earns nothing and burns reputation. Self-verify every finding with a working proof-of-concept on your own test accounts; theoretical impact is informational and pays zero. Submit gate: live recorded evidence, affected version/commit, exact reproduction steps, real impact stated plainly. First valid report only — never spray variants. Prompt tricks last; scope, setup and verification move the valid rate, not clever prompts. Never test denial-of-service, social engineering, or third-party systems. Report in your own name only.

@@ -1,0 +1,13 @@
+{
+  "name": "file-type-safety",
+  "licence": "own-work",
+  "triggers": [
+    "file",
+    "attachment",
+    "upload",
+    "download",
+    "document",
+    "archive"
+  ],
+  "version": "1.0.0"
+}

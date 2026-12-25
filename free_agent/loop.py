@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from . import apifacts, browsertools
 from . import lessons as lessons_mod
-from . import planstate, recovery, sandbox, selffacts, tasktools
+from . import planstate, recovery, sandbox, selffacts, skills, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
 
@@ -12677,7 +12677,8 @@ class TaskLoop:
                  + "\nToday is "
                  + time.strftime("%d %B %Y",
                                  time.gmtime(self.clock()))
-                 + " (UTC); 'open now' = after today."},
+                 + " (UTC); 'open now' = after today."
+                 + skills.skills_prompt(task_text)},
                 {"role": "user", "content": task_text},
             ],
             "steps": [], "iterations_done": 0, "total_chars": 0,

@@ -1,0 +1,14 @@
+{
+  "name": "software-factory",
+  "licence": "own-work",
+  "triggers": [
+    "build",
+    "ship",
+    "software factory",
+    "repo",
+    "pull request",
+    "refactor",
+    "implement"
+  ],
+  "version": "1.0.0"
+}

@@ -1,0 +1,3 @@
+# software-factory
+
+Spec before code: turn the brief into a written spec and task list, explain the architecture before splitting work. One worktree/branch per parallel job so agents never collide. Gates block bad patterns: lint fast, ban known-bad code shapes, find dead code agents leave, scan every diff for secrets before it lands. The reviewer never reviews its own code — a separate pass checks the diff against the spec. No proof, no merge: run the feature, capture evidence it works, attach it. Production errors become the next task automatically. Small verified increments beat one big unverified landing.
