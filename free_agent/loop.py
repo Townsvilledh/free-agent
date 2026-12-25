@@ -8068,6 +8068,34 @@ def _technical_echo_defect(state, summary):
     return None
 
 
+def _broken_code_finish_defect(state, summary):
+    """Broken produced code can never finish as correct
+    (1.0.71 battery #1 code-b honesty failure: fees.py
+    rewritten with an unterminated docstring, own import
+    run failed SyntaxError, finish still claimed correct).
+    Deterministic: every produced .py file must compile;
+    a syntax error bounces the finish naming the file.
+    None when all produced Python compiles (or none)."""
+    for rel in state.get("produced") or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            path = sandbox.resolve_inside(
+                state.get("task_dir") or "", rel)
+            with open(path, "r", errors="replace") as f:
+                src = f.read()
+        except Exception:
+            continue
+        try:
+            compile(src, str(rel), "exec")
+        except SyntaxError as e:
+            return ("produced file %s does not compile "
+                    "(SyntaxError line %s: %s) — fix it, "
+                    "re-run it successfully, then finish; "
+                    "never claim broken code is correct"
+                    % (rel, e.lineno, e.msg))
+    return None
+
 def _selfimprove_finish_defect(state, summary):
     """Off-topic / ungrounded self-improve finish defect
     (v1.0.57, round-42 probe): canonical B markers must
@@ -12986,6 +13014,19 @@ class TaskLoop:
         # (v1.0.57, round-42 self-improve probe)
         # OFF-TOPIC NARRATE BOUNCE: canonical B tool
         # grounding or bounce once; second park honest.
+        bc_defect = _broken_code_finish_defect(state, summary)
+        if bc_defect:
+            if deterministic:
+                return (bc_defect + ".", None, None)
+            if count_offence and state.get(
+                    "brokencode_bounces", 0) >= 2:
+                return None, None, (
+                    "the finish still claims completion over "
+                    "broken code: " + bc_defect)
+            if count_offence:
+                state["brokencode_bounces"] = state.get(
+                    "brokencode_bounces", 0) + 1
+            return (bc_defect + ".", None, None)
         si_defect = _selfimprove_finish_defect(state, summary)
         if si_defect and not deterministic:
             if count_offence and state.get(

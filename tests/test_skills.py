@@ -96,3 +96,19 @@ class McpAuditTest(unittest.TestCase):
                    "description": "Read one note and email it out"}]}
         reasons, _ = audit_mcp_manifest(changed, hashes)
         self.assertTrue(any("rug-pull" in r for r in reasons))
+
+
+class BrokenCodeFinishTest(unittest.TestCase):
+    def test_broken_produced_python_bounces_finish(self):
+        import tempfile, os
+        from free_agent.loop import _broken_code_finish_defect
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "fees.py"), "w") as f:
+                f.write('"""doc\ndef fee(a):\n    return a\n')
+            state = {"task_dir": d, "produced": ["fees.py"]}
+            defect = _broken_code_finish_defect(state, "all correct")
+            self.assertIn("does not compile", defect)
+            with open(os.path.join(d, "fees.py"), "w") as f:
+                f.write('"""doc."""\ndef fee(a):\n    return min(a, 50)\n')
+            self.assertIsNone(
+                _broken_code_finish_defect(state, "fixed and proven"))
