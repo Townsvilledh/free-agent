@@ -1,0 +1,118 @@
+# video-motion
+
+How moving pictures actually get made, and the rules that keep motion
+coherent. Written from primary research (AnimateDiff, Wan 2.2, RIFE,
+classical animation principles); no code or text imported.
+
+## Why keyframe switching is not animation
+
+Showing key pose A, then key pose B, with nothing between, is a slide
+show. The eye reads motion from intermediate states: where the subject
+was a fraction of a second ago, how fast it was moving, and whether
+that velocity continues. A hard swap has no intermediate states, no
+velocity continuity, and identity/background jump in one step. It reads
+incoherent no matter how good each still is. Animation is the frames
+between the keys; keys only say where the action starts and ends.
+
+## How video diffusion works (know what you are directing)
+
+- Latent diffusion: a VAE compresses frames into a small latent grid;
+  a denoiser removes noise step by step in that compressed space, then
+  the VAE decodes back to pixels. Wan-class VAEs compress about 8x in
+  each spatial direction and 4x in time, so several pixel frames share
+  one latent frame — which is why frame counts come in 4n+1.
+- The whole clip is denoised together, never frame by frame. Frames
+  generated independently from one prompt are unrelated pictures;
+  coherence comes from layers that mix information across time at
+  every denoising step.
+- Temporal attention (AnimateDiff motion modules, inflated U-Nets):
+  spatial layers make each frame look right; added temporal layers let
+  each position attend to the same position in other frames, learning
+  how features evolve. Appearance and motion are separate jobs.
+- Diffusion transformers (Wan 2.2 DiT): the latent becomes space-time
+  tokens and full attention mixes space and time together; a 3D causal
+  VAE keeps the first frame special, so a still image is a one-frame
+  video in the same representation.
+- Conditioning pins the ends: image-to-video conditions on the first
+  frame; first-last-frame generation masks both ends as fixed and
+  generates the middle to connect them. The more real frames you pin
+  (keys, breakdowns), the less the model invents — and the less it
+  drifts.
+- Flicker and identity drift are what happens when temporal mixing is
+  weak or conditioning is loose: texture, face and background details
+  get re-invented per frame. Cure is stronger conditioning (pinned
+  frames, identity/reference lock, lower motion strength), not more
+  prompt adjectives.
+
+## Optical flow and interpolation
+
+Frame interpolation (RIFE and kin) estimates where each pixel moved
+between two frames — intermediate optical flow — then warps both
+frames toward the in-between time and fuses them. It manufactures real
+intermediate states from two real frames, at arbitrary timesteps.
+Use it to turn sparse keys into dense motion, and to raise frame rate.
+It fails on large jumps, occlusions and scene cuts: interpolate within
+a shot, never across a cut, and keep key spacing small enough that
+flow stays believable.
+
+## Classical motion craft (applies to every route)
+
+- Timing is how many frames an action takes; spacing is how far the
+  subject moves per frame. They are separate decisions. Timing carries
+  weight and mood; spacing carries speed.
+- Easing: real masses accelerate and decelerate. Cluster frames near
+  the keys, spread them mid-move (slow in, slow out). Even spacing
+  reads mechanical; a linear swap reads broken. Plan spacing on a
+  timing chart before generating.
+- Arcs: limbs rotate around joints, so hands, heads and feet travel in
+  curves. Straight-line paths between keys read robotic.
+- Anticipation: a small opposite move before the main action (crouch
+  before jump, draw back before throw). Follow-through and overlapping
+  action: loose parts (hair, cloth, tail) keep moving after the body
+  stops, each on offset timing; nothing stops all at once.
+- Squash and stretch with volume preserved shows mass and flexibility;
+  exaggeration scales with softness.
+- Keys are storytelling extremes; breakdowns between keys decide the
+  arc, the lead part and the weight; inbetweens fill the rest. Direct
+  in that order — never generate inbetweens before keys and breakdowns
+  are locked.
+- Frame rate: 24 fps is the film base; hand-drawn work often runs on
+  twos (12 drawings/sec) and switches to ones for fast action. Motion
+  blur (shutter smear along velocity) sells speed; sharp frames at low
+  rate strobe. Match rate and blur to the action, not habit.
+
+## Coherent-motion rules (apply on every video job)
+
+1. Every frame derives from the previous state. No frame is invented
+   from the prompt alone when a previous frame exists.
+2. Velocity and acceleration continue across frames and across shot
+   joins inside a scene; direction changes are eased, never instant,
+   unless the cut is deliberate and readable as a cut.
+3. Inbetweens always exist between keys: generated by the video model
+   with pinned ends, or interpolated by flow. A deliverable that swaps
+   stills is failed work — say so, do not ship it as animation.
+4. Identity lock per frame: face, wardrobe, world and stage checked
+   against the lock pack on sampled frames, not just the first.
+5. Background moves with parallax (near layers faster than far), and
+   camera motion is one continuous move per shot, eased at both ends.
+6. Timing locks to audio: beats, lyric syllables and mouth shapes are
+   placed on the frame grid before generation; generated audio is
+   stripped, real source audio muxed, words verified exact.
+7. Heavy generation is external compute (licence-allowlisted routes
+   only: Wan 2.2, RIFE, MuseTalk class tools); the phone directs,
+   assembles and QAs. No diffusion in the APK.
+
+## QA gates (all must pass; failure is reported, not hidden)
+
+- Smoothness: per-frame change stays in family — no single frame jump
+  several times the median step inside a shot.
+- Velocity continuity: step sizes change gradually; a spike-then-flat
+  pattern is a swap, not motion.
+- Flicker: mean brightness/texture must not oscillate frame to frame.
+- Identity drift: sampled frames stay recognisably the locked subject;
+  gradual drift and sudden replacement both fail.
+- Sync: mouth/action events land on their audio frames.
+Run the motion-QA check on the actual frame sequence and keep its
+verdict with the deliverable. If a gate fails, fix the cause
+(conditioning, spacing, interpolation) and regenerate — never argue
+with the measurement.

@@ -1,0 +1,6 @@
+{
+  "name": "trend-watch",
+  "licence": "own-work",
+  "triggers": ["trend", "monitor", "watch", "scout", "news", "what is happening", "radar"],
+  "version": "1.0.0"
+}

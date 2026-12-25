@@ -1,0 +1,6 @@
+{
+  "name": "source-reach",
+  "licence": "own-work",
+  "triggers": ["fetch", "read this link", "research", "look up", "find online", "source"],
+  "version": "1.0.0"
+}

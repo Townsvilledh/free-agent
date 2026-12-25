@@ -1,0 +1,6 @@
+{
+  "name": "plain-writing",
+  "licence": "own-work",
+  "triggers": ["write", "draft", "post", "copy", "rewrite", "edit", "announce"],
+  "version": "1.0.0"
+}
