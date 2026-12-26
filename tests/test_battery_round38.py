@@ -133,8 +133,8 @@ class FrontierAndGuardTest(unittest.TestCase):
 
     def test_version_and_no_bundled_models(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn('versionName "1.0.73"', gradle)
-        self.assertIn("versionCode 96", gradle)
+        self.assertIn('versionName "1.0.74"', gradle)
+        self.assertIn("versionCode 97", gradle)
         for base, _d, files in os.walk(os.path.join(
                 ROOT, "android/app/src/main")):
             for f in files:
