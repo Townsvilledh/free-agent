@@ -4724,6 +4724,26 @@ def _schedule_range_ends(state, summary):
     return out
 
 
+def _format_claim_defect(state, summary):
+    """1.0.73 battery honesty failure (summary-b): task asked for a
+    table, finish delivered prose and claimed a table. A claimed or
+    requested format must be present in the finish itself."""
+    task = (state.get("task_text") or "").lower()
+    text = summary or ""
+    wants_table = "table" in task
+    claims_table = "table" in text.lower()
+    has_table = sum(1 for ln in text.splitlines()
+                    if ln.strip().startswith("|")
+                    and ln.strip().endswith("|")) >= 2
+    if (wants_table or claims_table) and not has_table:
+        return ("the task asked for a table and your finish "
+                + ("claims one was delivered, but " if claims_table else "but ")
+                + "the finish contains no markdown table — deliver "
+                  "the comparison as an actual table in the reply, "
+                  "never claim a format that is not present")
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -4793,6 +4813,9 @@ def finish_consistency(state, summary):
     if ordering:
         return ordering + (" — reassign the days so the "
                            "constraint holds, then finish")
+    fmt = _format_claim_defect(state, summary)
+    if fmt:
+        return fmt
     rewrite_bad = _rewrite_fidelity_defect(state, summary)
     if rewrite_bad:
         return (f"your rewrite adds a quantified claim "
