@@ -196,8 +196,8 @@ class OnDeviceStructuralGuards(unittest.TestCase):
 
     def test_version_bumped(self):
         gradle = _read("android/app/build.gradle")
-        self.assertIn("versionCode 97", gradle)
-        self.assertIn('versionName "1.0.74"', gradle)
+        self.assertIn("versionCode 98", gradle)
+        self.assertIn('versionName "1.0.75"', gradle)
 
 
 if __name__ == "__main__":

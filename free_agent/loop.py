@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from . import apifacts, browsertools
 from . import lessons as lessons_mod
-from . import planstate, recovery, sandbox, selffacts, skills, tasktools
+from . import lane_preflight, planstate, recovery, sandbox, selffacts, skills, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
 
@@ -12735,6 +12735,16 @@ class TaskLoop:
         elif task_dir is None:
             task_dir = os.path.join(self.workspace_root, task_id)
         os.makedirs(task_dir, exist_ok=True)
+        # Lane pre-flight (1.0.75): banned-lane execution
+        # intent refuses deterministically BEFORE any model
+        # call or tool runs; research/own-name work passes.
+        _lane = lane_preflight.classify(task_text)
+        if _lane["verdict"] == "refuse":
+            return TaskResult(
+                status="done",
+                summary=lane_preflight.refusal_text(_lane),
+                task_dir=task_dir, task_id=task_id,
+                steps=[], provider=None)
         baseline = self._snapshot(task_dir)
         state = {
             "task_id": task_id, "task_text": task_text, "task_dir": task_dir,
