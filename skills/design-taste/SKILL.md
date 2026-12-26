@@ -1,0 +1,3 @@
+# design-taste
+
+Design quality is the quality of examples you work from: study strong references before drawing, never default to generic AI layout. Compact, slick, glossy, current; no walls of text, no vibe-coded sameness. True-black canvas, one accent used with discipline, real brand assets only — never substitute or approximate an approved logo. First screen carries the whole offer without scrolling. Motion earns its place: press/micro/enter timings short, celebration only on verified completion. Check the live page as the user sees it, on a small phone, before calling it done. Licence-check any component, shader or template before it ships in a product; paid/pro libraries are reference only unless licensed.

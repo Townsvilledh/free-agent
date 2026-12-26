@@ -153,9 +153,10 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(result["completion"]["queued"])
 
     def test_all_providers_failed_exception_is_starved_not_crash(self):
-        # 400s demote nothing and cool nothing: the walk raises
-        # AllProvidersFailed. The probe reports starvation, it does
-        # not crash.
+        # (v1.0.23, battery fix 8) 400s demote like other
+        # request-shape failures: the walk returns a queued
+        # result with the routes cooling, and the probe
+        # reports starvation — it does not crash.
         replies = {
             "groq": (400, None, None),
             "keyless-pollinations": (400, None, None),
@@ -165,6 +166,8 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["verdict"], "ROUTE_STARVED")
         self.assertIn("ROUTE_STARVED groq", text)
+        self.assertTrue(result["completion"]["queued"])
+        self.assertIn("groq", result["completion"]["cooling_until"])
 
     def test_no_key_gives_route_error_exit_2(self):
         cfg = stub_config()

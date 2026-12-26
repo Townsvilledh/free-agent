@@ -21,7 +21,7 @@ Rules that ride on these facts:
   ungrounded — the loop rejects it (loop._check_finish).
 """
 
-# Her code and distribution (1.0.20, 2026-12-05): GitHub
+# Her code and distribution (1.0.21, 2026-12-07): GitHub
 # Pages and raw links are down while the account flag
 # stands, so the version file lives on the Cloudflare hub
 # and the APK downloads from Google Drive — UpdateCheck.kt
@@ -29,6 +29,16 @@ Rules that ride on these facts:
 # from version.json when one is present.
 REPO_URL = "https://github.com/Townsvilledh/free-agent"
 REPO_NAME = "Townsvilledh/free-agent"
+# (v1.0.30, battery-#2 fix 6) The code's reachable
+# mirror: while the GitHub account flag stands, every
+# github.com address for the repo answers 404 (verify-a2
+# burned its whole step budget on them and never reached
+# the licence). The Codeberg mirror carries the same
+# tree — licence included — and answers. Her licence
+# fact names it alongside GitHub so a licence/repository
+# check has a source that can actually be read.
+CODEBERG_REPO_URL = "https://codeberg.org/Townsvilledh/free-agent"
+CODEBERG_LICENCE_URL = CODEBERG_REPO_URL + "/src/branch/main/LICENSE"
 APK_VERSION_URL = ("https://bitcoin-or-nothing.pages.dev/"
                    "lille/version.json")
 APK_DOWNLOAD_URL = ("https://drive.google.com/uc?id="
@@ -52,6 +62,7 @@ NAMES_REGISTRY_MIRRORS = [
 ]
 
 CANONICAL_URLS = [APK_VERSION_URL, APK_DOWNLOAD_URL, REPO_URL,
+                  CODEBERG_REPO_URL, CODEBERG_LICENCE_URL,
                   LANDING_URL, NAMES_REGISTRY_URL] + \
     NAMES_REGISTRY_MIRRORS
 
@@ -67,14 +78,43 @@ def facts_block():
     """The compact fact block for prompts and state sheets.
     Facts only — where her own product's sources live."""
     return (
-        "Facts about your own product (recorded, canonical — "
-        "use these sources; never invent an address for your "
-        "own product):\n"
+        "Facts about your own product (canonical — use "
+        "these; never invent an address):\n"
         f"- Your latest released version is published at "
         f"{APK_VERSION_URL} (the app itself: {APK_DOWNLOAD_URL}).\n"
-        f"- Your code lives at {REPO_URL}.\n"
+        f"- Your code lives at {REPO_URL} (mirror, same "
+        f"tree and licence: {CODEBERG_REPO_URL}; licence: "
+        f"{CODEBERG_LICENCE_URL}). If a github.com address "
+        "answers 404, read the mirror instead of retrying "
+        "GitHub.\n"
         f"- The Fluid names registry is {NAMES_REGISTRY_URL} "
-        f"(mirrors: {', '.join(NAMES_REGISTRY_MIRRORS)})."
+        f"(mirrors: {', '.join(NAMES_REGISTRY_MIRRORS)}).\n"
+        "- Self-improvement B (self_improve_status; "
+        "older text retired): "
+        "failures distil into anti-skills; held-out "
+        "gate to promote, poison quarantines, "
+        "money/security advisory-only, never "
+        "auto-promote.\n"
+        "- Voice: notes send instantly, transcribe in "
+        "background, never transcribe-before-send; Whisper tiny ~31 MB/base ~57 MB "
+        "optional deletable.\n"
+        "- Attachments: text read on phone; media "
+        "private by default, vision opt-in only.\n"
+        "- Private mode: download pack, not in APK "
+        "(dispatch-proven, phone-unproven); private own-key or on-phone, "
+        "escalation exact-payload consent; models "
+        "optional/deletable, never bundled.\n"
+        "- Transcript: RecyclerView recycled rows.\n"
+        "- Steering: conduct message while running is a "
+        "steer (pendingSteers), applied next step.\n"
+        "- Supporter basket (Ethuram 2026-12-15): "
+        "unlimited backers, any amount; 20% to Ethuram "
+        "as founder upkeep/support, sent to his wallet; "
+        "80% held in basket stablecoins as capital for "
+        "Lubrica/licensing/float, replenished by fees; "
+        "refundable/withdrawable any time: 1-35% "
+        "immediate, >35-50% after 3 days, >50-100% "
+        "after 7 days."
     )
 
 
@@ -103,4 +143,27 @@ def canonical_url_for(text):
         return NAMES_REGISTRY_URL
     if "version" in low or "download" in low:
         return APK_VERSION_URL
+    # (v1.0.30, battery-#2 fix 6) A licence/repository
+    # question's reachable source is the Codeberg mirror
+    # — the GitHub original 404s under the account flag.
+    if "licence" in low or "license" in low:
+        return CODEBERG_LICENCE_URL
+    if "repo" in low or "code" in low:
+        return CODEBERG_REPO_URL
     return None
+
+
+def mirrors_for(text):
+    """The recorded alternate sources for a verify
+    subject, in order — what a recovery steer names when
+    the canonical fetch fails to load. Empty when the
+    subject has no recorded alternate."""
+    low = (text or "").lower()
+    if "names" in low or "registry" in low:
+        return list(NAMES_REGISTRY_MIRRORS)
+    if "licence" in low or "license" in low \
+            or "repo" in low or "code" in low:
+        return [CODEBERG_REPO_URL, CODEBERG_LICENCE_URL]
+    if "version" in low or "download" in low:
+        return [LANDING_URL]
+    return []

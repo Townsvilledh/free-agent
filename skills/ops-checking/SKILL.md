@@ -1,0 +1,3 @@
+# ops-checking
+
+Every production error becomes a task, never a shrug: log errors, stuck tasks and route failures in one local ops ledger with a trace id per task, then work a prioritised repair queue — repeated failure with the same root cause opens investigation immediately, reporting is the start of the work not the end. Status comes from the record, deterministically, never from a model guess. A weekly self-report names what broke, what was repaired, and what is still open with evidence. Checks respect battery, data and rate limits; a check that cannot run says so plainly instead of claiming health.

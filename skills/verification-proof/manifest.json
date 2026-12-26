@@ -1,0 +1,13 @@
+{
+  "name": "verification-proof",
+  "licence": "own-work",
+  "triggers": [
+    "verify",
+    "test",
+    "qa",
+    "check",
+    "prove",
+    "audit"
+  ],
+  "version": "1.0.0"
+}

@@ -44,42 +44,79 @@ class TaskWorker(context: Context, params: WorkerParameters) :
 
     override suspend fun doWork(): Result {
         val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
+        BrowserSession.installResourceProbe(applicationContext)
         // IDENTITY RE-CHECK mode (v1.0.9): a read-only
         // pass — the record's sign-in read runs to a
         // conclusion (or an explicit unreadable) WITHOUT
         // running the task: no state transitions, no
-        // un-parking, no reporter. It takes the browser
-        // lane's gate like any browser work; contention
-        // retries later, and the request stamp on the
-        // record survives until a read lands.
+        // un-parking, no reporter. IDENTITY-EXCLUSIVE
+        // (v1.0.39): lanes share one cookie store, so
+        // the read runs only when no other task holds a
+        // lane — never across another task's mid-sign-in
+        // page; contention retries later, and the
+        // request stamp on the record survives until a
+        // read lands.
         if (inputData.getString(KEY_MODE) == MODE_IDENTITY_RECHECK) {
-            TaskStore(applicationContext).get(taskId)
+            val rec = TaskStore(applicationContext).get(taskId)
                 ?: return Result.failure()
             watchdogPass(applicationContext, excluding = taskId)
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val profile = BrowserSession.effectiveProfile(
+                rec.optString(BrowserProfiles.FIELD))
+            val lane = TaskGate.shared
+                .acquireIdentityExclusive(taskId, profile)
+            if (lane == null) {
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                BrowserSession.syncPageStates()
+                return Result.retry()
+            }
+            BrowserSession.bindLane(lane)
+            BrowserSession.bindProfile(profile)
             try {
                 TaskRunner(applicationContext)
                     .runIdentityRecheck(taskId)
             } finally {
-                TaskGate.shared.release(taskId)
+                BrowserSession.bindProfile(null)
+                BrowserSession.bindLane(null)
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                BrowserSession.syncPageStates()
             }
             return Result.success()
         }
         // ACCOUNT-SESSION mode (v1.0.10): the spoken
         // session commands' execution ("log out of X",
-        // "switch to @…") — the scripted routines run
-        // under the browser gate like any browser work,
-        // and the pass lands its own deterministic line
-        // in the record's origin chat.
+        // "switch to @…") — IDENTITY-EXCLUSIVE
+        // (v1.0.39): an account is never switched under
+        // another task's running lane, and no new lane
+        // is handed out while the switch runs. The pass
+        // lands its own deterministic line in the
+        // record's origin chat.
         if (inputData.getString(KEY_MODE) == MODE_ACCOUNT_SESSION) {
-            TaskStore(applicationContext).get(taskId)
+            val rec = TaskStore(applicationContext).get(taskId)
                 ?: return Result.failure()
             watchdogPass(applicationContext, excluding = taskId)
             if (!TaskGate.shared.tryAcquire(taskId, true)) {
                 return Result.retry()
             }
+            val profile = BrowserSession.effectiveProfile(
+                rec.optString(BrowserProfiles.FIELD))
+            val lane = TaskGate.shared
+                .acquireIdentityExclusive(taskId, profile)
+            if (lane == null) {
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                BrowserSession.syncPageStates()
+                return Result.retry()
+            }
+            BrowserSession.bindLane(lane)
+            BrowserSession.bindProfile(profile)
             try {
                 TaskRunner(applicationContext).runAccountSession(
                     taskId,
@@ -88,17 +125,23 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                     inputData.getString(KEY_TARGET)
                 )
             } finally {
-                TaskGate.shared.release(taskId)
+                BrowserSession.bindProfile(null)
+                BrowserSession.bindLane(null)
+                TaskGate.shared.release(
+                    taskId, reserveLane = restsOnPage(rec)
+                )
+                BrowserSession.syncPageStates()
             }
             return Result.success()
         }
-        // Bounded concurrency (v1.0.1, TaskGate): at most
-        // two task runs progress at once, and the exclusive
-        // browser lane admits one browser run at a time. A
-        // denied run retries later WITHOUT touching the
-        // record — the task's state and checkpoint are
-        // exactly as they were, so serialisation on the
-        // lane never fails either task.
+        // Bounded concurrency (v1.0.39, TaskGate):
+        // admission never waits on a browser lane — a
+        // browser task is admitted lane or no lane, its
+        // non-browser steps proceed, and its browser
+        // steps take a free lane or queue honestly
+        // inside the run. A run denied admission (run
+        // slots full) retries later WITHOUT touching
+        // the record.
         val record = TaskStore(applicationContext).get(taskId)
             ?: return Result.failure()
         // Watchdog (v1.0.2): every worker pass also sweeps
@@ -112,10 +155,44 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         ) {
             return Result.retry()
         }
+        // Bind this run's browser lane when one is free
+        // (preferring the lane its record was stamped
+        // with — page affinity). No lane free is not a
+        // denial: the run proceeds unbound and the
+        // runner acquires at its first browser step.
+        if (TaskRunner.isBrowserTask(record)) {
+            val preferred = if (record.has(BROWSER_LANE_FIELD)) {
+                record.optInt(BROWSER_LANE_FIELD)
+            } else {
+                null
+            }
+            TaskGate.shared.acquireLane(
+                taskId, preferred,
+                BrowserSession.effectiveProfile(
+                    record.optString(BrowserProfiles.FIELD)))
+                ?.let { lane ->
+                    BrowserSession.bindLane(lane)
+                    TaskStore(applicationContext).update(taskId) {
+                        it.put(BROWSER_LANE_FIELD, lane)
+                    }
+                }
+        }
+        BrowserSession.bindProfile(
+            record.optString(BrowserProfiles.FIELD))
         try {
             return doWorkAdmitted(taskId)
         } finally {
-            TaskGate.shared.release(taskId)
+            BrowserSession.bindProfile(null)
+            BrowserSession.bindLane(null)
+            val settled = TaskStore(applicationContext).get(taskId)
+            TaskGate.shared.release(
+                taskId,
+                reserveLane = settled != null &&
+                    restsOnPage(settled)
+            )
+            // Parked page rests as a dormant tab; its
+            // driving slot freed at release above.
+            BrowserSession.syncPageStates()
         }
     }
 
@@ -167,7 +244,7 @@ class TaskWorker(context: Context, params: WorkerParameters) :
                         state == TaskStates.PARKED_AT_WALL
                     ) {
                         SessionIdentity.stampRestingPage(
-                            it, BrowserSession.currentUrl()
+                            it, BrowserSession.currentUrl(taskId)
                         )
                     }
                 }
@@ -178,6 +255,19 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         // ChatTaskLink). Waiting states compose nothing — the
         // re-schedule below is their whole story.
         ChatTaskReporter(applicationContext).deliver(taskId, finalState)
+        // Phone notifications (v1.0.43): finish / failure /
+        // blocked, once per event, tap opens the chat.
+        // LilleNotify.shouldNotify refuses a completion
+        // without gate evidence + delivered report — a
+        // false completion never notifies. The record is
+        // re-read so a downgraded completion notifies as
+        // blocked, not finished.
+        TaskStore(applicationContext).get(taskId)?.let { settled ->
+            LilleNotify.notifySettled(
+                applicationContext, settled,
+                settled.optString("state")
+            )
+        }
         if (TaskStates.isWaiting(finalState)) {
             // Schedule the next run at the record's own
             // nextRetryAt — the earliest moment a route can
@@ -221,7 +311,18 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         }
     }
 
+    /** True when the record rests on its browser page
+     *  (parked/paused) — its lane stays reserved for
+     *  that page across the settle. */
+    private fun restsOnPage(record: org.json.JSONObject): Boolean =
+        record.optString("state") == TaskStates.PARKED_AT_WALL ||
+            record.optString("state") == TaskStates.PAUSED
+
     companion object {
+        /** The lane index the task's page lives on
+         *  (v1.0.39) — affinity across runs/restarts. */
+        const val BROWSER_LANE_FIELD = "browserLane"
+
         const val KEY_TASK_ID = "task_id"
         const val KEY_MODE = "mode"
         const val MODE_IDENTITY_RECHECK = "identity_recheck"
@@ -304,6 +405,48 @@ class TaskWorker(context: Context, params: WorkerParameters) :
         /** Enqueue (or re-enqueue) background continuation for a task. */
         fun enqueue(context: Context, taskId: String) {
             enqueueDelayed(context, taskId, 0L)
+        }
+
+        /**
+         * Re-tap of a record that CLAIMS queued/running
+         * (v1.0.70): verify WorkManager actually holds
+         * live work for it before answering "already
+         * under way". A worker that died on an uncaught
+         * throw (or a pending run replaced by a session
+         * pass) leaves the record queued/running with
+         * NO work behind it — every re-tap then echoed
+         * "already under way" forever and nothing moved.
+         * No live work → enqueue now and report the
+         * resume; live work → report already-going.
+         * Callbacks land on the main thread.
+         */
+        fun enqueueIfNoLiveWork(
+            context: Context, taskId: String,
+            onResumed: () -> Unit, onAlreadyGoing: () -> Unit
+        ) {
+            val appContext = context.applicationContext
+            val future = WorkManager.getInstance(appContext)
+                .getWorkInfosForUniqueWork(uniqueName(taskId))
+            future.addListener({
+                val live = try {
+                    future.get().any {
+                        it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                            it.state == androidx.work.WorkInfo.State.RUNNING ||
+                            it.state == androidx.work.WorkInfo.State.BLOCKED
+                    }
+                } catch (e: Exception) {
+                    // Unreadable work state: never claim
+                    // already-going on no evidence.
+                    false
+                }
+                if (live) {
+                    onAlreadyGoing()
+                } else {
+                    enqueue(appContext, taskId)
+                    onResumed()
+                }
+            }, androidx.core.content.ContextCompat
+                .getMainExecutor(appContext))
         }
 
         /** Enqueue continuation after [delayMs] — the waiting

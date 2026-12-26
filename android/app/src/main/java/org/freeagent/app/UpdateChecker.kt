@@ -14,17 +14,28 @@ import java.util.concurrent.TimeUnit
  * version) in a small prefs file and the one fetch;
  * every decision is UpdateCheck's pure logic.
  *
- * Called from two places: MainActivity on open (banner
- * callback) and ProactiveWorker's periodic pass
- * (notification). The 6-hour throttle is stamped BEFORE
- * the fetch, so a dead network doesn't turn every app
- * open into a retry — the check is a courtesy with
- * manners. All failures are silent nulls.
+ * Called from MainActivity on open (banner callback),
+ * ProactiveWorker's periodic pass (notification) and
+ * Settings' manual "Check for updates" (forced).
+ * v1.0.45 reliability fix: the throttle stamp is the
+ * last SUCCESSFUL check only. Before, the stamp was
+ * written before the fetch, so a single failed fetch
+ * (dead network, hub hiccup) silenced every check for
+ * 6 hours and a known update never re-bannered on a
+ * throttled open (the callback got null). Now a failed
+ * attempt is due again on the next open, a known
+ * update is persisted and re-surfaced on every open
+ * until dismissed/installed, and the notification
+ * still fires once per version.
  */
 object UpdateChecker {
 
     private const val PREFS = "lille_update_check"
     private const val KEY_LAST_CHECK = "lastCheckMs"
+    private const val KEY_LAST_FAILURE = "lastFailureMs"
+    private const val KEY_KNOWN_CODE = "knownCode"
+    private const val KEY_KNOWN_NAME = "knownName"
+    private const val KEY_KNOWN_URL = "knownApkUrl"
     private const val KEY_DISMISSED = "dismissedCode"
     private const val KEY_NOTIFIED = "lastNotifiedCode"
 
@@ -46,35 +57,84 @@ object UpdateChecker {
         prefs(context).edit().putInt(KEY_DISMISSED, versionCode).apply()
     }
 
+    /** The last update a successful check found, kept
+     *  across opens so the banner re-surfaces without a
+     *  fresh fetch. Null when none is known or the known
+     *  one is no longer newer than the installed build. */
+    fun knownUpdate(context: Context): UpdateCheck.RemoteVersion? {
+        val store = prefs(context)
+        val code = store.getInt(KEY_KNOWN_CODE, 0)
+        val name = store.getString(KEY_KNOWN_NAME, "") ?: ""
+        if (code <= 0 || name.isBlank()) return null
+        val remote = UpdateCheck.RemoteVersion(
+            code, name,
+            store.getString(KEY_KNOWN_URL, "")
+                ?.takeIf { it.isNotBlank() }
+        )
+        return if (UpdateCheck.isUpdateAvailable(
+                BuildConfig.VERSION_CODE, remote)
+        ) remote else null
+    }
+
+    @Volatile
+    private var inFlight = false
+
     /**
-     * One throttled check. [onResult] is always delivered
-     * on the main thread with the available update, or
-     * null (not due yet, no update, or the fetch failed —
-     * indistinguishable by design). When [notify] is true
-     * and a version is newly available, the
-     * once-per-version notification is posted as well.
+     * One check. [onResult] is delivered on the main
+     * thread with the available update or null; when
+     * [force] is false and the check is not due, the
+     * persisted known update (if any) is delivered
+     * instead of null, so the banner survives throttled
+     * opens. [onFetchOutcome] (manual check) reports
+     * whether the fetch itself succeeded, so Settings
+     * never claims "up to date" on no information.
      */
     fun maybeCheck(
         context: Context,
         notify: Boolean,
+        force: Boolean = false,
+        onFetchOutcome: ((Boolean) -> Unit)? = null,
         onResult: ((UpdateCheck.RemoteVersion?) -> Unit)? = null
     ) {
         val appContext = context.applicationContext
         val store = prefs(appContext)
         val now = System.currentTimeMillis()
-        if (!UpdateCheck.shouldCheck(store.getLong(KEY_LAST_CHECK, 0L), now)) {
-            onResult?.let { cb -> mainHandler.post { cb(null) } }
+        val due = UpdateCheck.shouldCheck(
+            store.getLong(KEY_LAST_CHECK, 0L),
+            store.getLong(KEY_LAST_FAILURE, 0L),
+            now, force
+        )
+        if (!due || inFlight) {
+            val known = knownUpdate(appContext)
+            mainHandler.post {
+                onFetchOutcome?.invoke(true)
+                onResult?.invoke(known)
+            }
             return
         }
-        store.edit().putLong(KEY_LAST_CHECK, now).apply()
+        inFlight = true
         Thread {
             val remote = fetchRemote()
+            inFlight = false
+            val fetchOk = remote != null
+            if (fetchOk) {
+                store.edit()
+                    .putLong(KEY_LAST_CHECK, now)
+                    .putInt(KEY_KNOWN_CODE, remote!!.versionCode)
+                    .putString(KEY_KNOWN_NAME, remote.versionName)
+                    .putString(KEY_KNOWN_URL, remote.apkUrl ?: "")
+                    .apply()
+            } else {
+                // Failure earns NO throttle: due again on
+                // the next open / worker pass.
+                store.edit().putLong(KEY_LAST_FAILURE, now).apply()
+            }
             val available = if (
                 UpdateCheck.isUpdateAvailable(BuildConfig.VERSION_CODE, remote)
             ) {
                 remote
             } else {
-                null
+                knownUpdate(appContext)
             }
             if (available != null && notify) {
                 val lastNotified = store.getInt(KEY_NOTIFIED, 0)
@@ -88,8 +148,9 @@ object UpdateChecker {
                         .apply()
                 }
             }
-            if (onResult != null) {
-                mainHandler.post { onResult(available) }
+            mainHandler.post {
+                onFetchOutcome?.invoke(fetchOk)
+                onResult?.invoke(available)
             }
         }.start()
     }

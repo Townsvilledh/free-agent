@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Design tokens (v1.0.43 UX spec section 3.3):
+     4dp spacing grid, radius scale, 48dp targets. -->
+<resources>
+    <dimen name="lille_space_1">4dp</dimen>
+    <dimen name="lille_space_2">8dp</dimen>
+    <dimen name="lille_space_3">12dp</dimen>
+    <dimen name="lille_space_4">16dp</dimen>
+    <dimen name="lille_space_5">20dp</dimen>
+    <dimen name="lille_space_6">24dp</dimen>
+    <dimen name="lille_space_8">32dp</dimen>
+    <dimen name="lille_radius_chip">8dp</dimen>
+    <dimen name="lille_radius_input">12dp</dimen>
+    <dimen name="lille_radius_card">16dp</dimen>
+    <dimen name="lille_radius_bubble">18dp</dimen>
+    <dimen name="lille_radius_composer">24dp</dimen>
+    <dimen name="lille_touch_target">48dp</dimen>
+    <dimen name="lille_page_padding">16dp</dimen>
+    <dimen name="lille_card_padding">14dp</dimen>
+</resources>

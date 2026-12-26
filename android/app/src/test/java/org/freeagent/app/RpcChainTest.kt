@@ -54,7 +54,9 @@ class RpcChainTest {
     fun uint256Word() {
         val word = "0x" + "0".repeat(59) + "26e40" // 159520... no: 0x26e40 = 159296
         assertEquals(BigInteger.valueOf(0x26e40), RpcChain.parseUint256Word(word))
-        assertNull(RpcChain.parseUint256Word("0x1234"))
+        assertEquals(BigInteger.valueOf(0x1234), RpcChain.parseUint256Word("0x1234"))
+        assertEquals(BigInteger.ZERO, RpcChain.parseUint256Word("0x0"))
+        assertNull(RpcChain.parseUint256Word("0x"))
     }
 
     @Test

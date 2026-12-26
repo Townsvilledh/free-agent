@@ -13,15 +13,19 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- Approval notifications with Approve/Reject actions -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice notes + dictation (v1.0.52): runtime-granted at
+         first mic hold; recording is local-file only. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Opt-in foreground service for long tasks (user-started only) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- v0.4: re-queue unfinished durable tasks after reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.FreeAgent"
@@ -80,6 +84,11 @@
             android:exported="false" />
 
         <!-- v0.12: Lille's agentic wallet (WALLET.md) -->
+        <!-- Media viewer/player (v1.0.52): local copies only -->
+        <activity
+            android:name=".MediaViewerActivity"
+            android:exported="false" />
+
         <activity
             android:name=".WalletActivity"
             android:exported="false" />
@@ -129,6 +138,29 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- WhatsApp assist (v1.0.51): notification access +
+             RemoteInput reply only. DISABLED BY DEFAULT
+             (v1.0.52 Play Protect install-block fix,
+             2026-12-14): the enabled notification-listener
+             declaration is the prime suspect for the
+             sideload hard block ("can request access to
+             sensitive data", no install-anyway). Settings
+             opt-in enables the component via PackageManager
+             only when the user taps Grant, then opens
+             Android notification-access settings. Service
+             reads WhatsApp notifications in memory, sends
+             nothing without per-send approval. -->
+        <service
+            android:name=".WhatsAppNotificationService"
+            android:enabled="false"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- AppAuth OAuth redirect (Gmail, gmail.readonly) -->
         <activity

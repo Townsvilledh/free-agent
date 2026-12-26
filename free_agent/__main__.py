@@ -211,8 +211,17 @@ def main(argv=None):
     if args.tasks or args.resume or args.pause or args.cancel or args.task:
         from .taskstore import TaskEngine
         from . import lessons as lessons_mod
+        # (v1.0.24, battery fix 7) Print each step as it
+        # lands, flushed — a timeout kill must not leave
+        # stdout empty: the end-of-run print below never
+        # runs on a kill, and Python block-buffers a
+        # redirected stdout.
+        def _print_step(s):
+            print(f"  step {s['n']}: {s['kind']} {s.get('tool','')} "
+                  f"{s.get('args_summary','')} -> "
+                  f"{s.get('result_summary','')}", flush=True)
         engine = TaskEngine(config=cfg, max_steps=args.max_steps,
-                            pace_seconds=args.pace,
+                            pace_seconds=args.pace, on_progress=_print_step,
                             lessons_path=lessons_mod.default_path())
         if args.tasks:
             recs = engine.list()
@@ -238,10 +247,6 @@ def main(argv=None):
             print(_fmt_rec(rec))
             return 0 if rec["state"] == "completed" else 1
         rec = engine.start(args.task, task_id=args.task_id)
-        ck = rec.get("checkpoint") or {}
-        for s in ck.get("steps", []):
-            print(f"  step {s['n']}: {s['kind']} {s.get('tool','')} "
-                  f"{s.get('args_summary','')} -> {s.get('result_summary','')}")
         print(_fmt_rec(rec))
         return 0 if rec["state"] == "completed" else 1
 

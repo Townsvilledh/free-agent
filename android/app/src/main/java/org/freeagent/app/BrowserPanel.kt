@@ -20,8 +20,10 @@ package org.freeagent.app
  * - USER_HOLD: he took the browser over from a running
  *   task (the run paused); handback resumes her.
  * - WAITING_OTHER: this chat's browser work is waiting
- *   because ANOTHER chat's work holds the one browser
- *   lane — said in one plain line, no mechanics.
+ *   because EVERY lane is busy with other work
+ *   (v1.0.39 per-task lanes: with a free lane the work
+ *   simply drives its own) — said in one plain line
+ *   naming the work ahead, no mechanics.
  * - HIDDEN: the work is not in a browser step (or there
  *   is no work) — no panel at all.
  *
@@ -34,6 +36,86 @@ object BrowserPanel {
     const val WAITING_OTHER_LINE =
         "Her browser is busy with work in another chat — " +
             "it comes here when that's done."
+
+    /**
+     * The waiting line naming the work ahead (v1.0.39,
+     * per-task lanes): shown only when every lane is
+     * genuinely busy, and it names that work in work
+     * terms — never mechanics. [workTitles] are the
+     * lane holders' task titles.
+     */
+    fun waitingLine(workTitles: List<String>): String =
+        waitingLine(workTitles, null)
+
+    /**
+     * The waiting line with its resource reason
+     * (v1.0.48 Chrome tabs): a page queues only when
+     * measured device resources bind, and the panel
+     * names that reason — never a bare "busy" while
+     * a parked job merely rests. [workTitles] are
+     * the DRIVING pages' task titles (dormant tabs
+     * are not work anyone is behind).
+     */
+    fun waitingLine(
+        workTitles: List<String>,
+        resourceReason: String?
+    ): String {
+        val named = workTitles.map { it.trim() }
+            .filter { it.isNotEmpty() }.distinct().take(2)
+        val why = resourceReason?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (named.isEmpty() && why == null) {
+            return WAITING_OTHER_LINE
+        }
+        val head = if (named.isEmpty()) {
+            "This job's browser page is queued"
+        } else {
+            "Her browser pages are driving " +
+                named.joinToString(" and ") { "“$it”" } +
+                " right now"
+        }
+        val reason = if (why != null) {
+            " — $why."
+        } else {
+            "."
+        }
+        return head + reason +
+            " This job's browser steps start as soon " +
+            "as a page frees; its other work continues " +
+            "meanwhile."
+    }
+
+    /** The model-facing queued-browser observation
+     *  (v1.0.39): a browser step that finds every lane
+     *  busy queues honestly and steers the run to its
+     *  non-browser steps — the task never sits wholly
+     *  idle because another chat holds a lane. */
+    const val QUEUED_OBSERVATION =
+        "BROWSER_QUEUED: no browser page is free " +
+            "right now, so this browser " +
+            "step is queued — it has NOT run and the page " +
+            "has not changed. Do your non-browser steps " +
+            "meanwhile (web_search, read_note, write_note, " +
+            "plan_note, memory), then retry the browser " +
+            "step; a page frees when that work settles. " +
+            "Do not claim anything from a page you have " +
+            "not opened."
+
+    /** The queued observation naming the measured
+     *  resource reason (v1.0.48). */
+    fun queuedObservation(resourceReason: String?): String {
+        val why = resourceReason?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return QUEUED_OBSERVATION
+        return "BROWSER_QUEUED: this browser step is " +
+            "queued because $why — it has NOT run and " +
+            "the page has not changed. Do your " +
+            "non-browser steps meanwhile (web_search, " +
+            "read_note, write_note, plan_note, memory), " +
+            "then retry the browser step — queuing is " +
+            "never a failure and never a reason to " +
+            "finish or give up. Do not claim " +
+            "anything from a page you have not opened."
+    }
 
     const val WATCH_LABEL = "Lille's browser — she's driving"
     const val PARKED_LABEL = "Lille's browser — your step"

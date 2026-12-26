@@ -31,6 +31,13 @@ interface HeartbeatData {
     fun heartbeatText(): String?
     fun heartbeatSignature(): String
     fun saveHeartbeatSignature(signature: String)
+
+    /** Need keys already surfaced (v1.0.48): a need
+     *  reports ONCE, then silence until its state —
+     *  and key — changes. Defaults keep test fakes
+     *  compiling; the real store persists them. */
+    fun reportedNeedKeys(): Set<String> = emptySet()
+    fun saveReportedNeedKeys(keys: Set<String>) {}
 }
 
 class ProactivePass(
@@ -46,7 +53,11 @@ class ProactivePass(
         val expired: MutableList<String> = mutableListOf(),
         var reportsWritten: Int = 0,
         val pickupTaskIds: MutableList<String> = mutableListOf(),
-        var heartbeatNeeds: Int = 0
+        var heartbeatNeeds: Int = 0,
+        // v1.0.43: watch/scheduled results for phone
+        // notification, (report id, plain text) once each.
+        val watchResults: MutableList<Pair<String, String>> =
+            mutableListOf()
     )
 
     fun run(): Summary {
@@ -80,13 +91,40 @@ class ProactivePass(
                 hb.saveHeartbeatSignature(newSignature)
             is Heartbeat.Outcome.Surface -> {
                 hb.saveHeartbeatSignature(newSignature)
-                writeReport(
-                    "NEEDS YOU", "While you were away",
-                    outcome.needs.joinToString("\n") { "• ${it.text}" },
-                    t
+                // Report once, then silence (v1.0.48):
+                // only needs whose stable key has not
+                // been surfaced before earn a report +
+                // notification. The old shape wrote a
+                // fresh random-id report EVERY pass and
+                // notifyWatch deduped on that id, so
+                // the identical finished result notified
+                // four times in one morning. Resolved
+                // keys are pruned, so a genuine
+                // recurrence later reports again.
+                val reported = hb.reportedNeedKeys()
+                val fresh = outcome.needs.filter {
+                    it.key.isEmpty() || it.key !in reported
+                }
+                hb.saveReportedNeedKeys(
+                    outcome.needs.map { it.key }
+                        .filter { it.isNotEmpty() }.toSet()
                 )
-                summary.reportsWritten++
-                summary.heartbeatNeeds = outcome.needs.size
+                if (fresh.isNotEmpty()) {
+                    writeReport(
+                        "NEEDS YOU", "While you were away",
+                        fresh.joinToString("\n") {
+                            "• ${it.text}"
+                        },
+                        t
+                    )
+                    summary.watchResults.add(
+                        fresh.first().key.ifEmpty {
+                            "heartbeat"
+                        } to fresh.first().text
+                    )
+                    summary.reportsWritten++
+                    summary.heartbeatNeeds = fresh.size
+                }
             }
         }
     }
@@ -147,24 +185,34 @@ class ProactivePass(
             when {
                 landed == true -> {
                     cmt.put("state", "landed")
-                    writeReport(
+                    val report = writeReport(
                         "LANDED", cmt.optString("title"),
                         "Lille checked while you were away and the " +
                             "result has landed.\nCheck: $check\n" +
                             "Checks executed: ${cmt.optInt("checkCount")}",
                         t
                     )
+                    summary.watchResults.add(
+                        report.optString("id") to
+                            ("Watched result landed: " +
+                                cmt.optString("title"))
+                    )
                     summary.landed.add(cmt.optString("id"))
                     summary.reportsWritten++
                 }
                 deadlineHit -> {
                     cmt.put("state", "expired")
-                    writeReport(
+                    val report = writeReport(
                         "BLOCKED", cmt.optString("title"),
                         "The deadline passed and the watched result " +
                             "still has not landed. Lille is surfacing " +
                             "this instead of letting it sit silently.",
                         t
+                    )
+                    summary.watchResults.add(
+                        report.optString("id") to
+                            ("Watched result did not land: " +
+                                cmt.optString("title"))
                     )
                     summary.expired.add(cmt.optString("id"))
                     summary.reportsWritten++
@@ -221,7 +269,12 @@ class ProactivePass(
                 val n = NarrationGuard.cleanOrNull(task.optString("note"))
                 if (n != null) append("Note: $n")
             }
-            writeReport(if (done) "DONE" else "BLOCKED", title, body, t)
+            val report = writeReport(
+                if (done) "DONE" else "BLOCKED", title, body, t
+            )
+            summary.watchResults.add(
+                report.optString("id") to body
+            )
             summary.reportsWritten++
             settled.add(taskId)
         }

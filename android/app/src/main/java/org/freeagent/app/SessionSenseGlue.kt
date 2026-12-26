@@ -122,7 +122,8 @@ private fun senseChatId(tasks: List<JSONObject>): String? {
  */
 private fun applySenseChange(
     context: Context, platform: String, handle: String?,
-    url: String, source: String, syncRegistry: Boolean
+    url: String, source: String, syncRegistry: Boolean,
+    lane: Int = -1
 ) {
     val now = System.currentTimeMillis()
     val senseStore = SessionSenseStore(context)
@@ -152,7 +153,7 @@ private fun applySenseChange(
         if (id.isEmpty()) continue
         taskStore.update(id) { rec ->
             val from = SessionIdentity.signedInAs(rec)
-            SessionIdentity.stamp(rec, handle, now)
+            SessionIdentity.stamp(rec, handle, now, lane)
             EventLog.append(
                 rec, "identity_sensed", now,
                 JSONObject()
@@ -180,7 +181,8 @@ private fun applySenseChange(
  *  reads) and from the panel-open / app-open
  *  refreshes over the last settled state. */
 fun sensePageSettled(
-    context: Context, state: BrowserPerception.PageState
+    context: Context, state: BrowserPerception.PageState,
+    lane: Int = -1
 ) {
     val domain = BrowserPerception.domainOf(state.url)
     if (domain != "x.com" && !domain.endsWith(".x.com")) return
@@ -193,7 +195,7 @@ fun sensePageSettled(
     applySenseChange(
         context, AccountsRegistry.PLATFORM_X, handle,
         state.url, SessionSense.SOURCE_PAGE,
-        syncRegistry = true
+        syncRegistry = true, lane = lane
     )
 }
 

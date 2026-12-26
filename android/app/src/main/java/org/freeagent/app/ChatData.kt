@@ -132,6 +132,10 @@ object ChatData {
         val msg = JSONObject()
             .put("role", role)
             .put("content", content)
+            // v1.0.43 timestamps: message time rides the
+            // record; older messages have no ts and render
+            // as unknown (no time shown), never invented.
+            .put("ts", now)
         if (display != null && display != content) msg.put("display", display)
         // v1.0.1 reply-to-message: the quote rides the record.
         if (quoteRole != null && !quoteText.isNullOrEmpty()) {
@@ -234,6 +238,7 @@ object ChatData {
                     .put("content", text)
                     .put(TASK_STATUS_FIELD, taskId)
                     .put(TASK_STATUS_AT_FIELD, reflectedAt)
+                    .put("ts", now)
             )
         }
         chat.put("updatedAt", now)

@@ -554,7 +554,9 @@ class LessonsLoopTests(unittest.TestCase):
 
         # A second task that narrates once, then acts and
         # completes: its prompt snapshot must carry the
-        # lesson, and its success must prove it.
+        # lesson. One success advances the streak but does
+        # not prove it (v1.0.23, battery fix 7); three
+        # consecutive same-shape successes do.
         model2 = ScriptedModel([
             text("Starting on it."),
             native("write_file", {"path": "a.txt", "content": "hi"}),
@@ -569,6 +571,22 @@ class LessonsLoopTests(unittest.TestCase):
         self.assertIn("Lessons from your own earlier tasks", system)
         self.assertIn("narration-pause", system)
         self.assertIn(res.task_id, system)
+        streaked = [l for l in store.active()
+                    if l["id"] == lesson["id"]]
+        self.assertEqual(len(streaked), 1)
+        self.assertEqual(streaked[0]["status"], "unproven")
+        self.assertEqual(streaked[0]["clean_streak"], 1)
+        for _ in range(2):
+            loop_n = TaskLoop(model_call=ScriptedModel([
+                text("Starting on it."),
+                native("write_file", {"path": "a.txt",
+                                      "content": "hi"}),
+                native("finish", {"summary": "wrote a.txt",
+                                  "outputs": ["a.txt"]}),
+            ]), workspace_root=self.root,
+                lessons_path=self.lessons)
+            res_n = loop_n.run("write a file a.txt containing hi")
+            self.assertEqual(res_n.status, "done")
         proven = [l for l in store.active()
                   if l["id"] == lesson["id"]]
         self.assertEqual(len(proven), 1)

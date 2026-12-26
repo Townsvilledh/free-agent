@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -134,10 +135,15 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val kit = findViewById<LinearLayout>(R.id.settingsKitContainer)
+        kit.addView(buildConnectorsBlock())
         kit.addView(buildGmailBlock())
         kit.addView(buildLanBlock())
         kit.addView(buildHeartbeatBlock())
         kit.addView(buildAccountsBlock())
+        kit.addView(buildMotionBlock())
+        kit.addView(buildUpdateBlock())
+        kit.addView(buildPrivacyBlock())
+        kit.addView(buildVoicePrivateBlock())
 
         val container = findViewById<LinearLayout>(R.id.settingsKeysContainer)
         for (spec in OwnKeyRoutes.SPECS) {
@@ -227,6 +233,764 @@ class SettingsActivity : AppCompatActivity() {
             row.addView(b, p)
         }
         return row
+    }
+
+
+    /** Connectors (v1.0.49): manifest registry with
+     *  pre-install consent, install/enable/write as
+     *  separate steps, credential via the secure box
+     *  into the per-connector vault namespace, remove
+     *  = vault wipe + named provider step. Nothing
+     *  is on by default. Telegram is first; its bot
+     *  identity is the user's BotFather step. */
+    private fun buildConnectorsBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Connectors"))
+        block.addView(blockHint(
+            "Declared capability packs. Nothing is " +
+                "on by default; read never implies " +
+                "write; sends and deletes always ask " +
+                "you first."
+        ))
+        val store = ConnectorStore(this)
+        for (manifest in Connectors.CATALOGUE) {
+            val tg = TelegramConnector(this)
+            val google = GoogleConnector(this)
+            block.addView(blockTitle(manifest.name))
+            block.addView(blockHint(
+                Connectors.consentSummary(manifest)
+            ))
+            val status = blockStatus()
+            fun refresh() {
+                val state = store.state(manifest.id)
+                status.text = "State: " +
+                    state.name.lowercase()
+                        .replace('_', '-') +
+                    when (manifest.id) {
+                        "telegram" -> if (tg.hasToken()) {
+                            " · token saved securely"
+                        } else {
+                            " · no token saved"
+                        }
+                        "google" ->
+                            if (google.hasClientSecrets()) {
+                                " · OAuth client saved securely" +
+                                    if (google.isConnected())
+                                        " · connected"
+                                    else " · consent pending"
+                            } else {
+                                " · no OAuth client saved"
+                            }
+                        else -> " · reply-only, per-send approval"
+                    }
+            }
+            refresh()
+            block.addView(status)
+            block.addView(blockHint(
+                when (manifest.id) {
+                    "telegram" -> Connectors.BOTFATHER_STEP
+                    "google" -> GoogleConnector.SETUP_STEP
+                    else -> WhatsAppAssist.SETUP_STEP
+                }
+            ))
+            val install = Button(this).apply {
+                text = "Install (consent above)"
+            }
+            val enable = Button(this).apply {
+                text = "Enable read"
+            }
+            val write = Button(this).apply {
+                text = "Enable write"
+            }
+            val disable = Button(this).apply {
+                text = "Disable"
+            }
+            val remove = Button(this).apply {
+                text = "Remove"
+            }
+            install.setOnClickListener {
+                // Manifest growth since consent needs
+                // re-consent: the summary above is the
+                // re-consent text; installing stamps it.
+                store.setState(
+                    manifest.id,
+                    Connectors.State.INSTALLED
+                )
+                store.setConsentedVersion(
+                    manifest.id, manifest.version
+                )
+                store.audit(
+                    manifest.id, "-", "-",
+                    "installed_consented"
+                )
+                refresh()
+            }
+            enable.setOnClickListener {
+                val cur = store.state(manifest.id)
+                if (cur == Connectors.State.INSTALLED ||
+                    cur == Connectors.State.DISABLED
+                ) {
+                    store.setState(
+                        manifest.id,
+                        Connectors.State.ENABLED
+                    )
+                    store.audit(
+                        manifest.id, "-", "read",
+                        "enabled"
+                    )
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Install first — the manifest " +
+                            "above is the consent.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refresh()
+            }
+            write.setOnClickListener {
+                if (store.state(manifest.id) ==
+                    Connectors.State.ENABLED
+                ) {
+                    store.setState(
+                        manifest.id,
+                        Connectors.State.WRITE_ENABLED
+                    )
+                    store.audit(
+                        manifest.id, "-", "-",
+                        "write_enabled"
+                    )
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Enable read first; write is " +
+                            "a separate opt-in.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refresh()
+            }
+            disable.setOnClickListener {
+                store.cancelQueue(manifest.id)
+                store.setState(
+                    manifest.id,
+                    Connectors.State.DISABLED
+                )
+                store.audit(
+                    manifest.id, "-", "-", "disabled"
+                )
+                refresh()
+            }
+            remove.setOnClickListener {
+                val step = when (manifest.id) {
+                    "telegram" -> tg.remove()
+                    "google" -> google.remove()
+                    else -> {
+                        store.removeLocal(manifest.id)
+                        manifest.revocationStep
+                    }
+                }
+                Toast.makeText(
+                    this,
+                    "Removed. Provider step: $step",
+                    Toast.LENGTH_LONG
+                ).show()
+                refresh()
+            }
+            block.addView(buttonRow(install, enable))
+            block.addView(buttonRow(write, disable, remove))
+            // Secure credential box: token goes
+            // straight to the vault namespace; chat,
+            // model and logs never see it. Receipt
+            // only, then getMe verification.
+            val cardHolder = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val connect = Button(this).apply {
+                text = when (manifest.id) {
+                    "telegram" ->
+                        "Connect bot token (secure box)"
+                    "google" ->
+                        "Paste OAuth client JSON (secure box)"
+                    else -> "Grant notification access"
+                }
+            }
+            connect.setOnClickListener {
+                if (manifest.id == "whatsapp-assist") {
+                    // Opt-in enable (v1.0.52): component
+                    // ships disabled so install is not
+                    // blocked; enabling is the user's tap.
+                    try {
+                        packageManager.setComponentEnabledSetting(
+                            android.content.ComponentName(
+                                this,
+                                WhatsAppNotificationService::class.java),
+                            android.content.pm.PackageManager
+                                .COMPONENT_ENABLED_STATE_ENABLED,
+                            android.content.pm.PackageManager
+                                .DONT_KILL_APP)
+                    } catch (e: Exception) { }
+                    startActivity(Intent(
+                        "android.settings." +
+                            "ACTION_NOTIFICATION_LISTENER_SETTINGS"
+                    ))
+                    return@setOnClickListener
+                }
+                cardHolder.removeAllViews()
+                cardHolder.addView(
+                    CredentialBox.buildCard(
+                        this,
+                        if (manifest.id == "google")
+                            "Google OAuth client"
+                        else "Telegram bot",
+                        CredentialBox.KIND_API_KEY,
+                        onSubmit = { _, secret ->
+                            val receipt =
+                                if (manifest.id == "google")
+                                    google.storeClientSecrets(
+                                        secret
+                                    )
+                                else tg.storeToken(secret)
+                            cardHolder.removeAllViews()
+                            if (receipt == null) {
+                                Toast.makeText(
+                                    this,
+                                    "That token could " +
+                                        "not be saved — " +
+                                        "nothing stored.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this, receipt,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (manifest.id != "google") Thread {
+                                    val msg = try {
+                                        tg.connectReceipt()
+                                    } catch (e: Exception) {
+                                        "Saved, but " +
+                                            "verification " +
+                                            "did not " +
+                                            "complete: " +
+                                            (e.message
+                                                ?: "unknown")
+                                    }
+                                    runOnUiThread {
+                                        Toast.makeText(
+                                            this, msg,
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        refresh()
+                                    }
+                                }.start()
+                            }
+                            refresh()
+                        },
+                        onCancel = {
+                            cardHolder.removeAllViews()
+                            Toast.makeText(
+                                this,
+                                "Not saved — nothing " +
+                                    "was stored.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                )
+            }
+            block.addView(connect)
+            block.addView(cardHolder)
+        }
+        return block
+    }
+
+    /** Motion (v1.0.43): Full / Reduced / Off, default
+     *  following the system animator setting. Motion
+     *  never implies progress or celebrates unverified
+     *  work, whatever the setting. */
+    /** Manual "Check for updates" (v1.0.45): a user is
+     *  never stuck waiting on the throttle. Forces a
+     *  fresh fetch, reports honestly (available / latest
+     *  / could-not-check), and a second tap with an
+     *  update known opens the download. */
+
+    /** Privacy page (v1.0.50 Slice 1): read-only route
+     *  tiers + may-train warning + Groq ZDR guidance +
+     *  "What Lille learned" surface (slice A). */
+    private fun buildPrivacyBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Privacy"))
+        block.addView(blockHint(Privacy.settingsPrivacyPage()))
+        // v1.0.67: Groq zero-retention confirmation. Lille
+        // cannot verify Groq's toggle; the label says "you
+        // confirmed" and only then is Groq tier T1.
+        val prefs = getSharedPreferences(
+            "lille_privacy", MODE_PRIVATE)
+        val zdr = Switch(this)
+        zdr.text = "I turned on Zero Data Retention in " +
+            "Groq Data Controls"
+        zdr.setTextColor(0xFFF5EFE7.toInt())
+        zdr.isChecked = prefs.getBoolean(
+            Privacy.GROQ_ZDR_PREF, false)
+        zdr.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(
+                Privacy.GROQ_ZDR_PREF, on).apply()
+        }
+        block.addView(zdr)
+        block.addView(blockTitle("What Lille learned"))
+        val learned = try {
+            val store = AgentStateStore(this)
+            val raw = store.io(AgentStateStore.SECTION_SKILLS).read()
+            val skills = mutableListOf<org.json.JSONObject>()
+            if (!raw.isNullOrBlank()) {
+                val arr = org.json.JSONObject(raw)
+                    .optJSONArray("skills")
+                if (arr != null) for (i in 0 until arr.length())
+                    arr.optJSONObject(i)?.let { skills.add(it) }
+            }
+            SelfImprove.learnedSurface(skills)
+        } catch (e: Exception) {
+            "Nothing learned yet."
+        }
+        block.addView(blockHint(learned))
+        return block
+    }
+
+
+    /** Voice + Private mode (v1.0.52): instant-send
+     *  voice notes, dictation, voice-out, optional
+     *  deletable model downloads behind consent gates,
+     *  Private routing status. Engine remainder named. */
+    private fun buildVoicePrivateBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Voice & Private mode"))
+        block.addView(blockHint(
+            "Voice notes send instantly — hold the mic, " +
+            "release to send; transcription happens in " +
+            "the background and Lille acts on the " +
+            "transcript. Tap the mic to dictate into " +
+            "the composer. Long-press any message and " +
+            "choose Speak for voice-out. " +
+            VoiceNotes.recognizerNote(
+                android.os.Build.VERSION.SDK_INT)))
+        val status = blockHint("")
+        block.addView(status)
+        fun refresh() {
+            val ramGb = try {
+                val am = getSystemService(
+                    android.app.ActivityManager::class.java)
+                val mi = android.app.ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                (mi.totalMem / (1024L * 1024 * 1024)).toInt()
+            } catch (e: Exception) { 4 }
+            status.text = PrivateMode.statusLine(
+                ramGb, ModelStore.freeBytes(this)) +
+                "\nDownloaded models on this phone: " +
+                "${ModelStore.installedBytes(this) / (1024 * 1024)} MB" +
+                " (deletable below; none bundled)."
+        }
+        refresh()
+        // Whisper + mini-agent model rows: download is
+        // consent-gated (space + metered), delete frees.
+        val rows = mutableListOf<Triple<String, String, Long>>()
+        VoiceNotes.WHISPER_MODELS.forEach {
+            rows.add(Triple(it.id, it.label, it.bytes)) }
+        PrivateMode.MODELS.forEach {
+            rows.add(Triple(it.id, it.label, it.bytes)) }
+        for ((id, label, bytes) in rows) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            val btn = Button(this)
+            fun labelBtn() {
+                btn.text = if (ModelStore.installed(this, id))
+                    "Delete $label (${bytes / (1024 * 1024)} MB)"
+                else
+                    "Download $label (${bytes / (1024 * 1024)} MB)"
+            }
+            labelBtn()
+            btn.setOnClickListener {
+                if (ModelStore.installed(this, id)) {
+                    val freed = ModelStore.delete(this, id)
+                    Toast.makeText(this,
+                        "Deleted $label, freed " +
+                        "${freed / (1024 * 1024)} MB.",
+                        Toast.LENGTH_SHORT).show()
+                    labelBtn(); refresh()
+                    return@setOnClickListener
+                }
+                val metered = ModelStore.isMetered(this)
+                // Mini-agent models (v1.0.57): catalogue
+                // checksum gate — unpinned = not offered,
+                // never a constructed download URL.
+                val mini = PrivateMode.MODELS
+                    .firstOrNull { it.id == id }
+                if (mini != null) {
+                    // v1.0.58: pinned catalogue entry —
+                    // consent dialog, then gate with
+                    // consent+metered, SHA-256 verified
+                    // download, deletable. Unpinned
+                    // entries stay not offered.
+                    if (mini.url.isEmpty() ||
+                        mini.sha256.length != 64) {
+                        val (_, mline) =
+                            PrivateMode.modelGate(mini, 4,
+                                ModelStore.freeBytes(this),
+                                metered,
+                                downloadConsent = false)
+                        Toast.makeText(this, mline,
+                            Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Download $label?")
+                        .setMessage(
+                            "${bytes / (1024 * 1024)} MB" +
+                            (if (metered)
+                                " on a metered connection"
+                             else "") +
+                            ". Optional and deletable; " +
+                            "SHA-256 verified before " +
+                            "install. No local answer is " +
+                            "claimed until this phone " +
+                            "proves inference.")
+                        .setNegativeButton("Not now", null)
+                        .setPositiveButton("Download") { _, _ ->
+                            val (mok, mline) =
+                                PrivateMode.modelGate(mini, 4,
+                                    ModelStore.freeBytes(this),
+                                    metered,
+                                    downloadConsent = true,
+                                    meteredConsent = true)
+                            if (!mok) {
+                                Toast.makeText(this, mline,
+                                    Toast.LENGTH_LONG).show()
+                                return@setPositiveButton
+                            }
+                            btn.isEnabled = false
+                            btn.text = "Downloading $label…"
+                            ModelStore.download(this, id,
+                                mini.url, bytes,
+                                progress = { pct ->
+                                    runOnUiThread {
+                                        btn.text =
+                                            "Downloading " +
+                                            "$label… $pct%" } },
+                                done = { err ->
+                                    runOnUiThread {
+                                        btn.isEnabled = true
+                                        labelBtn(); refresh()
+                                        Toast.makeText(this,
+                                            err ?: "$label saved.",
+                                            Toast.LENGTH_LONG)
+                                            .show()
+                                    } },
+                                expectedSha256 = mini.sha256)
+                        }.show()
+                    return@setOnClickListener
+                }
+                val model = VoiceNotes.Model(id, label, bytes, 0)
+                val (ok, line) = VoiceNotes.downloadGate(
+                    model, ModelStore.freeBytes(this),
+                    metered, meteredConsent = false)
+                if (!ok && !metered) {
+                    Toast.makeText(this, line,
+                        Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Download $label?")
+                    .setMessage(
+                        "${bytes / (1024 * 1024)} MB" +
+                        (if (metered)
+                            " on a metered connection" else "") +
+                        ". Optional and deletable. The " +
+                        "on-device engine is not in this " +
+                        "build yet, so the model waits " +
+                        "until it lands — downloading now " +
+                        "is your choice, never required.")
+                    .setNegativeButton("Not now", null)
+                    .setPositiveButton("Download") { _, _ ->
+                        val (ok2, line2) =
+                            VoiceNotes.downloadGate(model,
+                                ModelStore.freeBytes(this),
+                                metered, meteredConsent = true)
+                        if (!ok2) {
+                            Toast.makeText(this, line2,
+                                Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        btn.isEnabled = false
+                        btn.text = "Downloading $label…"
+                        ModelStore.download(this, id,
+                            "https://huggingface.co/" +
+                            "ggerganov/whisper.cpp/resolve/" +
+                            "main/ggml-" +
+                            id.removePrefix("whisper-") +
+                            ".bin",
+                            bytes,
+                            progress = { pct ->
+                                runOnUiThread {
+                                    btn.text = "Downloading " +
+                                        "$label… $pct%" } },
+                            done = { err ->
+                                runOnUiThread {
+                                    btn.isEnabled = true
+                                    labelBtn(); refresh()
+                                    Toast.makeText(this,
+                                        err ?: "$label saved.",
+                                        Toast.LENGTH_LONG).show()
+                                } })
+                    }.show()
+            }
+            row.addView(btn)
+            block.addView(row)
+        }
+        // Engine download pack row (v1.0.56): per-ABI,
+        // consent/space/metered gated, SHA-256 verified,
+        // deletable; probe is version/self-test only and
+        // phone load is unproven until it runs here.
+        run {
+            val abis = android.os.Build.SUPPORTED_ABIS
+                .toList()
+            val pack = EnginePack.packFor(abis)
+            val btn = Button(this)
+            fun labelBtn() {
+                btn.text = when {
+                    pack == null ->
+                        "Engine pack: no pack for " +
+                        "this phone's ABI"
+                    EnginePack.installed(this, pack.abi) ->
+                        "Delete engine pack " +
+                        "(${pack.abi}, " +
+                        "${EnginePack.installedBytes(
+                            this, pack.abi) /
+                            (1024 * 1024)} MB)"
+                    else ->
+                        "Download engine pack " +
+                        "(${pack.abi}, " +
+                        "${pack.bytes / (1024 * 1024)}" +
+                        " MB)"
+                }
+            }
+            labelBtn()
+            btn.setOnClickListener {
+                if (pack == null) {
+                    Toast.makeText(this,
+                        EnginePack.gate(abis, 0, false,
+                            false).second,
+                        Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                if (EnginePack.installed(this,
+                        pack.abi)) {
+                    val freed = EnginePack.delete(
+                        this, pack.abi)
+                    Toast.makeText(this,
+                        "Deleted engine pack, freed " +
+                        "${freed / (1024 * 1024)} MB.",
+                        Toast.LENGTH_SHORT).show()
+                    labelBtn(); refresh()
+                    return@setOnClickListener
+                }
+                val metered = ModelStore.isMetered(this)
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Download engine pack?")
+                    .setMessage(
+                        "${pack.abi}, " +
+                        "${pack.bytes / (1024 * 1024)}" +
+                        " MB" +
+                        (if (metered)
+                            " on a metered connection"
+                         else "") +
+                        ". Optional and deletable; " +
+                        "SHA-256 verified before " +
+                        "install. The JNI probe is " +
+                        "version/self-test only — no " +
+                        "local model answer is " +
+                        "claimed until this phone " +
+                        "proves the engine loads.")
+                    .setNegativeButton("Not now", null)
+                    .setPositiveButton("Download") { _, _ ->
+                        val (ok, line) = EnginePack.gate(
+                            abis,
+                            ModelStore.freeBytes(this),
+                            metered,
+                            downloadConsent = true,
+                            meteredConsent = true)
+                        if (!ok) {
+                            Toast.makeText(this, line,
+                                Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        btn.isEnabled = false
+                        btn.text = "Downloading " +
+                            "engine pack…"
+                        EnginePack.download(this, pack,
+                            progress = { pct ->
+                                runOnUiThread {
+                                    btn.text =
+                                        "Downloading " +
+                                        "engine pack… " +
+                                        "$pct%" } },
+                            done = { err ->
+                                runOnUiThread {
+                                    btn.isEnabled = true
+                                    labelBtn(); refresh()
+                                    Toast.makeText(this,
+                                        err ?: ("Engine " +
+                                            "pack saved. " +
+                                            EngineProbe
+                                                .probe(this,
+                                                    pack.abi)),
+                                        Toast.LENGTH_LONG)
+                                        .show()
+                                } })
+                    }.show()
+            }
+            block.addView(btn)
+        }
+        block.addView(blockHint(
+            "Attachments: text files are read on this " +
+            "phone; pictures are seen only via a vision " +
+            "route you opt into — media stays private " +
+            "by default. Long-press an attachment " +
+            "message to open it in the viewer."))
+        // Live vision opt-in (v1.0.53): default off;
+        // own Groq key required; route named exactly.
+        val visionBtn = Button(this)
+        fun visionLabel() {
+            visionBtn.text = if (VisionEngine.optedIn(this))
+                "Vision: ON — " +
+                    AttachmentSense.VISION_ROUTE_LABEL +
+                    " (tap to turn off)"
+            else "Vision: OFF — pictures not seen, " +
+                "never uploaded (tap to opt in)"
+        }
+        visionLabel()
+        visionBtn.setOnClickListener {
+            val turningOn = !VisionEngine.optedIn(this)
+            if (turningOn && !VisionEngine.hasOwnKey(this)) {
+                Toast.makeText(this,
+                    "Add your own Groq key first — " +
+                    "vision uses your key, never a " +
+                    "shared route.",
+                    Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            VisionEngine.setOptedIn(this, turningOn)
+            visionLabel()
+            Toast.makeText(this,
+                AttachmentSense.visionRouteGate(
+                    turningOn,
+                    VisionEngine.hasOwnKey(this)).second,
+                Toast.LENGTH_LONG).show()
+        }
+        block.addView(visionBtn)
+        block.addView(blockHint(TaskSteer.description()))
+        block.addView(blockHint(TranscriptFacts.description()))
+        block.addView(blockTitle("How Lille learns"))
+        block.addView(blockHint(SelfImprove.description()))
+        return block
+    }
+
+    private fun buildUpdateBlock(): LinearLayout {
+        val block = LinearLayout(this)
+        block.orientation = LinearLayout.VERTICAL
+        val title = TextView(this)
+        title.text = "Updates"
+        title.textSize = 16f
+        block.addView(title)
+        val status = TextView(this)
+        val known = UpdateChecker.knownUpdate(this)
+        status.text = if (known != null) {
+            UpdateCheck.manualResultText(
+                BuildConfig.VERSION_NAME, known, true)
+        } else {
+            "Lille ${BuildConfig.VERSION_NAME} is installed."
+        }
+        block.addView(status)
+        val button = Button(this)
+        button.text = "Check for updates"
+        var pending: UpdateCheck.RemoteVersion? = known
+        button.setOnClickListener {
+            val ready = pending
+            if (ready != null) {
+                startActivity(Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse(
+                        UpdateCheck.downloadUrl(ready))))
+                return@setOnClickListener
+            }
+            button.isEnabled = false
+            status.text = "Checking…"
+            var fetchOk = false
+            UpdateChecker.maybeCheck(
+                this, notify = true, force = true,
+                onFetchOutcome = { fetchOk = it }
+            ) { remote ->
+                button.isEnabled = true
+                pending = remote
+                status.text = UpdateCheck.manualResultText(
+                    BuildConfig.VERSION_NAME, remote, fetchOk)
+                if (remote != null) {
+                    button.text =
+                        "Download Lille ${remote.versionName}"
+                }
+            }
+        }
+        block.addView(button)
+        return block
+    }
+
+    private fun buildMotionBlock(): LinearLayout {
+        val block = newBlock()
+        block.addView(blockTitle("Motion"), wrapParams())
+        block.addView(
+            blockHint(
+                "How much Lille moves — mascot, message " +
+                    "entrances, streaming. Reduced follows " +
+                    "your phone's animator setting by " +
+                    "default; Off still shows every state " +
+                    "in words."
+            ),
+            wrapParams(2)
+        )
+        val status = blockStatus()
+        fun show() {
+            status.text = "Motion: " +
+                LilleMotion.mode(this).name.lowercase()
+        }
+        val full = Button(this)
+        full.text = "Full"
+        full.minHeight = dp(48)
+        full.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.FULL
+            ); show()
+        }
+        val reduced = Button(this)
+        reduced.text = "Reduced"
+        reduced.minHeight = dp(48)
+        reduced.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.REDUCED
+            ); show()
+        }
+        val off = Button(this)
+        off.text = "Off"
+        off.minHeight = dp(48)
+        off.setOnClickListener {
+            LilleMotion.setMode(
+                this, LilleMotion.Mode.OFF
+            ); show()
+        }
+        show()
+        block.addView(status, wrapParams(4))
+        block.addView(
+            buttonRow(full, reduced, off), wrapParams(6)
+        )
+        return block
     }
 
     /** Accounts (v1.0.8): the registry made visible —

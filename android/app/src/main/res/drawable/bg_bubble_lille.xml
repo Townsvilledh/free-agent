@@ -1,11 +1,9 @@
-<!-- Lille's message bubble (v0.10 UI polish): warm dark surface,
-     rounded, subtle top-light gradient for the glossy finish. -->
+<!-- Lille bubble (v1.0.43 tokens): flat surface-low,
+     hairline outline, no gradient. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <gradient
-        android:startColor="#2E2A26"
-        android:endColor="#211E1B"
-        android:angle="270" />
+    <solid android:color="@color/lille_surface_low" />
+    <stroke android:width="1dp" android:color="@color/lille_outline_variant" />
     <corners
         android:topLeftRadius="18dp"
         android:topRightRadius="18dp"

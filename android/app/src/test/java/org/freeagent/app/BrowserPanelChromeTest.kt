@@ -48,14 +48,15 @@ class BrowserPanelChromeTest {
     @Test
     fun panelControlsAreIconButtonsNotTextBars() {
         for (id in listOf(
-            "browserPanelExpand", "browserPanelAction", "browserPanelClose"
+            "browserPanelExpand", "browserPanelClose"
         )) {
             val b = block(id)
             assertTrue("$id is an ImageButton", b.contains("ImageButton"))
             assertFalse("$id carries no text bar", b.contains("android:text="))
         }
         assertTrue(block("browserPanelExpand").contains("@drawable/ic_expand"))
-        assertTrue(block("browserPanelAction").contains("@drawable/ic_takeover"))
+        assertTrue(block("browserPanelAction").contains("Button"))
+        assertTrue(block("browserPanelAction").contains("android:text=\"Take over\""))
         assertTrue(block("browserPanelClose").contains("@drawable/ic_close"))
         // The house tonal surface, same as the header icons.
         assertTrue(block("browserPanelExpand").contains("@drawable/bg_icon_button"))
@@ -63,7 +64,7 @@ class BrowserPanelChromeTest {
         // No panel control anywhere is a plain Button with
         // the old captions.
         assertFalse(layout.contains("android:text=\"Expand\""))
-        assertFalse(layout.contains("android:text=\"Take over\""))
+        assertTrue(layout.contains("android:text=\"Take over\""))
     }
 
     @Test

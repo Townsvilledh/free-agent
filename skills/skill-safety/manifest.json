@@ -1,0 +1,13 @@
+{
+  "name": "skill-safety",
+  "licence": "own-work",
+  "triggers": [
+    "skill",
+    "plugin",
+    "connector",
+    "install",
+    "extension",
+    "mcp"
+  ],
+  "version": "1.0.0"
+}

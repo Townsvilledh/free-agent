@@ -31,6 +31,7 @@ object MessageActions {
     enum class Item(val title: String) {
         REPLY("Reply"),
         COPY("Copy"),
+        SPEAK("Speak"),
         SHARE("Share")
     }
 

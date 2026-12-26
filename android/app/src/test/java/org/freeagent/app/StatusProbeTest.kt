@@ -111,7 +111,7 @@ class StatusProbeTest {
             ),
             now
         )
-        assertTrue(answer.contains("Taking a short pause before the next step"))
+        assertTrue(answer.contains("Waiting for an answer to come back"))
         assertTrue(answer.contains("she continues on her own"))
         assertTrue(
             answer.contains(

@@ -316,6 +316,14 @@ object ChatOutputGuard {
         if (informationAsk(prose)) {
             return Verdict.Rejected("information-ask")
         }
+        // v1.0.43: asking for a secret IN CHAT is its
+        // own rejection — the secure credential box is
+        // the only ask route. After information-ask so
+        // the established verdict precedence (and its
+        // fallback) is preserved; both reject.
+        if (CredentialBox.asksSecretInChat(prose)) {
+            return Verdict.Rejected("secret-in-chat")
+        }
         if (intakeQuestionnaire(prose)) {
             return Verdict.Rejected("intake-ask")
         }

@@ -237,7 +237,7 @@ class TaskTransparencyTest {
         val text = TaskTransparency.statusText(searchedTask(TaskStates.RUNNING), now)
         assertTrue(text.contains("Working on it here"))
         assertTrue(text.contains("Last step: Wrote digest.txt"))
-        assertTrue(text.contains("Now: working on the next step."))
+        assertTrue(text.contains("Now: Waiting for a reply to come back"))
         assertTrue(
             text.contains("Last movement " + TaskTransparency.clockLabel(t0) + ".")
         )
@@ -249,7 +249,7 @@ class TaskTransparencyTest {
         val waitingRoute = TaskTransparency.statusText(
             searchedTask(TaskStates.WAITING_ROUTE).put("nextRetryAt", retry), now
         )
-        assertTrue(waitingRoute.contains("Taking a short pause before the next step"))
+        assertTrue(waitingRoute.contains("Waiting for an answer to come back"))
         assertTrue(waitingRoute.contains("she continues on her own"))
         assertTrue(
             waitingRoute.contains("Next try around " + TaskTransparency.clockLabel(retry) + ".")
@@ -432,9 +432,17 @@ class TaskTransparencyTest {
     @Test
     fun reportStepListIsCappedWithAnHonestTail() {
         val msgs = mutableListOf<JSONObject>(plain("user", "Do the thing"))
+        // Distinct steps (v1.0.48: identical consecutive
+        // steps collapse into one counted line, so the
+        // cap fixture uses distinct pages).
         repeat(14) { i ->
-            msgs.add(call("list_notes"))
-            msgs.add(result("list_notes", "f$i"))
+            msgs.add(call(
+                "browser_open",
+                JSONObject().put(
+                    "url", "https://site$i.example/")))
+            msgs.add(result(
+                "browser_open",
+                "BROWSER_OK\nURL: https://site$i.example/"))
         }
         val t = task(TaskStates.FAILED, messages = msgs, note = "Stopped.")
         val block = TaskTransparency.reportSteps(t)!!

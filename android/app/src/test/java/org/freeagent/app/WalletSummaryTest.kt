@@ -73,7 +73,28 @@ class WalletSummaryTest {
             )
         )
         assertTrue(line.startsWith("Solana · SOL 2"))
-        assertTrue(line.contains("some tokens couldn't load"))
+        // v1.0.44 supersede (stronger honest surface): the
+        // partial-load warning is its own structured row,
+        // not a joined fragment reading like a token name.
+        assertFalse(line.contains("some tokens couldn't load"))
+        val rows = WalletSummary.rows(
+            listOf(
+                "Solana" to WalletSummary.Family.Loaded(
+                    listOf(
+                        balance("SOL", null, 9, BigInteger("2000000000")),
+                        balance("USDC", "mint", 6, null)
+                    )
+                )
+            )
+        )
+        assertEquals(2, rows.size)
+        assertEquals(
+            WalletSummary.RowState.WARNING, rows[1].state
+        )
+        // v1.0.48: the warning names the failed
+        // family + symbol, not a generic line.
+        assertTrue(rows[1].value.contains(
+            "Couldn't load Solana (USDC)"))
         // The failed token never appears with a figure.
         assertFalse(line.contains("USDC"))
     }

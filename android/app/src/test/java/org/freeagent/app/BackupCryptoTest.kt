@@ -118,6 +118,54 @@ class BackupCryptoTest {
     }
 
     @Test
+    fun v2HeaderTamperFailsCompletely() {
+        // Envelope v2 binds the clear header as GCM AAD: editing
+        // any header field of a harvested blob — here the
+        // username, then the mode — must fail decryption even
+        // with the right key.
+        val key = BackupCrypto.keyFromSignature(sigA)
+        val blob = BackupCrypto.encrypt(
+            key, payload, BackupCrypto.MODE_SIGNATURE, "ethuram", null, 1L
+        )
+        val renamed = org.json.JSONObject(blob)
+        renamed.put("username", "someoneelse")
+        assertNull(BackupCrypto.decrypt(key, renamed.toString()))
+        val remoded = org.json.JSONObject(blob)
+        remoded.put("mode", BackupCrypto.MODE_PASSPHRASE)
+        assertNull(BackupCrypto.decrypt(key, remoded.toString()))
+        val redated = org.json.JSONObject(blob)
+        redated.put("createdAt", 2L)
+        assertNull(BackupCrypto.decrypt(key, redated.toString()))
+    }
+
+    @Test
+    fun v1BlobStillDecrypts() {
+        // A genuine version-1 blob (AES-256-GCM, NO header AAD),
+        // built the way the pre-v2 code built it, must stay
+        // readable — existing user backups are never orphaned
+        // by an envelope upgrade.
+        val key = BackupCrypto.keyFromSignature(sigA)
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(key, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        val ct = cipher.doFinal(payload)
+        val enc = java.util.Base64.getEncoder()
+        val root = org.json.JSONObject()
+            .put("format", "LILLEBAK")
+            .put("version", 1)
+            .put("mode", BackupCrypto.MODE_SIGNATURE)
+            .put("iv", enc.encodeToString(iv))
+            .put("ciphertext", enc.encodeToString(ct))
+            .put("createdAt", 1L)
+            .put("username", "ethuram")
+        assertArrayEquals(payload, BackupCrypto.decrypt(key, root.toString()))
+    }
+
+    @Test
     fun eachEncryptionUsesAFreshIv() {
         val key = BackupCrypto.keyFromSignature(sigA)
         val one = BackupCrypto.encrypt(key, payload, BackupCrypto.MODE_SIGNATURE, "u", null, 1L)

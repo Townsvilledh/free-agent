@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Design tokens (v1.0.43 UX spec section 3.1): true
+     black identity, dark only; bright orange reserved
+     for action/state; user bubble deep-orange tint. -->
+<resources>
+    <color name="ic_launcher_background">#000000</color>
+    <color name="lille_bg">#000000</color>
+    <color name="lille_surface_low">#141210</color>
+    <color name="lille_surface">#1C1A17</color>
+    <color name="lille_surface_high">#26231F</color>
+    <color name="lille_outline_variant">#2A2723</color>
+    <color name="lille_outline">#4A443C</color>
+    <color name="lille_text_primary">#F5EFE7</color>
+    <color name="lille_text_secondary">#CFC8BC</color>
+    <color name="lille_text_muted">#ADA294</color>
+    <color name="lille_primary">#F7931A</color>
+    <color name="lille_on_primary">#1A1206</color>
+    <color name="lille_primary_text">#FFB25E</color>
+    <color name="lille_user_bubble">#3D2812</color>
+    <color name="lille_success">#4ADE80</color>
+    <color name="lille_warning">#FACC15</color>
+    <color name="lille_error">#F87171</color>
+    <color name="lille_info">#38BDF8</color>
+</resources>

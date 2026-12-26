@@ -92,6 +92,32 @@ class BrowserPanelTest {
     }
 
     @Test
+    fun waitingLineNamesTheWorkAhead() {
+        // v1.0.39: the waiting line shows only when
+        // every lane is busy, and names that work.
+        val line = BrowserPanel.waitingLine(
+            listOf("Fluid bug hunt", "Mostro investigation")
+        )
+        assertTrue(line.contains("Fluid bug hunt"))
+        assertTrue(line.contains("Mostro investigation"))
+        assertTrue(line.contains("other work continues"))
+        assertFalse(NarrationGuard.containsNarration(line))
+        assertEquals(
+            BrowserPanel.WAITING_OTHER_LINE,
+            BrowserPanel.waitingLine(emptyList())
+        )
+        assertFalse(
+            NarrationGuard.containsNarration(
+                BrowserPanel.QUEUED_OBSERVATION
+            )
+        )
+        assertTrue(
+            BrowserPanel.QUEUED_OBSERVATION
+                .contains("non-browser steps")
+        )
+    }
+
+    @Test
     fun labelsArePlain() {
         for (label in listOf(
             BrowserPanel.WATCH_LABEL,

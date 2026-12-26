@@ -519,6 +519,74 @@ object TaskControl {
         )
     }
 
+    // ---------- packaged-action re-tap (v1.0.69) ----------
+
+    /** What tapping a packaged action (her X creation /
+     *  connect, the user's X connect) must DO when its
+     *  record is already live. Ethuram's phone, 22 Dec:
+     *  the X profile task "starts stops halfway no
+     *  greeting/continue" — the re-tap only stamped a
+     *  restart and echoed a status line; a PAUSED record
+     *  was never re-enqueued and a PARKED panel was
+     *  never reopened, so the tap continued nothing. */
+    enum class RetapAction {
+        /** Paused/resting: enqueue — she picks it up now. */
+        RESUME_NOW,
+        /** Parked at his step: reopen the browser panel
+         *  there; the handback resumes her. */
+        REOPEN_PANEL,
+        /** Queued/running: already in motion, just say so. */
+        ALREADY_GOING
+    }
+
+    fun retapAction(state: String): RetapAction = when (state) {
+        TaskStates.PARKED_AT_WALL -> RetapAction.REOPEN_PANEL
+        TaskStates.QUEUED, TaskStates.RUNNING ->
+            RetapAction.ALREADY_GOING
+        // FAILED / NEEDS_RUNNER included (v1.0.70):
+        // the tap is his explicit retry, and the
+        // runner's door requeues through QUEUED —
+        // before that, this enqueue threw inside the
+        // worker and the record never moved.
+        else -> RetapAction.RESUME_NOW
+    }
+
+    /**
+     * The live record a packaged action re-adopts:
+     * the NEWEST non-terminal record carrying one of
+     * [titles] (v1.0.70). The callers used
+     * firstOrNull over the store's file order —
+     * oldest first — so one stale failed/paused
+     * record from an earlier attempt shadowed every
+     * newer run forever: each tap re-adopted the dead
+     * record and the fresh work never started.
+     */
+    fun newestLiveRecord(
+        tasks: List<JSONObject>, titles: Set<String>
+    ): JSONObject? = tasks.filter {
+        it.optString("title") in titles &&
+            !TaskStates.isTerminal(it.optString("state"))
+    }.maxByOrNull {
+        maxOf(it.optLong("createdAt"), it.optLong("updatedAt"))
+    }
+
+    /** The greeting when a packaged task starts fresh —
+     *  named work, in her voice, never a generic ack:
+     *  he must see WHAT started and that she reports
+     *  here. */
+    fun packagedStartAck(label: String): String =
+        "On it — $label now. I'll work here in this " +
+            "conversation and report each step as it lands; " +
+            "if X puts a human check in front of me, I'll " +
+            "park it here with the exact tap for you."
+
+    /** The greeting when a re-tap resumes paused work. */
+    fun packagedResumeAck(label: String, steps: Int): String {
+        val at = if (steps > 0) " at step $steps" else ""
+        return "Picking it back up — $label$at, continuing " +
+            "now. I'll report here as it lands."
+    }
+
     /** The step a restarted run picked up at, or null
      *  when the record was never restarted by hand. */
     fun resumedAtStep(task: JSONObject): Int? =

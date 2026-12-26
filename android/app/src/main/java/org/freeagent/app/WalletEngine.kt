@@ -266,13 +266,25 @@ class WalletEngine(context: Context) {
             return
         }
         executor.execute {
-            val out = chain.tokens.map { token ->
+            fun read(token: WalletGate.Token): AssetBalance =
                 try {
-                    val (raw, source) = balanceWithSource(chain, token, address)
+                    val (raw, source) =
+                        balanceWithSource(chain, token, address)
                     AssetBalance(token, raw, source)
                 } catch (e: Exception) {
                     AssetBalance(token, null, null)
                 }
+            var out = chain.tokens.map { read(it) }
+            // Second pass (v1.0.68, phone 22 Dec: WETH
+            // rows showed failed reads while neighbours
+            // loaded — a burst of sequential reads trips
+            // public-RPC rate limits, and the last token
+            // eats it). One retry of only the failures,
+            // after the rest, before calling it couldn't
+            // load.
+            if (out.any { it.raw == null }) {
+                try { Thread.sleep(600) } catch (_: Exception) {}
+                out = out.map { if (it.raw == null) read(it.token) else it }
             }
             mainHandler.post { done(out) }
         }

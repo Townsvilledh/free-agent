@@ -248,6 +248,17 @@ class SkillStore(private val io: TextIO) {
             .put("version", 1)
             .put("successes", 1)
             .put("updatedAt", at)
+            // Outcome ledger + lifecycle (v1.0.50 slice A):
+            // status/outcomes/parentVersion/journal ride the
+            // same record; candidate/quarantined/pruned never
+            // render into prompts (match filters below).
+            .put("status", "active")
+            .put("parentVersion", 0)
+            .put("outcomes", JSONObject().put("ok", 0)
+                .put("fail", 0).put("bounces", 0))
+            .put("source", "task")
+            .put("history", JSONArray())
+            .put("journal", JSONArray())
         skillsArray(doc).put(skill)
         save(doc)
         return skill
@@ -257,6 +268,25 @@ class SkillStore(private val io: TextIO) {
 
     /** Skills whose trigger tokens overlap [jobText]'s
      *  tokens, best overlap first; at most [limit]. */
+    /** Slice B (v1.0.51): store a distilled failure
+     *  anti-skill, deduped by slug (repeat debits the
+     *  existing record). Only active ones render (match
+     *  gate); candidate/quarantined never do. */
+    fun recordAntiSkill(candidate: JSONObject): JSONObject {
+        val doc = load()
+        val existing = findSkill(
+            doc, candidate.optString("slug")
+        )
+        if (existing != null) {
+            SelfImprove.credit(existing, ok = false)
+            save(doc)
+            return existing
+        }
+        skillsArray(doc).put(candidate)
+        save(doc)
+        return candidate
+    }
+
     fun match(jobText: String, limit: Int = 2): List<JSONObject> {
         if (limit <= 0) return emptyList()
         val jobTokens = tokens(jobText).toSet()
@@ -265,9 +295,19 @@ class SkillStore(private val io: TextIO) {
         val scored = mutableListOf<Pair<JSONObject, Int>>()
         for (i in 0 until arr.length()) {
             val skill = arr.optJSONObject(i) ?: continue
+            // Lifecycle gate (v1.0.50): only active skills
+            // render; candidate/quarantined/pruned never do.
+            val status = skill.optString("status", "active")
+            if (status != "active") continue
             val triggerTokens = tokens(skill.optString("trigger")).toSet()
             val overlap = triggerTokens.intersect(jobTokens).size
-            if (overlap > 0) scored.add(skill to overlap)
+            if (overlap > 0) {
+                // Outcome weighting: proven above unproven.
+                val o = skill.optJSONObject("outcomes")
+                val proven = (o?.optInt("ok") ?: 0) -
+                    (o?.optInt("fail") ?: 0)
+                scored.add(skill to overlap * 100 + proven)
+            }
         }
         return scored
             .sortedByDescending { it.second }
@@ -331,6 +371,17 @@ class SkillStore(private val io: TextIO) {
                 knownPitfalls.add(pitfall)
             }
         }
+        // Keep prior version for rollback (v1.0.50 slice A).
+        SelfImprove.ensureLifecycle(skill)
+        skill.optJSONArray("history")?.put(JSONObject()
+            .put("steps", JSONArray(skill.optJSONArray("steps")
+                ?.toString() ?: "[]"))
+            .put("pitfalls", JSONArray(skill.optJSONArray("pitfalls")
+                ?.toString() ?: "[]"))
+            .put("version", skill.optInt("version", 1))
+            .put("trigger", skill.optString("trigger"))
+            .put("title", skill.optString("title")))
+        skill.put("parentVersion", skill.optInt("version", 1))
         skill.put("successes", skill.optInt("successes", 0) + 1)
         skill.put("version", skill.optInt("version", 1) + 1)
         skill.put("updatedAt", at)

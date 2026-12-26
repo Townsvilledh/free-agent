@@ -383,7 +383,11 @@ object TaskTransparency {
             TaskStates.QUEUED ->
                 "Starts on its own — nothing needed from you."
             TaskStates.RUNNING ->
-                "Now: working on the next step."
+                "Now: " + RouteDeadline.statusLine(
+                    task.optLong("brainStartedAt", 0L),
+                    task.optLong("lastMovementAt", 0L),
+                    now, waiting = true
+                )
             TaskStates.WAITING_NETWORK ->
                 "Waiting for the network to come back — " +
                     "she continues on her own." + retryBit(task, now) +
@@ -398,8 +402,10 @@ object TaskTransparency {
                         "continues on her own." + retryBit(task, now) +
                         watchdogBit(task)
                 } else {
-                    "Taking a short pause before the next step — " +
-                        "she continues on her own." + retryBit(task, now) +
+                    "Waiting for an answer to come back — " +
+                        "she continues on her own." +
+                        retryBit(task, now) +
+                        movementBit(task, now) +
                         watchdogBit(task)
                 }
             TaskStates.PARKED_AT_WALL -> {
@@ -414,9 +420,22 @@ object TaskTransparency {
                             "browser panel above."
                 }
             }
-            TaskStates.PAUSED ->
-                StateCoherence.coherentNote(task, state)
-                    ?: "Say the word here and she picks it back up."
+            TaskStates.PAUSED -> {
+                // Distinct per job (v1.0.48): reason
+                // and remaining work ride the card, so
+                // two paused jobs never read as the
+                // same card twice.
+                val reason = StateCoherence.coherentNote(
+                    task, state)
+                val remaining =
+                    TaskPlanning.remainingText(task)
+                listOfNotNull(
+                    reason,
+                    remaining.takeIf { it.isNotEmpty() },
+                    "Say the word here and she picks " +
+                        "it back up."
+                ).joinToString(" ")
+            }
             TaskStates.NEEDS_RUNNER ->
                 "This job needs code execution, which can't run " +
                     "on this phone — it was exported as a task " +
@@ -513,6 +532,18 @@ object TaskTransparency {
     /** " Next try around 4:05 AM." when the record carries
      *  a retry time still ahead; silence otherwise (a due
      *  retry needs no narration — the worker is on it). */
+    /** Elapsed + last movement for a waiting task
+     *  (v1.0.58 route-hang fix): the status must say how
+     *  long and when it last moved, in work terms. */
+    private fun movementBit(task: JSONObject, now: Long): String {
+        val started = task.optLong("brainStartedAt", 0L)
+        val moved = task.optLong("lastMovementAt", 0L)
+        if (started <= 0L && moved <= 0L) return ""
+        return " " + RouteDeadline.statusLine(
+            started, moved, now, waiting = true
+        )
+    }
+
     private fun retryBit(task: JSONObject, now: Long): String {
         val next = task.optLong("nextRetryAt", 0L)
         return if (next > now) {
@@ -539,6 +570,70 @@ object TaskTransparency {
 
     // ---------- expansion + reports ----------
 
+    /**
+     * Repeated identical lines collapse at render
+     * with a count (v1.0.43 specimen fix; threshold
+     * fixed v1.0.48). The 1.0.43 claim never fired
+     * on Ethuram's phone: it demanded THREE
+     * consecutive repeats inside a message of at
+     * least four lines, and his screenshot showed
+     * pairs — "Checked the X sign-in" twice,
+     * "Opened github.com" twice. Two consecutive
+     * identical non-blank lines now collapse to one
+     * counted line, in any message. Stored text is
+     * untouched; this is render only.
+     */
+    fun collapseRepeatedLines(text: String): String {
+        val lines = text.split("\n")
+        if (lines.size < 2) return text
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            var j = i + 1
+            while (j < lines.size && lines[j] == lines[i] &&
+                lines[i].isNotBlank()
+            ) {
+                j++
+            }
+            val count = j - i
+            if (count >= 2) {
+                out.add(lines[i] + " · ×" + count)
+            } else {
+                out.add(lines[i])
+            }
+            i = j
+        }
+        return out.joinToString("\n")
+    }
+
+    /** Step lines with consecutive repeats counted
+     *  (v1.0.48): the step list is where the
+     *  duplicate progress lines actually live, and
+     *  the message-level collapse never saw them
+     *  as pairs. One counted line per run of
+     *  identical steps; order and failures kept. */
+    fun countedStepLines(steps: List<Step>): List<String> {
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < steps.size) {
+            var j = i + 1
+            while (j < steps.size &&
+                renderStep(steps[j]) == renderStep(steps[i]) &&
+                steps[j].ok == steps[i].ok
+            ) {
+                j++
+            }
+            val count = j - i
+            val mark = if (steps[i].ok) "✓ " else "✗ "
+            out.add(
+                mark + renderStep(steps[i]) +
+                    if (count >= 2) " · ×$count" else ""
+            )
+            i = j
+        }
+        return out
+    }
+
     private fun renderStep(step: Step): String =
         if (step.ok) step.name else step.name + " — didn't work"
 
@@ -549,17 +644,39 @@ object TaskTransparency {
      * Nothing pending is invented; the list is the past,
      * plus the one honest "now" line.
      */
+    /** Activity summary (v1.0.44 UX queue): one line
+     *  naming step count, repeated identical steps
+     *  collapsed into a count, and failures — summary
+     *  first, log behind it. Counts are the record's
+     *  own; nothing is estimated. */
+    fun activitySummary(task: JSONObject): String {
+        val steps = stepsFor(task)
+        if (steps.isEmpty()) return "No steps yet"
+        val names = steps.map { renderStep(it) }
+        val repeated = names.size - names.toSet().size
+        val failed = steps.count { !it.ok }
+        val parts = mutableListOf(
+            "${steps.size} step" +
+                if (steps.size == 1) "" else "s"
+        )
+        if (repeated > 0) parts.add("$repeated repeated")
+        if (failed > 0) parts.add("$failed failed")
+        return parts.joinToString(" · ")
+    }
+
     fun expandedText(task: JSONObject, now: Long): String {
         val steps = stepsFor(task)
         val state = task.optString("state")
         val out = StringBuilder()
-        out.append("Steps so far (").append(steps.size).append("):")
+        out.append("Activity · ")
+            .append(activitySummary(task))
+        out.append("\nSteps so far (").append(steps.size)
+            .append("):")
         if (steps.isEmpty()) {
             out.append("\nNo steps recorded yet.")
         }
-        for (step in steps) {
-            out.append("\n").append(if (step.ok) "✓ " else "✗ ")
-                .append(renderStep(step))
+        for (line in countedStepLines(steps)) {
+            out.append("\n").append(line)
         }
         // The "now" line exists only for states where
         // something is genuinely pending — a finished or
@@ -638,14 +755,14 @@ object TaskTransparency {
             else -> "What she's done so far:"
         }
         val out = StringBuilder(header)
-        val shown = steps.take(MAX_REPORT_STEPS)
-        for (step in shown) {
-            out.append("\n").append(if (step.ok) "✓ " else "✗ ")
-                .append(renderStep(step))
+        val lines = countedStepLines(steps)
+        val shown = lines.take(MAX_REPORT_STEPS)
+        for (line in shown) {
+            out.append("\n").append(line)
         }
-        if (steps.size > shown.size) {
+        if (lines.size > shown.size) {
             out.append("\n…and ")
-                .append(steps.size - shown.size)
+                .append(lines.size - shown.size)
                 .append(" more steps.")
         }
         return out.toString()

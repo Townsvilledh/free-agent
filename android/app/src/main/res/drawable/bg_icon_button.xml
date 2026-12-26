@@ -1,8 +1,10 @@
-<!-- Round surface for the attach icon button (v0.10 UI polish). -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <gradient
-        android:startColor="#33302B"
-        android:endColor="#232120"
-        android:angle="270" />
-</shape>
+<!-- Icon button (v1.0.43 tokens): flat surface-high
+     disc with ripple feedback. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33F7931A">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/lille_surface_high" />
+        </shape>
+    </item>
+</ripple>

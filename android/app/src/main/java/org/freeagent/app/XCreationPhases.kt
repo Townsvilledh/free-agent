@@ -85,6 +85,21 @@ object XCreationPhases {
     const val MAX_SWITCHES = 1
     const val POLL_BUDGET = 6
 
+    /**
+     * True when a "code" challenge on the creation
+     * lane is HER OWN mailbox code, not a human wall
+     * (v1.0.70): X's "enter the verification code"
+     * page matches the generic code-wall needles, but
+     * the code went to the committed mailbox she polls
+     * herself in EMAIL_VERIFY. Parking there handed
+     * Ethuram a step he cannot do (he has neither the
+     * mailbox nor the code). Captcha/phone/login
+     * challenges stay walls; a code challenge with no
+     * committed mailbox stays a wall.
+     */
+    fun isOwnMailboxCode(task: JSONObject, kind: String): Boolean =
+        kind == "code" && committedAddress(task).isNotEmpty()
+
     /** Switch reasons — recorded evidence kinds, named
      *  on the record when a switch is taken. */
     const val REASON_X_REFUSED = "x_refused"

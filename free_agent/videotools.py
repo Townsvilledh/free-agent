@@ -421,7 +421,14 @@ def resolve_steps(task_dir, args):
 def capture_walkthrough(task_dir, args):
     """Run the scripted Chromium capture. args: steps (list), name
     (frames subdir), width/height, expect_text (list of phrases the
-    brief says must be shown — checked against captured page text)."""
+    brief says must be shown — checked against captured page text).
+    Input errors first: the steps file is the user's input, so a bad
+    or missing steps file must be reported before any host error
+    (missing node/Chromium) can mask it.
+    """
+    steps, serr = resolve_steps(task_dir, args)
+    if serr:
+        return f"error: {serr}"
     node = shutil.which("node")
     if not node:
         return "error: node not found on this host (capture engine needs node)"
@@ -431,9 +438,6 @@ def capture_walkthrough(task_dir, args):
             or shutil.which("google-chrome")
     if not chrome:
         return "error: no Chromium binary found for capture"
-    steps, serr = resolve_steps(task_dir, args)
-    if serr:
-        return f"error: {serr}"
     if len(steps) > 60:
         return "error: too many capture steps (max 60)"
     for s in steps:

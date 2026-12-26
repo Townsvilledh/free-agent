@@ -259,6 +259,7 @@ class TaskToolsTest {
                 TaskTools.Executor.CALENDAR -> "calendar"
                 TaskTools.Executor.MAIL -> "mail"
                 TaskTools.Executor.MEMORY -> "memory"
+                TaskTools.Executor.CONNECTOR -> "connector"
                 TaskTools.Executor.UNKNOWN -> "error: unknown tool"
             }
             observations.add(observation)

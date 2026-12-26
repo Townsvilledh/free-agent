@@ -31,7 +31,8 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -135,7 +136,18 @@ class MainActivity : AppCompatActivity() {
             "tense — never narrate a finished result. If the user is " +
             "giving you a job to do in the world — not a question to " +
             "answer — and no task has been started for it, answer in " +
-            "chat as far as chat reaches. Never ask " +
+            "chat as far as chat reaches. Technical work is " +
+            "EXECUTED, never echoed: do the real work with " +
+            "tools, verify the output, deliver the result — " +
+            "restating the request or describing a plan " +
+            "instead of doing it is a failed reply. " +
+            "Reason from first principles, all-round, in " +
+            "your own mind: whole picture around the " +
+            "task, adjacent risks/opportunities, " +
+            "second-order effects, what the user " +
+            "didn't ask but needs; thorough, original " +
+            "angles others miss; surface-only or " +
+            "generic filler is a failed reply. Never ask " +
             "\"Want me to take that on as a task?\" — jobs are " +
             "started by the app, never by asking."
         private const val MAX_HISTORY = 20
@@ -194,14 +206,32 @@ class MainActivity : AppCompatActivity() {
          *  settles. Cleared in finishFlight as a leak
          *  guard: a reaction never jumps to a later reply. */
         var pendingLiveReaction: String? = null
+        /** Route-hang discipline (v1.0.58): when this
+         *  reply walk began / last moved, and the queued
+         *  route's overall deadline. The watchdog bounds
+         *  silence from these stamps. */
+        var brainStartedAt = 0L
+        /** v1.0.67 privacy: tiers this flight's walk may
+         *  touch (intersection across queued messages).
+         *  Fallback narrows, never widens. */
+        var privacyTiers: Set<Privacy.Tier>? = null
+        var lastMovementAt = 0L
+        var hordeDeadlineAt = 0L
     }
 
-    private lateinit var transcript: LinearLayout
-    private lateinit var scrollView: ScrollView
+    // Transcript RecyclerView (v1.0.53): recycled rows,
+    // only visible bubbles attach (TranscriptAdapter).
+    private lateinit var transcript: RecyclerView
+    private val transcriptAdapter = TranscriptAdapter()
+    private lateinit var transcriptLayout: LinearLayoutManager
     private lateinit var input: EditText
     private lateinit var sendButton: ImageButton
     private lateinit var attachButton: ImageButton
     private lateinit var headerMascot: ImageView
+    private lateinit var headerState: TextView
+    private lateinit var latestPill: Button
+    private var mascotBreath: android.animation.ValueAnimator? = null
+    private var lastPaintMs = 0L
 
     /** The RENDERED chat's live reply bubble — the one
      *  replaceCurrentReply rewrites as an answer streams in.
@@ -227,7 +257,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var browserPanelContainer: FrameLayout
     private lateinit var browserPanelWaiting: TextView
     private lateinit var browserPanelExpand: ImageButton
-    private lateinit var browserPanelAction: ImageButton
+    private lateinit var browserPanelAction: Button
     private lateinit var browserPanelClose: ImageButton
     private lateinit var browserChip: TextView
     private var panelState: BrowserPanel.State = BrowserPanel.State.HIDDEN
@@ -291,6 +321,15 @@ class MainActivity : AppCompatActivity() {
 
     /** Currently picked attachment (uri + display name + mime), or null. */
     private var pendingAttachment: Triple<Uri, String, String?>? = null
+    // Media send Slice 1 (v1.0.50): multi-pick batch; send
+    // never waits on copy/process (background after bubble).
+    private val pendingAttachments =
+        mutableListOf<Triple<Uri, String, String?>>()
+
+    /** True while renderChat restores a saved draft, so
+     *  the restore itself is not saved as a new draft. */
+    private var restoringDraft = false
+    private var draftChatId = ""
     // v1.0.1 reply-to-message: the pending quote — (quoted
     // role, snippet) set from the long-press menu's Reply.
     private var pendingQuote: Pair<String, String>? = null
@@ -344,6 +383,22 @@ class MainActivity : AppCompatActivity() {
     private val vault by lazy { DeviceVault(this) }
     private var brainChain: List<BrainFailure.Route> = BrainFailure.KEYLESS_CHAIN
 
+    /** v1.0.67 escalation consent: chatId -> exact redacted
+     *  payload awaiting the user's "send redacted". */
+    private val pendingPrivacyConsent = mutableMapOf<String, String>()
+
+    private fun groqZdrConfirmed(): Boolean =
+        getSharedPreferences("lille_privacy", MODE_PRIVATE)
+            .getBoolean(Privacy.GROQ_ZDR_PREF, false)
+
+    /** Chain this flight may walk under its privacy tiers. */
+    private fun effectiveChain(flight: Flight):
+        List<BrainFailure.Route> {
+        val tiers = flight.privacyTiers ?: return brainChain
+        val zdr = groqZdrConfirmed()
+        return brainChain.filter { Privacy.tierOf(it, zdr) in tiers }
+    }
+
     private fun refreshBrainChain() {
         brainChain = BrainFailure.chain(
             OwnKeyRoutes.presentRoutes(
@@ -371,8 +426,9 @@ class MainActivity : AppCompatActivity() {
     private var fluidIdentity: FluidIdentityStore.Identity? = null
 
     private val pickAttachment =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) onAttachmentPicked(uri)
+        registerForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            uris.forEach { onAttachmentPicked(it) }
         }
 
     private fun flightFor(chatId: String): Flight =
@@ -385,6 +441,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BrowserSession.installResourceProbe(this)
 
         // v0.10 Fluid login gate (LOGIN.md) — the gate guards
         // the UI only: background workers (TaskWorker,
@@ -421,11 +478,32 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         transcript = findViewById(R.id.transcript)
-        scrollView = findViewById(R.id.scrollView)
+        transcriptLayout = LinearLayoutManager(this)
+        transcript.layoutManager = transcriptLayout
+        transcript.adapter = transcriptAdapter
+        transcript.itemAnimator = null
         input = findViewById(R.id.messageInput)
         sendButton = findViewById(R.id.sendButton)
         attachButton = findViewById(R.id.attachButton)
         headerMascot = findViewById(R.id.headerMascot)
+        headerState = findViewById(R.id.headerState)
+        latestPill = findViewById(R.id.latestPill)
+        latestPill.setOnClickListener {
+            latestPill.visibility = View.GONE
+            transcript.post {
+                val target = TranscriptMath.scrollTarget(
+                    transcriptAdapter.rowCount())
+                if (target >= 0)
+                    transcript.scrollToPosition(target)
+            }
+        }
+        // Mascot tap: small playful response (decided).
+        headerMascot.setOnClickListener {
+            LilleMotion.mascotTap(this, headerMascot)
+        }
+        LilleMotion.pressScale(sendButton, 0.94f)
+        maybeRequestNotificationPermission()
+        openNotificationChat(intent)
         defaultHint = input.hint ?: ""
         attachmentBar = findViewById(R.id.attachmentBar)
         attachmentThumb = findViewById(R.id.attachmentThumb)
@@ -507,6 +585,21 @@ class MainActivity : AppCompatActivity() {
         }
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun afterTextChanged(s: android.text.Editable?) {
+                // Composer depth (v1.0.47): the draft
+                // persists per chat — process death or
+                // switching chats never loses a typed
+                // message. Sending clears it (the text
+                // change to empty saves empty).
+                if (renderedChatId.isNotEmpty() &&
+                    !restoringDraft
+                ) {
+                    getSharedPreferences(
+                        "lille_drafts", MODE_PRIVATE
+                    ).edit().putString(
+                        ThreadVoices.draftKey(renderedChatId),
+                        s?.toString() ?: ""
+                    ).apply()
+                }
                 updateComposerState()
             }
 
@@ -531,12 +624,14 @@ class MainActivity : AppCompatActivity() {
             // was attached. */* keeps the picker open to any document.
             pickAttachment.launch(arrayOf("image/*", "*/*"))
         }
+        wireMicButton()
         findViewById<Button>(R.id.clearAttachmentButton).setOnClickListener { clearAttachment() }
         findViewById<Button>(R.id.clearQuoteButton).setOnClickListener { clearPendingQuote() }
 
         uiAlive = true
         activeChatId = chatStore.ensureActiveChat()
         renderChat(activeChatId)
+        openNotificationChat(intent)
         mainHandler.postDelayed(panelTick, 3_000)
     }
 
@@ -552,10 +647,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Notification deep-link (v1.0.43): tap opens the
+     *  relevant chat. */
+    private fun openNotificationChat(
+        incoming: android.content.Intent?
+    ) {
+        val chatId = incoming?.getStringExtra(
+            LilleNotify.EXTRA_CHAT_ID
+        ) ?: return
+        if (chatId.isEmpty() || !::chatStore.isInitialized) {
+            return
+        }
+        chatStore.setActive(chatId)
+        renderChat(chatId)
+    }
+
+    /** Notification permission, asked once in context
+     *  (first open after this build); declined = stop
+     *  asking — the in-chat reports still carry every
+     *  event. */
+    private fun maybeRequestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val prefs = getSharedPreferences(
+            "lille_notify", MODE_PRIVATE
+        )
+        if (prefs.getBoolean("permission_asked", false)) {
+            return
+        }
+        if (checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager
+                .PERMISSION_GRANTED
+        ) {
+            return
+        }
+        prefs.edit().putBoolean("permission_asked", true)
+            .apply()
+        requestPermissions(
+            arrayOf(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ), 4301
+        )
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureInviteLink(intent)
+        openNotificationChat(intent)
         // Returning from the chat list (CLEAR_TOP reuses this
         // instance): the active chat may have changed.
         if (::chatStore.isInitialized) {
@@ -696,7 +835,7 @@ class MainActivity : AppCompatActivity() {
         auditFinishGate()
         activeChatId = chatId
         renderedChatId = chatId
-        transcript.removeAllViews()
+        transcriptAdapter.clear()
         liveBubble = null
         queuedBubbles.clear()
 
@@ -734,7 +873,44 @@ class MainActivity : AppCompatActivity() {
         val flight = flights[chatId]
         val waiting = flight?.queue?.waitingCount ?: 0
         val userBubbles = mutableListOf<Pair<TextView, String>>()
+        var lastMinute = -1L
+        var lastDay = ""
         for ((index, m) in messages.withIndex()) {
+            // Date pill + grouped timestamps (v1.0.43):
+            // a pill when the day changes, a time meta
+            // when the minute changes; unknown times
+            // (older records) show neither.
+            val ts = m.optLong("ts", 0L)
+            if (ts > 0L) {
+                val day = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd", java.util.Locale.getDefault()
+                ).format(java.util.Date(ts))
+                if (day != lastDay) {
+                    lastDay = day
+                    val pill = TextView(this)
+                    pill.text = java.text.SimpleDateFormat(
+                        "EEE d MMM yyyy",
+                        java.util.Locale.getDefault()
+                    ).format(java.util.Date(ts))
+                    pill.textSize = 12f
+                    pill.setTextColor(
+                        Color.parseColor("#ADA294")
+                    )
+                    pill.setBackgroundResource(
+                        R.drawable.bg_card
+                    )
+                    pill.setPadding(dp(10), dp(4), dp(10), dp(4))
+                    val pp = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    pp.gravity = Gravity.CENTER_HORIZONTAL
+                    pp.topMargin = dp(8)
+                    pp.bottomMargin = dp(4)
+                    pill.layoutParams = pp
+                    transcriptAdapter.add(pill)
+                }
+            }
             val role = m.optString("role")
             val display = if (m.has("display")) m.optString("display")
                 else m.optString("content")
@@ -764,7 +940,97 @@ class MainActivity : AppCompatActivity() {
                     "\n(Tap for the step list)"
                 }
             }
-            val bubble = appendLine(if (role == "user") "You" else "Lille", shown)
+            // Five voices + attachments in-thread
+            // (v1.0.47): the task status renders as the
+            // task card voice; a user attachment renders
+            // as a file chip under the bubble (the
+            // stored marker stays in the record).
+            val attachName =
+                ThreadVoices.attachmentName(display)
+            val shownText = if (attachName != null &&
+                statusTask == null
+            ) {
+                val stripped =
+                    ThreadVoices.stripAttachmentMarker(shown)
+                if (stripped.isEmpty()) {
+                    ThreadVoices.attachmentChipLabel(
+                        attachName, null)
+                } else {
+                    stripped
+                }
+            } else {
+                shown
+            }
+            val bubble = appendLine(
+                if (role == "user") "You" else "Lille",
+                collapseRepeatedLines(shownText),
+                voice = ThreadVoices.classify(
+                    role, statusTask != null)
+            )
+            if (attachName != null && statusTask == null &&
+                shownText != ThreadVoices.attachmentChipLabel(
+                    attachName, null)
+            ) {
+                appendLine(
+                    "You",
+                    ThreadVoices.attachmentChipLabel(
+                        attachName, null),
+                    voice = ThreadVoices.Voice.RECEIPT
+                )
+            }
+            // Receipt voice + ember wiring (v1.0.47): a
+            // completed task whose completion gate
+            // evidence stands (the SAME gate that
+            // authorises its notification) shows its
+            // receipt chip; embers play once, only when
+            // the job was major — never routine, never
+            // partial, never unverified.
+            if (statusTask != null &&
+                statusTask.optString("state") ==
+                TaskStates.COMPLETED
+            ) {
+                val verified = LilleNotify.shouldNotify(
+                    statusTask, TaskStates.COMPLETED)
+                val receipt = UxChips.receiptChip(
+                    verified,
+                    statusTask.optBoolean(
+                        "partialCompletion"),
+                    TaskPlanning.openItems(statusTask).size,
+                    emptyList()
+                )
+                if (receipt != null) {
+                    appendLine(
+                        "Lille", receipt.label,
+                        voice = ThreadVoices.Voice.RECEIPT
+                    )
+                    val planItems =
+                        TaskPlanning.subgoals(statusTask).size
+                    val toolSteps = statusTask
+                        .optJSONArray("messages")?.length()
+                        ?: 0
+                    if (uiAlive) {
+                        LilleMotion.playEmbersIfAllowed(
+                            this,
+                            findViewById(
+                                android.R.id.content),
+                            statusTaskId,
+                            verified,
+                            statusTask.optBoolean(
+                                "partialCompletion"),
+                            TaskPlanning.openItems(
+                                statusTask).size,
+                            ThreadVoices.isMajor(
+                                planItems, toolSteps)
+                        )
+                    }
+                }
+            }
+            if (ts > 0L && ts / 60_000L != lastMinute) {
+                lastMinute = ts / 60_000L
+                appendTimestamp(
+                    ts, if (role == "user") "You" else "Lille"
+                )
+            }
             bubble.setOnLongClickListener {
                 showMessageMenu(chatId, index, role, display, bubble)
                 true
@@ -792,7 +1058,7 @@ class MainActivity : AppCompatActivity() {
                 if (expandedTaskIds.contains(statusTaskId) &&
                     TaskWatchdog.runNowOffered(statusTask.optString("state"))
                 ) {
-                    transcript.addView(
+                    transcriptAdapter.add(
                         LilleMenu.actionRow(this, "Run now") {
                             TaskWorker.enqueueForced(this, statusTaskId)
                             Toast.makeText(
@@ -839,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
                         stitch(flight.carry, flight.partial)
                     ) ?: flight.statusText
                 flight.statusText != null -> flight.statusText!!
-                flight.replyOpen -> "…thinking"
+                flight.replyOpen -> "Lille is working…"
                 else -> null
             }
             if (liveText != null) {
@@ -850,35 +1116,182 @@ class MainActivity : AppCompatActivity() {
                 attachLiveMenu(chatId, bubble)
             }
         }
+        // Secure credential card (v1.0.43): a task parked
+        // on request_credential renders its card in this
+        // thread. Submit writes straight to the vault;
+        // chat receives only the receipt line. Cancel
+        // leaves the not-saved line. Either way the task
+        // resumes and continues honestly.
+        for (task in allTasks) {
+            if (task.optString(ChatTaskLink.ORIGIN_FIELD) != chatId) {
+                continue
+            }
+            if (task.optString("state") != TaskStates.PAUSED) {
+                continue
+            }
+            val req = CredentialBox.pendingRequest(task)
+                ?: continue
+            val (service, kind) = req
+            val taskId = task.optString("id")
+            transcriptAdapter.add(
+                CredentialBox.buildCard(
+                    this, service, kind,
+                    onSubmit = { username, secret ->
+                        val receipt = CredentialBox.submit(
+                            this, service, kind,
+                            username, secret
+                        )
+                        if (receipt != null) {
+                            settleCredentialRequest(
+                                chatId, taskId, receipt,
+                                service, kind, saved = true
+                            )
+                        } else {
+                            Toast.makeText(
+                                this,
+                                "Could not save securely — " +
+                                    "nothing was stored.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            renderChat(chatId)
+                        }
+                    },
+                    onCancel = {
+                        settleCredentialRequest(
+                            chatId, taskId,
+                            CredentialBox.receiptLine(
+                                service, kind, saved = false
+                            ),
+                            service, kind, saved = false
+                        )
+                    }
+                )
+            )
+        }
         if (messages.isEmpty() && (flight == null || !flight.queue.inFlight)) {
-            appendGreeting()
+            appendEmptyState(chatId)
         }
         renderedMtime = chatStore.lastModified()
+        // Draft restore (v1.0.47): switching to a chat
+        // shows its saved draft; the current chat's
+        // in-progress typing is never clobbered by a
+        // re-render of the same chat.
+        if (::input.isInitialized &&
+            draftChatId != chatId
+        ) {
+            draftChatId = chatId
+            val saved = getSharedPreferences(
+                "lille_drafts", MODE_PRIVATE
+            ).getString(
+                ThreadVoices.draftKey(chatId), "") ?: ""
+            restoringDraft = true
+            input.setText(saved)
+            input.setSelection(saved.length)
+            restoringDraft = false
+        }
         updateComposerState()
         refreshBrowserPanel()
     }
 
-    /** The first-run greeting. Transient — never stored, so
-     *  a chat's saved history is purely what the user and
-     *  Lille actually said. */
-    private fun appendGreeting() {
-        val freshWorld = chatStore.chatCount() <= 1 && chatStore.isEmpty()
+    /** Empty chat (v1.0.43): scope line + packaged-job
+     *  cards. The greeting documentation is deleted —
+     *  scope in one line, jobs as tappable cards, mascot
+     *  rationed to the header. Transient, never stored. */
+    private fun appendEmptyState(chatId: String) {
         appendLine(
             "Lille",
-            "Ready — free keyless brain, no account, no API key needed. " +
+            "Ready — free keyless brain, no account, no " +
+                "API key needed" +
                 (fluidIdentity?.let {
-                    "Connected with your Fluid name @${it.username}. "
+                    ", connected as @${it.username}"
                 } ?: "") +
-                "Optional: your OWN free API keys (Groq, Gemini, Cerebras, " +
-                "OpenRouter, AgentRouter) can be added in Settings → Your API " +
-                "keys (encrypted vault) — never required, never shared." +
-                if (freshWorld) {
-                    "\n\nReinstalling, or on a new phone? Settings → Backup & " +
-                        "restore can bring your previous chats and tasks back."
-                } else {
-                    ""
-                }
+                ". Give me a job, or start with one of these:"
         )
+        val jobs = listOf(
+            "Research a topic and report with sources" to
+                "Research a topic for me and report back " +
+                "with sources.",
+            "Check a price from two sources" to
+                "What is the price of Bitcoin in USD " +
+                "right now? Check more than one source.",
+            "Plan a multi-step job" to
+                "Break a job I describe into ordered " +
+                "steps and work through them.",
+            "Watch a page for changes" to
+                "Watch a page for me and tell me when " +
+                "it changes."
+        )
+        for ((label, prompt) in jobs) {
+            val card = TextView(this)
+            card.text = label
+            card.textSize = 14f
+            card.setTextColor(Color.parseColor("#F5EFE7"))
+            card.setBackgroundResource(R.drawable.bg_card)
+            card.setPadding(dp(14), dp(12), dp(14), dp(12))
+            card.minHeight = dp(48)
+            card.contentDescription = "Start job: $label"
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            params.topMargin = dp(6)
+            card.layoutParams = params
+            card.setOnClickListener {
+                input.setText(prompt)
+                input.setSelection(prompt.length)
+                updateComposerState()
+            }
+            LilleMotion.pressScale(card, 0.99f)
+            transcriptAdapter.add(card)
+        }
+    }
+
+    /** Repeated identical lines collapse at render
+     *  with a count (v1.0.43; threshold fixed v1.0.48
+     *  — see TaskTransparency.collapseRepeatedLines).
+     *  Stored text is untouched. */
+    private fun collapseRepeatedLines(text: String): String =
+        TaskTransparency.collapseRepeatedLines(text)
+
+    /** Settle a credential request: receipt line into
+     *  chat (never the value), request cleared, task
+     *  resumed with the outcome named in its messages. */
+    private fun settleCredentialRequest(
+        chatId: String, taskId: String, receipt: String,
+        service: String, kind: String, saved: Boolean
+    ) {
+        chatStore.appendMessage(chatId, "assistant", receipt)
+        val store = TaskStore(this)
+        store.update(taskId) { rec ->
+            rec.remove(CredentialBox.REQUEST_FIELD)
+            rec.remove(PlanAct.APPROVAL_KIND_FIELD)
+            rec.remove(PlanAct.APPROVAL_DETAIL_FIELD)
+            val msgs = rec.optJSONArray("messages")
+                ?: org.json.JSONArray()
+            val key = CredentialBox.vaultKeyFor(service, kind)
+            msgs.put(
+                org.json.JSONObject().put("role", "user").put(
+                    "content",
+                    if (saved) {
+                        "Credential card settled: $receipt " +
+                            "Use vault_key $key with " +
+                            "browser_type_secret where the " +
+                            "value is needed; you never see " +
+                            "the value. Continue the task."
+                    } else {
+                        "Credential card settled: $receipt " +
+                            "Continue honestly without it, " +
+                            "or finish naming the blocked " +
+                            "step. Never ask for the secret " +
+                            "in chat text."
+                    }
+                )
+            )
+            rec.put("messages", msgs)
+        }
+        TaskWorker.enqueueForced(this, taskId)
+        renderedMtime = chatStore.lastModified()
+        renderChat(chatId)
     }
 
     // ---------- attachments ----------
@@ -886,24 +1299,70 @@ class MainActivity : AppCompatActivity() {
     private fun onAttachmentPicked(uri: Uri) {
         val name = queryDisplayName(uri) ?: uri.lastPathSegment ?: "attachment"
         val mime = contentResolver.getType(uri)
-        pendingAttachment = Triple(uri, name, mime)
-        attachmentName.text = name
+        val candidate = MediaSend.Item(name, mime, querySize(uri))
+        val (accepted, notes) = MediaSend.acceptBatch(
+            pendingAttachments.map {
+                MediaSend.Item(it.second, it.third, null)
+            } + candidate)
+        if (accepted.size <= pendingAttachments.size) {
+            // Over batch/size cap: say so plainly, batch stands.
+            attachmentName.text = notes.firstOrNull() ?: name
+            attachmentBar.visibility = View.VISIBLE
+            return
+        }
+        pendingAttachments.add(Triple(uri, name, mime))
+        pendingAttachment = pendingAttachments.first()
+        // Size before send (v1.0.47): data cost is user
+        // money — the bar names the size the picker
+        // reports, or stays name-only when it reports
+        // none. Never a guessed size.
+        attachmentName.text =
+            if (pendingAttachments.size > 1)
+                "${pendingAttachments.size} attachments: " +
+                    pendingAttachments.joinToString(", ") { it.second }
+            else ThreadVoices.attachmentChipLabel(
+                name, querySize(uri))
         attachmentThumb.setImageBitmap(null)
         attachmentThumb.visibility = View.GONE
         if (mime?.startsWith("image/") == true) {
-            try {
-                // API 29+ thumbnail of the user's own picked image.
-                val bmp: Bitmap = contentResolver.loadThumbnail(uri, Size(144, 144), null)
-                attachmentThumb.setImageBitmap(bmp)
-                attachmentThumb.visibility = View.VISIBLE
-            } catch (e: Exception) {
-                attachmentThumb.visibility = View.GONE
-            }
+            // Async thumbnail (v1.0.50): a slow decode never
+            // delays typing, captioning, or sending.
+            Thread {
+                try {
+                    val bmp: Bitmap = contentResolver
+                        .loadThumbnail(uri, Size(144, 144), null)
+                    runOnUiThread {
+                        attachmentThumb.setImageBitmap(bmp)
+                        attachmentThumb.visibility = View.VISIBLE
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        attachmentThumb.visibility = View.GONE
+                    }
+                }
+            }.start()
         }
         attachmentBar.visibility = View.VISIBLE
         // An attachment is composer content (v1.0.6): the
         // button face must know the composer can send.
         updateComposerState()
+    }
+
+    private fun querySize(uri: Uri): Long? {
+        return try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.SIZE),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    c.getLong(0)
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -917,6 +1376,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearAttachment() {
         pendingAttachment = null
+        pendingAttachments.clear()
         attachmentBar.visibility = View.GONE
         attachmentThumb.setImageBitmap(null)
         if (::sendButton.isInitialized) updateComposerState()
@@ -992,6 +1452,8 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                    MessageActions.Item.SPEAK ->
+                        VoiceEngine.speak(this@MainActivity, display)
                     MessageActions.Item.SHARE -> {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -1002,6 +1464,46 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+            })
+        }
+        // Media viewer (v1.0.52): attachment bubbles open
+        // the local copy.
+        val attachName = ThreadVoices.attachmentName(display)
+        if (attachName != null) {
+            card.addView(LilleMenu.divider(this))
+            card.addView(LilleMenu.actionRow(
+                this, "Open attachment") {
+                dialog?.dismiss()
+                openAttachmentViewer(attachName)
+            })
+        }
+        // (v1.0.44 UX queue) Address/hash copy: selection
+        // stays banned, so exact copyables extracted from
+        // the message get their own menu rows.
+        for (copyable in ChatMarkdown.copyables(display)
+            .take(3)
+        ) {
+            card.addView(LilleMenu.divider(this))
+            val label = if (copyable.length > 18) {
+                "Copy " + copyable.take(10) + "…" +
+                    copyable.takeLast(6)
+            } else {
+                "Copy $copyable"
+            }
+            card.addView(LilleMenu.actionRow(this, label) {
+                dialog?.dismiss()
+                val cm = getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                ) as ClipboardManager
+                cm.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "Lille address", copyable
+                    )
+                )
+                Toast.makeText(
+                    this@MainActivity, "Copied",
+                    Toast.LENGTH_SHORT
+                ).show()
             })
         }
         dialog = LilleMenu.show(this, card)
@@ -1061,7 +1563,7 @@ class MainActivity : AppCompatActivity() {
             flight.partial.isNotEmpty() || flight.carry.isNotEmpty() ->
                 stitch(flight.carry, flight.partial)
             flight.statusText != null -> flight.statusText!!
-            flight.replyOpen -> "…thinking"
+            flight.replyOpen -> "Lille is working…"
             else -> ""
         }
     }
@@ -1150,6 +1652,138 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- chat ----------
 
+
+    // ---------- voice (v1.0.52, WhatsApp method) ----------
+    private var voiceRecorder: VoiceEngine.Recorder? = null
+    private var micDownAt = 0L
+
+    private fun wireMicButton() {
+        val mic = findViewById<ImageButton>(R.id.micButton)
+        mic.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    micDownAt = System.currentTimeMillis()
+                    if (checkSelfPermission(
+                            android.Manifest.permission
+                                .RECORD_AUDIO) !=
+                        android.content.pm.PackageManager
+                            .PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(
+                            android.Manifest.permission
+                                .RECORD_AUDIO), 77)
+                    } else {
+                        val r = VoiceEngine.Recorder(this)
+                        if (r.start()) {
+                            voiceRecorder = r
+                            input.hint = "Recording… release to send"
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    input.hint = defaultHint
+                    val held = System.currentTimeMillis() - micDownAt
+                    val r = voiceRecorder; voiceRecorder = null
+                    if (r == null) {
+                        // No recorder (permission just asked):
+                        // a tap dictating is next press.
+                    } else if (held < 400) {
+                        r.cancel(); startDictation()
+                    } else {
+                        val secs = r.stop()
+                        if (secs >= VoiceNotes.MIN_SECONDS)
+                            sendVoiceNote(r.file, secs)
+                        else {
+                            r.file.delete()
+                            Toast.makeText(this,
+                                "Too short — hold to record, " +
+                                "release to send.",
+                                Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    input.hint = defaultHint
+                    voiceRecorder?.cancel(); voiceRecorder = null
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startDictation() {
+        val base = input.text.toString()
+        VoiceEngine.dictate(this,
+            onPartial = { t ->
+                input.setText(VoiceNotes.dictationMerge(base, t))
+                input.setSelection(input.text.length)
+            },
+            onFinal = { t ->
+                if (t.isNotBlank()) {
+                    input.setText(
+                        VoiceNotes.dictationMerge(base, t))
+                    input.setSelection(input.text.length)
+                }
+            },
+            onError = { e ->
+                Toast.makeText(this, e, Toast.LENGTH_LONG).show()
+            })
+    }
+
+    /**
+     * Instant send: bubble + store FIRST, transcription
+     * after. She acts on the transcript when it lands;
+     * failure keeps the note saved with an honest label.
+     */
+    private fun sendVoiceNote(file: File, seconds: Int) {
+        val chatId = activeChatId
+        val label = VoiceNotes.noteLabel("sent", seconds)
+        appendLine("You", label)
+        chatStore.appendMessage(chatId, "user",
+            VoiceNotes.turnContent(""), label)
+        renderedMtime = chatStore.lastModified()
+        VoiceEngine.transcribe(this, file) { transcript, error ->
+            runOnUiThread {
+                if (transcript != null) {
+                    appendAssistantMessage(chatId,
+                        VoiceNotes.noteLabel(
+                            "transcribed", seconds, transcript))
+                    // Act on the transcript through the
+                    // ordinary send path (queue, privacy,
+                    // steering all apply).
+                    input.setText(transcript)
+                    submitMessage()
+                } else {
+                    appendAssistantMessage(chatId,
+                        VoiceNotes.noteLabel("failed", seconds) +
+                        " (" + (error ?: "unknown") + ")")
+                }
+            }
+        }
+    }
+
+    /** Tap an attachment bubble: open the local copy in
+     *  the media viewer/player (v1.0.52). */
+    private fun openAttachmentViewer(name: String) {
+        val prefs = getSharedPreferences("lille_media",
+            MODE_PRIVATE)
+        val path = prefs.getString(name, null)
+        if (path == null) {
+            Toast.makeText(this,
+                "No local copy saved for $name yet.",
+                Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(Intent(this,
+            MediaViewerActivity::class.java)
+            .putExtra("path", path)
+            .putExtra("name", name)
+            .putExtra("kind",
+                prefs.getString("$name:kind", "file")))
+    }
+
     /**
      * Submit whatever is in the composer. Before v0.10, sending
      * during a reply was refused with a "still waiting" line and
@@ -1166,12 +1800,14 @@ class MainActivity : AppCompatActivity() {
      */
     private fun submitMessage() {
         val raw = input.text.toString().trim()
-        if (raw.isEmpty() && pendingAttachment == null) return
+        if (!MediaSend.canSend(raw, pendingAttachments.map {
+                MediaSend.Item(it.second, it.third, null) })) return
         val chatId = activeChatId
         // Fluency intake (v0.13): captured now — the picker
         // state is cleared below, but whether this message
         // carried a file is part of what it means.
-        val hadAttachment = pendingAttachment != null
+        val hadAttachment = pendingAttachments.isNotEmpty()
+        val pickedMedia = pendingAttachments.toList()
         // v1.0.1 reply-to-message: the pending quote rides
         // this send — visibly on the bubble, in the store,
         // and as marked context in what the model (or a task
@@ -1179,13 +1815,32 @@ class MainActivity : AppCompatActivity() {
         val quote = pendingQuote
 
         var outgoing = raw
-        var display = pendingAttachment?.let { (_, name, mime) ->
-            val note = "[Attached file: $name (${mime ?: "unknown type"}). " +
-                "Note: in this version the attachment is recorded by name only — " +
-                "full file/image understanding is a next step, so do not claim to have seen its contents.]"
-            outgoing = if (outgoing.isEmpty()) note else "$outgoing\n$note"
-            (if (raw.isEmpty()) "" else "$raw ") + "[attachment: $name]"
-        } ?: raw
+        var display = raw
+        if (pickedMedia.isNotEmpty()) {
+            // WhatsApp method: bubble + caption now, local
+            // copy in background below; stored-and-noted
+            // honesty until a vision route exists.
+            val items = pickedMedia.map {
+                MediaSend.Item(it.second, it.third, null) }
+            // Attachment understanding (v1.0.52): text
+            // files are really read on this phone
+            // (bounded); images carry metadata + the
+            // honest not-seen marker (vision opt-in only).
+            outgoing = AttachmentSense.turnContent(raw,
+                pickedMedia.map { (uri, name, mime) ->
+                    val kind = AttachmentSense.kindOf(mime, name)
+                    val text = if (kind == "text") try {
+                        val bytes = contentResolver
+                            .openInputStream(uri)?.use {
+                                it.readBytes().take(262144)
+                                    .toByteArray() }
+                            ?: ByteArray(0)
+                        AttachmentSense.extractText(bytes).first
+                    } catch (e: Exception) { "" } else ""
+                    AttachmentSense.Item(name, kind, text)
+                })
+            display = MediaSend.displayText(raw, items)
+        }
         if (quote != null) {
             display = ReplyQuote.displayText(quote.first, quote.second, display)
             outgoing = ReplyQuote.markedContent(quote.first, quote.second, outgoing)
@@ -1201,6 +1856,145 @@ class MainActivity : AppCompatActivity() {
         input.text.clear()
         clearAttachment()
         clearPendingQuote()
+        // Background local copy (media Slice 1): the bubble
+        // is already sent; copy failure never blocks chat.
+        if (pickedMedia.isNotEmpty()) {
+            Thread {
+                val dir = java.io.File(filesDir, "media")
+                dir.mkdirs()
+                for ((uri, name, _) in pickedMedia) {
+                    try {
+                        val safe = name.replace(
+                            Regex("[^A-Za-z0-9._-]"), "_")
+                        val dest = java.io.File(dir,
+                            "${System.currentTimeMillis()}-$safe")
+                        contentResolver.openInputStream(uri)?.use {
+                            inputStream ->
+                            dest.outputStream().use {
+                                inputStream.copyTo(it) }
+                        }
+                        // Derivative metadata beside the
+                        // copy (deleted with it); viewer
+                        // index by display name.
+                        val kind = AttachmentSense.kindOf(
+                            pickedMedia.firstOrNull {
+                                it.second == name }?.third, name)
+                        var w = 0; var h = 0
+                        if (kind == "image") {
+                            val opts = android.graphics
+                                .BitmapFactory.Options().apply {
+                                    inJustDecodeBounds = true }
+                            android.graphics.BitmapFactory
+                                .decodeFile(dest.absolutePath, opts)
+                            w = opts.outWidth; h = opts.outHeight
+                        }
+                        java.io.File(dir, dest.name +
+                            ".lille-derivative.json").writeText(
+                            JSONObject().put("name", name)
+                                .put("kind", kind)
+                                .put("width", w).put("height", h)
+                                .put("label", AttachmentSense
+                                    .understandingLabel(kind,
+                                        width = w, height = h))
+                                .toString())
+                        getSharedPreferences("lille_media",
+                            MODE_PRIVATE).edit()
+                            .putString(name, dest.absolutePath)
+                            .putString("$name:kind", kind)
+                            .apply()
+                        // Live vision opt-in (v1.0.53):
+                        // background after send; only
+                        // opted-in + own Groq key; the
+                        // description lands as a follow-
+                        // up naming the route, failure
+                        // keeps the not-seen marker.
+                        if (kind == "image" &&
+                            VisionEngine.optedIn(this)) {
+                            VisionEngine.describe(
+                                this, dest, raw) { desc, err ->
+                                runOnUiThread {
+                                    if (desc != null)
+                                        appendAssistantMessage(
+                                            chatId,
+                                            "Seen via " +
+                                            AttachmentSense
+                                                .VISION_ROUTE_LABEL +
+                                            ": " + desc)
+                                    else if (err != null)
+                                        appendAssistantMessage(
+                                            chatId, err)
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        // Per-item failure isolation: caption
+                        // and siblings stand; media kept note
+                        // already in the turn.
+                    }
+                }
+            }.start()
+        }
+        // Privacy plumbing Slice 1 (v1.0.50): classification
+        // before routing. Secret-bearing with no T0/T1 route
+        // in chain is blocked from public relays — stored
+        // locally only, honest line, nothing sent. Personal
+        // reaches the brain redacted; display keeps original.
+        refreshBrainChain()
+        // v1.0.67 privacy completion: classification before
+        // routing, per-flight tier restriction so fallback
+        // can never spill raw private content from a private
+        // route to a public/may-train one, and escalation
+        // consent showing the EXACT redacted payload.
+        val flight0 = flightFor(chatId)
+        fun restrict(tiers: Set<Privacy.Tier>) {
+            flight0.privacyTiers = flight0.privacyTiers
+                ?.intersect(tiers) ?: tiers
+        }
+        val consentPayload = pendingPrivacyConsent[chatId]
+        if (consentPayload != null &&
+            raw.lowercase() == "send redacted") {
+            pendingPrivacyConsent.remove(chatId)
+            outgoing = consentPayload
+            restrict(Privacy.allowedTiers(Privacy.Cls.PERSONAL))
+        } else {
+            val cls = Privacy.classify(outgoing)
+            val zdr = groqZdrConfirmed()
+            val chainTiers = brainChain
+                .map { Privacy.tierOf(it, zdr) }.toSet()
+            when (cls) {
+                Privacy.Cls.SECRET -> {
+                    if (chainTiers.none {
+                            it == Privacy.Tier.T0 ||
+                                it == Privacy.Tier.T1 }) {
+                        val payload =
+                            Privacy.consentPayload(outgoing)
+                        pendingPrivacyConsent[chatId] = payload
+                        val kinds = Privacy.findings(outgoing)
+                            .map { it.first }.distinct()
+                            .joinToString(", ")
+                        appendAssistantMessage(chatId,
+                            "I kept that on this phone only — " +
+                            "it looks secret-bearing ($kinds) " +
+                            "and no private route is set up, " +
+                            "so nothing was sent to a public " +
+                            "route. If you want me to work on " +
+                            "a redacted copy instead, this is " +
+                            "exactly what would be sent:\n\n" +
+                            payload + "\n\nReply \"send " +
+                            "redacted\" to send that copy, or " +
+                            "add a zero-retention own key in " +
+                            "Settings to keep it private.")
+                        return
+                    }
+                    restrict(Privacy.allowedTiers(cls))
+                }
+                Privacy.Cls.PERSONAL -> {
+                    outgoing = Privacy.redact(outgoing)
+                    restrict(Privacy.allowedTiers(cls))
+                }
+                Privacy.Cls.PUBLIC -> Unit
+            }
+        }
 
         // v0.12 — WALLET PROMPTS (WALLET.md): money moves
         // only through the deterministic parser, never
@@ -1725,6 +2519,37 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // STEERING SENDS (v1.0.52): a conduct-directing
+        // message while a task runs in this chat is a
+        // steer — recorded, applied at the next step
+        // boundary, acknowledged from the record. Never
+        // a new task, never a brain intake, never a kill.
+        if (!hadAttachment) {
+            val active = TaskStore(this).all().filter {
+                it.optString(ChatTaskLink.ORIGIN_FIELD) == chatId &&
+                    TaskStates.isResumable(it.optString("state"))
+            }.maxByOrNull { it.optLong("updatedAt", 0L) }
+            if (active != null &&
+                TaskSteer.isSteerSend(raw, true)) {
+                val taskId = active.optString("id")
+                TaskStore(this).update(taskId) {
+                    val steers = it.optJSONArray("pendingSteers")
+                        ?: JSONArray()
+                    steers.put(raw)
+                    it.put("pendingSteers", steers)
+                    EventLog.append(it, "steer",
+                        System.currentTimeMillis(),
+                        JSONObject().put("text", raw.take(120)))
+                }
+                appendAssistantMessage(chatId,
+                    TaskSteer.steerAck(
+                        TaskTransparency.titleFor(active),
+                        active.optString("state"),
+                        active.optInt("steps", 0)))
+                return
+            }
+        }
+
         // v0.13 — CHAT→TASK (the chat is the command surface):
         // a job given here is taken on by Lille herself, as
         // work in this thread. Detection is the
@@ -1796,7 +2621,11 @@ class MainActivity : AppCompatActivity() {
                 flight.history.add(
                     JSONObject()
                         .put("role", m.optString("role"))
-                        .put("content", m.optString("content"))
+                        // v1.0.67: history is content too —
+                        // the brain's working copy is redacted;
+                        // the store/display keep the original.
+                        .put("content", Privacy.redact(
+                            m.optString("content")))
                 )
             }
             flight.seeded = true
@@ -1870,7 +2699,9 @@ class MainActivity : AppCompatActivity() {
             panelTaskId,
             ::browserPanel.isInitialized &&
                 browserPanel.visibility == View.VISIBLE,
-            TaskGate.shared.browserOwnerTask()
+            panelTaskId?.takeIf {
+                TaskGate.shared.laneOf(it) != null
+            }
         )
         plan.haltTaskId?.let { haltId ->
             TaskWorker.cancel(this, haltId)
@@ -1908,13 +2739,17 @@ class MainActivity : AppCompatActivity() {
     private fun openBrowserCommand(chatId: String) {
         val store = TaskStore(this)
         val task = StatusProbe.latestTaskForChat(store.all(), chatId)
-        val ownerId = TaskGate.shared.browserOwnerTask()
         val taskId = task?.optString("id") ?: ""
+        // PER-TASK LANES (v1.0.39): this chat's work
+        // watches its OWN lane; the waiting state shows
+        // only when every lane is busy with other work.
         val state = BrowserPanel.stateFor(
             task?.optString("state"),
             task != null && TaskRunner.isBrowserTask(task),
-            ownerId != null && ownerId == taskId,
-            ownerId != null && ownerId != taskId,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.laneOf(taskId) != null,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.allLanesBusyFor(taskId),
             task?.optBoolean("browserTakeover", false) == true
         )
         val dismissed = taskId.isNotEmpty() &&
@@ -2228,6 +3063,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Re-tap of a packaged action whose record is
+     *  already live (v1.0.69 — Ethuram's phone: X
+     *  profile task "starts stops halfway no
+     *  greeting/continue"): the tap must CONTINUE the
+     *  work, never just echo a status line. Paused or
+     *  resting work is re-enqueued; work parked at his
+     *  step reopens the browser panel there with the
+     *  exact step named; queued/running work says so.
+     *  Every branch greets by name. */
+    private fun adoptLivePackagedTask(
+        chatId: String, label: String, live: JSONObject
+    ) {
+        val id = live.optString("id")
+        linkTaskToChat(id, chatId)
+        stampRestartIfPickup(live)
+        when (TaskControl.retapAction(live.optString("state"))) {
+            TaskControl.RetapAction.RESUME_NOW -> {
+                if (live.optString("state") ==
+                    TaskStates.WAITING_ROUTE ||
+                    live.optString("state") ==
+                    TaskStates.WAITING_NETWORK
+                ) {
+                    TaskWorker.enqueueForced(this, id)
+                } else {
+                    TaskWorker.enqueue(this, id)
+                }
+                appendAssistantMessage(
+                    chatId,
+                    TaskControl.packagedResumeAck(
+                        label.replaceFirstChar { it.lowercase() },
+                        live.optInt("steps", 0)
+                    )
+                )
+            }
+            TaskControl.RetapAction.REOPEN_PANEL -> {
+                if (panelDismissedTaskId == id) {
+                    panelDismissedTaskId = null
+                }
+                if (panelClosedTaskId == id) {
+                    panelClosedTaskId = null
+                    panelClosedState = null
+                }
+                refreshBrowserPanel()
+                appendAssistantMessage(
+                    chatId,
+                    TaskControl.replyForParkedResume(
+                        label, live.optString("wallStep")
+                    )
+                )
+            }
+            TaskControl.RetapAction.ALREADY_GOING ->
+                // v1.0.70: queued/running on the record is
+                // a claim, not proof — a dead worker
+                // leaves that claim with no work behind
+                // it. Verify, and resume if it's a zombie.
+                TaskWorker.enqueueIfNoLiveWork(
+                    this, id,
+                    onResumed = {
+                        appendAssistantMessage(
+                            chatId,
+                            TaskControl.packagedResumeAck(
+                                label.replaceFirstChar {
+                                    it.lowercase()
+                                },
+                                live.optInt("steps", 0)
+                            )
+                        )
+                    },
+                    onAlreadyGoing = {
+                        appendAssistantMessage(
+                            chatId,
+                            StatusProbe.liveAckFor(label, live)
+                        )
+                    }
+                )
+        }
+    }
+
     /** Link a task record to the chat it lives in and
      *  stamp its current state as already reported — the
      *  acknowledgement in the thread IS that report, so the
@@ -2315,6 +3228,10 @@ class MainActivity : AppCompatActivity() {
             it.remove("note")
             if (kind == "gmail_send") {
                 it.put("gmailSendApproved", true)
+            } else if (kind == "connector_send" ||
+                kind == "connector_delete"
+            ) {
+                it.put("connectorApproved", true)
             } else {
                 it.put(PlanAct.MODE_FIELD, PlanAct.MODE_ACT)
                 it.put("planApproved", true)
@@ -2327,7 +3244,10 @@ class MainActivity : AppCompatActivity() {
         TaskWorker.enqueue(this, taskId)
         appendAssistantMessage(
             chatId,
-            if (kind == "gmail_send") {
+            if (kind == "gmail_send" ||
+                kind == "connector_send" ||
+                kind == "connector_delete"
+            ) {
                 "Approved — she's sending it now."
             } else {
                 "Approved — she's carrying out the plan now."
@@ -2480,28 +3400,22 @@ class MainActivity : AppCompatActivity() {
         val chatId = activeChatId
         val store = TaskStore(this)
         val tasks = store.all()
-        val live = tasks.firstOrNull {
-            LilleXState.isCreationTask(it) &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        // A hollow-build stub is not live work: it must
+        // neither be re-adopted nor block a build that
+        // now carries her kit (v1.0.70).
+        val live = TaskControl.newestLiveRecord(
+            tasks.filter { !XAccountTask.isUnavailableRecord(it) },
+            setOf(XAccountTask.TITLE, XAccountTask.LEGACY_TITLE)
+        )
         val unavailableLine =
             "Her X account can't be created from this build — it " +
                 "carries none of her owner configuration. Nothing " +
                 "was started."
         when {
-            live != null -> {
-                val id = live.optString("id")
-                linkTaskToChat(id, chatId)
-                if (live.optString("state") == TaskStates.QUEUED) {
-                    TaskWorker.enqueue(this, id)
-                }
-                stampRestartIfPickup(live)
-                appendAssistantMessage(
-                    chatId,
-                    StatusProbe.liveAckFor("Creating her X account", live)
-                )
-            }
-            tasks.any { XAccountTask.isUnavailableRecord(it) } ->
+            live != null -> adoptLivePackagedTask(
+                chatId, "Creating her X account", live
+            )
+            !XIdentityKit.fromBuildConfig().isPresent() ->
                 appendAssistantMessage(chatId, unavailableLine)
             else -> {
                 val task = XAccountTask.create(this)
@@ -2511,7 +3425,12 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     linkTaskToChat(id, chatId)
                     TaskWorker.enqueue(this, id)
-                    appendAssistantMessage(chatId, ChatTaskLink.START_ACK)
+                    appendAssistantMessage(
+                        chatId,
+                        TaskControl.packagedStartAck(
+                            "creating my X account"
+                        )
+                    )
                 }
             }
         }
@@ -2533,20 +3452,12 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
-        val live = store.all().firstOrNull {
-            it.optString("title") == XAccountTask.CONNECT_TITLE &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        val live = TaskControl.newestLiveRecord(
+            store.all(), setOf(XAccountTask.CONNECT_TITLE)
+        )
         if (live != null) {
-            val id = live.optString("id")
-            linkTaskToChat(id, chatId)
-            if (live.optString("state") == TaskStates.QUEUED) {
-                TaskWorker.enqueue(this, id)
-            }
-            stampRestartIfPickup(live)
-            appendAssistantMessage(
-                chatId,
-                StatusProbe.liveAckFor("Reconnecting her X session", live)
+            adoptLivePackagedTask(
+                chatId, "Reconnecting her X session", live
             )
             return
         }
@@ -2554,7 +3465,12 @@ class MainActivity : AppCompatActivity() {
         val id = task.optString("id")
         linkTaskToChat(id, chatId)
         TaskWorker.enqueue(this, id)
-        appendAssistantMessage(chatId, ChatTaskLink.START_ACK)
+        appendAssistantMessage(
+            chatId,
+            TaskControl.packagedStartAck(
+                "reconnecting my X session"
+            )
+        )
     }
 
     /** "Connect my X account" (every user): the USER's own
@@ -2564,20 +3480,12 @@ class MainActivity : AppCompatActivity() {
     private fun startXConnectInChat() {
         val chatId = activeChatId
         val store = TaskStore(this)
-        val live = store.all().firstOrNull {
-            it.optString("title") == XConnectTask.TITLE &&
-                !TaskStates.isTerminal(it.optString("state"))
-        }
+        val live = TaskControl.newestLiveRecord(
+            store.all(), setOf(XConnectTask.TITLE)
+        )
         if (live != null) {
-            val id = live.optString("id")
-            linkTaskToChat(id, chatId)
-            if (live.optString("state") == TaskStates.QUEUED) {
-                TaskWorker.enqueue(this, id)
-            }
-            stampRestartIfPickup(live)
-            appendAssistantMessage(
-                chatId,
-                StatusProbe.liveAckFor("Connecting your X account", live)
+            adoptLivePackagedTask(
+                chatId, "Connecting your X account", live
             )
             return
         }
@@ -2587,7 +3495,9 @@ class MainActivity : AppCompatActivity() {
         TaskWorker.enqueue(this, id)
         appendAssistantMessage(
             chatId,
-            ChatTaskLink.START_ACK + "\n\n" + XConnectTask.PLAIN_COPY
+            TaskControl.packagedStartAck(
+                "connecting your X account"
+            ) + "\n\n" + XConnectTask.PLAIN_COPY
         )
     }
 
@@ -2603,13 +3513,17 @@ class MainActivity : AppCompatActivity() {
         val task = StatusProbe.latestTaskForChat(
             TaskStore(this).all(), renderedChatId
         )
-        val ownerId = TaskGate.shared.browserOwnerTask()
         val taskId = task?.optString("id") ?: ""
+        // PER-TASK LANES (v1.0.39): this chat's work
+        // watches its OWN lane; the waiting state shows
+        // only when every lane is busy with other work.
         val state = BrowserPanel.stateFor(
             task?.optString("state"),
             task != null && TaskRunner.isBrowserTask(task),
-            ownerId != null && ownerId == taskId,
-            ownerId != null && ownerId != taskId,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.laneOf(taskId) != null,
+            taskId.isNotEmpty() &&
+                TaskGate.shared.allLanesBusyFor(taskId),
             task?.optBoolean("browserTakeover", false) == true
         )
         // A dismissal belongs to ONE task; a different
@@ -2689,7 +3603,17 @@ class MainActivity : AppCompatActivity() {
             BrowserPanel.State.WAITING_OTHER -> {
                 browserPanel.visibility = View.VISIBLE
                 browserPanelLabel.text = "Lille's browser"
-                browserPanelWaiting.text = BrowserPanel.WAITING_OTHER_LINE
+                browserPanelWaiting.text = BrowserPanel.waitingLine(
+                    TaskGate.shared.drivingOwners().values
+                        .mapNotNull { ownerId ->
+                            TaskStore(this).get(ownerId)?.let {
+                                TaskTransparency.titleFor(it)
+                            }
+                        },
+                    panelTaskId?.let {
+                        TaskGate.shared.queueReason(it)
+                    }
+                )
                 browserPanelWaiting.visibility = View.VISIBLE
                 browserPanelContainer.visibility = View.GONE
                 browserPanelAction.visibility = View.GONE
@@ -2716,16 +3640,42 @@ class MainActivity : AppCompatActivity() {
                 // description (BrowserPanel's pinned labels).
                 browserPanelAction.visibility = View.VISIBLE
                 if (state == BrowserPanel.State.WATCH) {
-                    browserPanelAction.setImageResource(R.drawable.ic_takeover)
+                    browserPanelAction.text = BrowserPanel.TAKE_OVER_LABEL
                     browserPanelAction.contentDescription =
                         BrowserPanel.TAKE_OVER_LABEL
                 } else {
-                    browserPanelAction.setImageResource(R.drawable.ic_handback)
+                    browserPanelAction.text = BrowserPanel.HAND_BACK_LABEL
                     browserPanelAction.contentDescription =
                         BrowserPanel.HAND_BACK_LABEL
                 }
+                // Visible feedback (v1.0.68): one plain line
+                // naming where she is and what state the
+                // work is in — never a silent flashing panel.
+                val host = panelTaskId?.let {
+                    BrowserSession.currentUrl(it)
+                }?.substringAfter("://")?.substringBefore("/")
+                    ?.takeIf { it.isNotEmpty() }
+                browserPanelWaiting.text = when (state) {
+                    BrowserPanel.State.PARKED ->
+                        "Waiting for your step" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — do it here, then tap Done — hand back."
+                    BrowserPanel.State.USER_HOLD ->
+                        "You're driving" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — Lille is paused; tap Done — hand back " +
+                            "and she continues."
+                    else ->
+                        "She's working" +
+                            (host?.let { " on $it" } ?: "") +
+                            " — tap Take over to drive it yourself."
+                }
+                browserPanelWaiting.visibility = View.VISIBLE
                 if (browserPanelContainer.childCount == 0) {
-                    BrowserSession.attachTo(this, browserPanelContainer)
+                    BrowserSession.attachTo(
+                        this, browserPanelContainer, panelTaskId,
+                        task?.optString(BrowserProfiles.FIELD)
+                    )
                 }
             }
         }
@@ -2744,7 +3694,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             BrowserPanel.EXPAND_LABEL
         }
-        scrollView.visibility = if (expanded) View.GONE else View.VISIBLE
+        transcript.visibility = if (expanded) View.GONE else View.VISIBLE
         val plp = browserPanel.layoutParams as LinearLayout.LayoutParams
         if (expanded) {
             plp.height = 0
@@ -3118,6 +4068,7 @@ class MainActivity : AppCompatActivity() {
         flight.pendingLiveReaction = null
         if (chatId == renderedChatId) liveBubble = null
         val next = flight.queue.startNext()
+        if (next == null) flight.privacyTiers = null
         if (next == null) {
             if (chatId == activeChatId) updateComposerState()
             return
@@ -3167,6 +4118,32 @@ class MainActivity : AppCompatActivity() {
                 MascotStates.drawableName(mascot), "drawable", packageName
             )
         )
+        // Textual state line + mascot description follow
+        // the state (v1.0.43 header/a11y floor); antenna
+        // breath loops only while working/waiting and
+        // motion allows — never in background.
+        val stateText = when {
+            flight?.waiting == true -> "Waiting for a reply…"
+            busy -> "Working…"
+            else -> "Ready"
+        }
+        if (::headerState.isInitialized) {
+            headerState.text = stateText
+        }
+        headerMascot.contentDescription = "Lille — $stateText"
+        if (busy) {
+            if (mascotBreath == null) {
+                LilleMotion.mascotSwap(this, headerMascot)
+                mascotBreath =
+                    LilleMotion.antennaBreath(this, headerMascot)
+            }
+        } else {
+            mascotBreath?.cancel()
+            mascotBreath = null
+            headerMascot.scaleX = 1f
+            headerMascot.scaleY = 1f
+            headerMascot.alpha = 1f
+        }
     }
 
     /** Delayed work Stop must be able to cancel (pacing gate,
@@ -3179,6 +4156,81 @@ class MainActivity : AppCompatActivity() {
         }
         flight.pendingActions.add(r)
         mainHandler.postDelayed(r, delayMs)
+    }
+
+    /** One route attempt under its overall deadline
+     *  (v1.0.58 route-hang fix): callTimeout caps the
+     *  WHOLE call — connect, headers and a slow-drip
+     *  body — where readTimeout only capped inactivity
+     *  between bytes and a drip held the chat forever.
+     *  A cut attempt fails as an ordinary I/O failure
+     *  and the chain falls through invisibly. */
+    private fun boundedCall(
+        route: BrainFailure.Route, request: Request
+    ): Call = client.newBuilder()
+        .callTimeout(
+            RouteDeadline.perRouteMs(route),
+            TimeUnit.MILLISECONDS
+        )
+        .build()
+        .newCall(request)
+
+    /** The live status line in work terms (doing what,
+     *  waiting on what, elapsed, last movement) — never
+     *  a route name, never a static "…thinking". */
+    private fun liveStatus(chatId: String): String {
+        val flight = flightFor(chatId)
+        return RouteDeadline.statusLine(
+            flight.brainStartedAt, flight.lastMovementAt,
+            System.currentTimeMillis(), flight.waiting
+        )
+    }
+
+    /** Reply watchdog (v1.0.58): refresh the live status
+     *  every tick while this reply walk is in flight, and
+     *  at the reply budget deliver the partial or the one
+     *  plain honest line — a reply or an honest line
+     *  always arrives within bounded time, never silent
+     *  stuck thinking. Keyed to the walk's start stamp
+     *  so a later reply's watchdog never fires on it. */
+    private fun startReplyWatchdog(chatId: String) {
+        val flight = flightFor(chatId)
+        val startedAt = flight.brainStartedAt
+        fun tick() {
+            if (flight.brainStartedAt != startedAt ||
+                !flight.queue.inFlight
+            ) return
+            val now = System.currentTimeMillis()
+            if (RouteDeadline.honestLineDue(startedAt, now)) {
+                flight.generation++
+                flight.call?.cancel()
+                flight.pendingActions.forEach {
+                    mainHandler.removeCallbacks(it)
+                }
+                flight.pendingActions.clear()
+                val shown = if (flight.partial.isNotBlank()) {
+                    flight.partial.trim() + "\n\n" +
+                        BrainFailure.EXHAUSTED_LINE
+                } else {
+                    BrainFailure.EXHAUSTED_LINE
+                }
+                replaceCurrentReply(chatId, shown)
+                chatStore.appendMessage(chatId, "assistant", shown)
+                applyPendingLiveReaction(chatId)
+                if (chatId == renderedChatId) {
+                    renderedMtime = chatStore.lastModified()
+                }
+                flight.partial = ""
+                flight.carry = ""
+                finishFlight(chatId)
+                return
+            }
+            if (flight.replyOpen && flight.partial.isEmpty()) {
+                replaceCurrentReply(chatId, liveStatus(chatId))
+            }
+            schedule(flight, RouteDeadline.STATUS_TICK_MS) { tick() }
+        }
+        schedule(flight, RouteDeadline.STATUS_TICK_MS) { tick() }
     }
 
     /** Main-thread work from a network callback, dropped if
@@ -3229,6 +4281,8 @@ class MainActivity : AppCompatActivity() {
         chatId: String, userText: String, attempt: Int, reframed: Boolean,
         historyText: String, route: BrainFailure.Route
     ) {
+        flightFor(chatId).lastMovementAt =
+            System.currentTimeMillis()
         when (route) {
             BrainFailure.Route.POLLINATIONS ->
                 askBrainNow(chatId, userText, attempt, reframed, "", 0, historyText)
@@ -3248,9 +4302,10 @@ class MainActivity : AppCompatActivity() {
      *  no bubble of their own to open). */
     private fun showThinking(chatId: String) {
         val flight = flightFor(chatId)
+        flight.lastMovementAt = System.currentTimeMillis()
         if (!flight.replyOpen) {
             flight.replyOpen = true
-            replaceCurrentReply(chatId, "…thinking")
+            replaceCurrentReply(chatId, liveStatus(chatId))
         }
     }
 
@@ -3270,6 +4325,12 @@ class MainActivity : AppCompatActivity() {
                          carry: String, continuations: Int, historyText: String) {
         val flight = flightFor(chatId)
         if (carry.isEmpty() && continuations == 0) {
+            if (attempt == 0) {
+                val started = System.currentTimeMillis()
+                flight.brainStartedAt = started
+                flight.lastMovementAt = started
+                startReplyWatchdog(chatId)
+            }
             flight.guardRetried = false
             flight.guardReassert = false
             // v0.12.1: the chain is rebuilt per fresh ask —
@@ -3277,10 +4338,15 @@ class MainActivity : AppCompatActivity() {
             // routes for keys actually saved (OwnKeyRoutes).
             refreshBrainChain()
             val now = System.currentTimeMillis()
-            val first = BrainFailure.firstHealthy(brainChain, routeCoolingUntil, now)
+            val chain = effectiveChain(flight)
+            val first = BrainFailure.firstHealthy(chain, routeCoolingUntil, now)
             if (first == null) {
-                val earliest = routeCoolingUntil.values.minOrNull() ?: now
-                val waitMs = maxOf(earliest - now, 30_000L)
+                // Wake on new capacity: the SHORTEST
+                // cooldown, no floor, no escalation. The
+                // watchdog bounds the total silence.
+                val waitMs = RouteDeadline.shortestWakeMs(
+                    routeCoolingUntil.values, now
+                ) ?: 0L
                 flight.waiting = true
                 if (chatId == activeChatId) updateComposerState()
                 showThinking(chatId)
@@ -3600,6 +4666,23 @@ class MainActivity : AppCompatActivity() {
     private fun askBrainNow(chatId: String, userText: String, attempt: Int, reframed: Boolean,
                             carry: String, continuations: Int, historyText: String) {
         val flight = flightFor(chatId)
+        // v1.0.67: this is the public (T3) route. A
+        // privacy-restricted flight never spills here via
+        // continuation/reframe — deliver what is in hand.
+        val tiers = flight.privacyTiers
+        if (tiers != null && Privacy.Tier.T3 !in tiers) {
+            if (carry.isNotBlank()) {
+                deliverChatAnswer(chatId, historyText, carry)
+            } else {
+                val shown = "I kept that private — no " +
+                    "private route could answer, and I will " +
+                    "not send it to a public route."
+                replaceCurrentReply(chatId, shown)
+                chatStore.appendMessage(chatId, "assistant", shown)
+                finishFlight(chatId)
+            }
+            return
+        }
         flight.waiting = false
         if (chatId == activeChatId) updateComposerState()
         val gen = flight.generation
@@ -3607,9 +4690,11 @@ class MainActivity : AppCompatActivity() {
         flight.partial = ""
         if (carry.isEmpty()) {
             flight.replyOpen = true
-            flight.statusText = "…thinking"
+            flight.statusText = liveStatus(chatId)
             if (chatId == renderedChatId && uiAlive) {
-                liveBubble = appendLine("Lille", "…thinking")
+                liveBubble = appendLine(
+                    "Lille", flight.statusText!!
+                )
             }
         }
 
@@ -3631,7 +4716,9 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         stampBrainCall(BrainFailure.Route.POLLINATIONS)
-        val call = client.newCall(request)
+        val call = boundedCall(
+            BrainFailure.Route.POLLINATIONS, request
+        )
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -3701,6 +4788,44 @@ class MainActivity : AppCompatActivity() {
                                         // Mirror the partial so Stop can
                                         // keep it, honestly marked.
                                         flight.partial = chunk
+                                        // Streaming paint in
+                                        // chunks (v1.0.43):
+                                        // partials paint at
+                                        // most every 120ms,
+                                        // caret/status honest,
+                                        // scroll never yanked
+                                        // (scrollToBottom).
+                                        val nowPaint =
+                                            System.currentTimeMillis()
+                                        flight.lastMovementAt = nowPaint
+                                        if (nowPaint - lastPaintMs >= 120) {
+                                            lastPaintMs = nowPaint
+                                            val shown = IntentContract
+                                                .displayText(
+                                                    stitch(carry, chunk)
+                                                )
+                                            if (shown != null) {
+                                                mainHandler.post {
+                                                    if (chatId ==
+                                                        renderedChatId &&
+                                                        uiAlive
+                                                    ) {
+                                                        val bubble =
+                                                            liveBubble
+                                                        if (bubble != null &&
+                                                            bubble.parent ===
+                                                            transcript
+                                                        ) {
+                                                            bubble.text =
+                                                                styledText(
+                                                                    shown + " ▌"
+                                                                )
+                                                            scrollToBottom()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } catch (e: Exception) {
                                         // keep-alive / non-delta line: ignore
                                     }
@@ -3841,7 +4966,8 @@ class MainActivity : AppCompatActivity() {
         BrainLane.shared.chatFinished(System.currentTimeMillis())
         noteRouteFailure(route)
         val next = BrainFailure.pickNext(
-            route, brainChain, routeCoolingUntil, System.currentTimeMillis()
+            route, effectiveChain(flight), routeCoolingUntil,
+            System.currentTimeMillis()
         )
         if (next != null) {
             dispatchBrainRoute(chatId, userText, attempt, reframed, historyText, next)
@@ -3856,8 +4982,22 @@ class MainActivity : AppCompatActivity() {
             finishFlight(chatId)
             return
         }
-        val waitMs = BrainFailure.waitMs(failure, retryAfterSec, flight.brainStreak)
+        // Exhaustion wakes on new capacity — the
+        // shortest cooldown in the chain — never an
+        // escalating sleep; the watchdog delivers the
+        // honest line if the reply budget runs out
+        // first. (BrainFailure.waitMs stays for the
+        // task engine's pacing maths.)
+        val waitMs = RouteDeadline.shortestWakeMs(
+            routeCoolingUntil.values,
+            System.currentTimeMillis()
+        ) ?: minOf(
+            BrainFailure.waitMs(
+                failure, retryAfterSec, flight.brainStreak
+            ), 60_000L
+        )
         flight.brainStreak++
+        flight.lastMovementAt = System.currentTimeMillis()
         flight.waiting = true
         if (chatId == activeChatId) updateComposerState()
         schedule(flight, waitMs) {
@@ -3901,7 +5041,9 @@ class MainActivity : AppCompatActivity() {
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
         stampBrainCall(BrainFailure.Route.HORDE)
-        val call = client.newCall(request)
+        flight.hordeDeadlineAt = System.currentTimeMillis() +
+            RouteDeadline.HORDE_ROUTE_MS
+        val call = boundedCall(BrainFailure.Route.HORDE, request)
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -3966,20 +5108,35 @@ class MainActivity : AppCompatActivity() {
     ) {
         val flight = flightFor(chatId)
         val gen = flight.generation
-        if (polls >= 24) {
+        // Overall queued-route deadline (submit + polls):
+        // expiry hands back to the chain, bounded.
+        if (RouteDeadline.expired(
+                flight.hordeDeadlineAt,
+                System.currentTimeMillis()
+            )
+        ) {
             brainRouteFailed(
                 chatId, userText, 0, false, historyText,
                 BrainFailure.Route.HORDE, BrainFailure.Class.NETWORK, null
             )
             return
         }
-        schedule(flight, 15_000) {
+        val pollWait = minOf(
+            10_000L,
+            RouteDeadline.remainingMs(
+                flight.hordeDeadlineAt,
+                System.currentTimeMillis()
+            )
+        )
+        schedule(flight, pollWait) {
             val request = Request.Builder()
                 .url("https://stablehorde.net/api/v2/generate/text/status/$jobId")
                 .header("apikey", "0000000000")
                 .header("Client-Agent", "lille-android:0.12.1:free-agent")
                 .build()
-            val call = client.newCall(request)
+            val call = boundedCall(
+                BrainFailure.Route.HORDE, request
+            )
             flight.call = call
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -4124,6 +5281,12 @@ class MainActivity : AppCompatActivity() {
         val bodyJson = JSONObject()
             .put("model", OwnKeyRoutes.chatModel(spec, customModel))
             .put("messages", messages)
+        if (route == BrainFailure.Route.OPENROUTER) {
+            // Zero-retention hardcoded (v1.0.50): fails
+            // closed when no ZDR endpoint matches.
+            bodyJson.put("provider",
+                JSONObject(Privacy.OPENROUTER_ZDR_JSON))
+        }
         val requestBuilder = Request.Builder()
             .url(OwnKeyRoutes.chatUrl(spec, customBase))
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
@@ -4132,7 +5295,7 @@ class MainActivity : AppCompatActivity() {
         }
         val request = requestBuilder.build()
         stampBrainCall(route)
-        val call = client.newCall(request)
+        val call = boundedCall(route, request)
         flight.call = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -4294,7 +5457,7 @@ class MainActivity : AppCompatActivity() {
         flight.statusText = text
         if (!uiAlive || chatId != renderedChatId) return
         val bubble = liveBubble
-        if (bubble != null && bubble.parent === transcript) {
+        if (bubble != null && transcriptAdapter.contains(bubble)) {
             bubble.text = styledText(text)
             scrollToBottom()
         } else {
@@ -4347,9 +5510,113 @@ class MainActivity : AppCompatActivity() {
      *  dark warm surfaces hugging the left; the user's are
      *  glossy Bitcoin-orange hugging the right, dark text on
      *  the orange for contrast. */
-    private fun appendLine(who: String, text: String): TextView {
+    private fun appendLine(
+        who: String, text: String, animate: Boolean = false,
+        voice: ThreadVoices.Voice? = null
+    ): TextView {
         val bubble = TextView(this)
         bubble.text = styledText(text)
+        // Links tappable (v1.0.43): web URLs open; the
+        // long-press menu still owns Copy/Share.
+        android.text.util.Linkify.addLinks(
+            bubble, android.text.util.Linkify.WEB_URLS
+        )
+        // Long-press copy defect (Ethuram, 15 Dec): a
+        // LinkMovementMethod on EVERY bubble swallows
+        // the touch sequence on link-free replies, so
+        // long-press never fired and copy was gone.
+        // Movement method only when a real link span
+        // exists; every bubble is long-clickable.
+        val hasLink = (bubble.text as? android.text.Spanned)
+            ?.getSpans(0, bubble.text.length,
+                android.text.style.URLSpan::class.java)
+            ?.isNotEmpty() == true
+        if (hasLink) {
+            bubble.movementMethod =
+                android.text.method.LinkMovementMethod
+                    .getInstance()
+        }
+        bubble.isLongClickable = true
+        // Long-press copy/reply hardening (v1.0.61,
+        // Ethuram phone defect top priority): on a
+        // link-bearing bubble the LinkMovementMethod
+        // can consume the touch sequence before the
+        // long-click fires. A touch fallback watches
+        // for a stationary press past 550ms and fires
+        // performLongClick() — whichever listener is
+        // current (default copy, stored menu, live
+        // menu) — then consumes the rest of that
+        // gesture so the link does not also open.
+        // Short taps and scrolls pass through
+        // untouched (return false).
+        var pressStart = 0L
+        var pressX = 0f
+        var pressY = 0f
+        var longFired = false
+        val pressHandler =
+            android.os.Handler(android.os.Looper.getMainLooper())
+        var pressRunnable: Runnable? = null
+        bubble.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    pressStart = ev.eventTime
+                    pressX = ev.x; pressY = ev.y
+                    longFired = false
+                    pressRunnable?.let {
+                        pressHandler.removeCallbacks(it)
+                    }
+                    val r = Runnable {
+                        if (!longFired) {
+                            longFired = true
+                            v.performLongClick()
+                        }
+                    }
+                    pressRunnable = r
+                    pressHandler.postDelayed(r, 550L)
+                    false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(ev.x - pressX) > 24f ||
+                        kotlin.math.abs(ev.y - pressY) > 24f
+                    ) {
+                        pressRunnable?.let {
+                            pressHandler.removeCallbacks(it)
+                        }
+                    }
+                    longFired
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    pressRunnable?.let {
+                        pressHandler.removeCallbacks(it)
+                    }
+                    val fired = longFired
+                    longFired = false
+                    fired
+                }
+                else -> longFired
+            }
+        }
+        // Default long-press on EVERY bubble: copy the
+        // exact shown text. renderChat/live paths
+        // overwrite with the full message menu
+        // (Reply/Copy/Speak/Share + reactions).
+        bubble.setOnLongClickListener {
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
+            cm.setPrimaryClip(
+                ClipData.newPlainText("Lille message", text)
+            )
+            Toast.makeText(
+                this@MainActivity, "Copied",
+                Toast.LENGTH_SHORT
+            ).show()
+            true
+        }
+        bubble.setLinkTextColor(
+            Color.parseColor("#FFB25E")
+        )
         // v1.0.6 (supersedes the v0.12.2 selectable default):
         // bubbles are NOT selectable. On-device proof
         // (2026-11-27): a selectable TextView swallows the
@@ -4362,7 +5629,7 @@ class MainActivity : AppCompatActivity() {
         // bubble (ChatBubbleSelectionTest pins the source).
         // Copy in the menu is how text leaves a bubble.
         bubble.setTextIsSelectable(false)
-        bubble.textSize = 15f
+        bubble.textSize = 16f
         bubble.setPadding(dp(14), dp(9), dp(14), dp(9))
         val params = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -4370,19 +5637,68 @@ class MainActivity : AppCompatActivity() {
         )
         params.topMargin = dp(3)
         params.bottomMargin = dp(3)
-        if (who == "You") {
-            bubble.setBackgroundResource(R.drawable.bg_bubble_user)
-            bubble.setTextColor(Color.parseColor("#1A1206"))
-            params.gravity = Gravity.END
-            params.marginStart = dp(48)
+        // Five voices (v1.0.47): user bubble, Lille flat
+        // reply, task status card, system pill, receipt
+        // chip — classified from record fields by
+        // ThreadVoices, styled here. Callers that pass
+        // no voice keep the two-bubble reading.
+        val v = voice ?: if (who == "You") {
+            ThreadVoices.Voice.USER
         } else {
-            bubble.setBackgroundResource(R.drawable.bg_bubble_lille)
-            bubble.setTextColor(Color.parseColor("#F5EFE7"))
-            params.gravity = Gravity.START
-            params.marginEnd = dp(48)
+            ThreadVoices.Voice.LILLE
+        }
+        when (v) {
+            ThreadVoices.Voice.USER -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_bubble_user)
+                // Deep-orange tint carries primary text
+                // (v1.0.43 decision); bright orange is
+                // action/state only.
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.gravity = Gravity.END
+                params.marginStart = dp(48)
+            }
+            ThreadVoices.Voice.TASK -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.width =
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                params.gravity = Gravity.START
+                params.marginStart = dp(4)
+                params.marginEnd = dp(4)
+            }
+            ThreadVoices.Voice.SYSTEM -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#ADA294"))
+                bubble.textSize = 12f
+                params.gravity = Gravity.CENTER_HORIZONTAL
+            }
+            ThreadVoices.Voice.RECEIPT -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_card)
+                bubble.setTextColor(
+                    Color.parseColor("#FFB25E"))
+                bubble.textSize = 13f
+                params.gravity = Gravity.START
+                params.marginStart = dp(14)
+            }
+            ThreadVoices.Voice.LILLE -> {
+                bubble.setBackgroundResource(
+                    R.drawable.bg_bubble_lille)
+                bubble.setTextColor(
+                    Color.parseColor("#F5EFE7"))
+                params.gravity = Gravity.START
+                params.marginEnd = dp(48)
+            }
         }
         bubble.layoutParams = params
-        transcript.addView(bubble)
+        transcriptAdapter.add(bubble)
+        if (animate) LilleMotion.enter(this, bubble)
         scrollToBottom()
         return bubble
     }
@@ -4390,7 +5706,53 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    /** Scroll honesty (v1.0.43): follow new content only
+     *  when already near the bottom; scrolled up, show
+     *  the Latest pill instead of yanking the reader. */
     private fun scrollToBottom() {
-        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+        transcript.post {
+            val near = TranscriptMath.isNearBottom(
+                transcriptLayout.findLastVisibleItemPosition(),
+                transcriptAdapter.rowCount())
+            if (near) {
+                val target = TranscriptMath.scrollTarget(
+                    transcriptAdapter.rowCount())
+                if (target >= 0)
+                    transcript.scrollToPosition(target)
+                if (::latestPill.isInitialized) {
+                    latestPill.visibility = View.GONE
+                }
+            } else if (::latestPill.isInitialized) {
+                latestPill.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /** Timestamp meta line under a bubble (v1.0.43):
+     *  grouped by minute in renderChat; unknown times
+     *  (pre-1.0.43 messages) show nothing. */
+    private fun appendTimestamp(ts: Long, who: String) {
+        if (ts <= 0L) return
+        val fmt = java.text.SimpleDateFormat(
+            "HH:mm", java.util.Locale.getDefault()
+        )
+        val meta = TextView(this)
+        meta.text = fmt.format(java.util.Date(ts))
+        meta.textSize = 12f
+        meta.setTextColor(Color.parseColor("#ADA294"))
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        params.gravity = if (who == "You") {
+            Gravity.END
+        } else {
+            Gravity.START
+        }
+        params.marginStart = dp(14)
+        params.marginEnd = dp(14)
+        meta.layoutParams = params
+        meta.contentDescription = "Sent at ${meta.text}"
+        transcriptAdapter.add(meta)
     }
 }

@@ -197,6 +197,10 @@ class VerifyTests(unittest.TestCase):
                 if l["shape"] == "narration-pause"][0]
 
     def test_same_shape_success_proves(self):
+        # (v1.0.23, battery fix 7) One recovery is not
+        # proof: the streak must reach PROOF_STREAK first.
+        # A single same-shape success advances the streak
+        # and proves nothing; three consecutive ones prove.
         lesson = self._narration_lesson()
         steps = [step(1, "text", "", "",
                       "plain-text reply; nudged to use tools/finish"),
@@ -204,10 +208,98 @@ class VerifyTests(unittest.TestCase):
                       "wrote a.txt")]
         result = L.reflect(self.store, "t2", "write a file", steps,
                            "done", "wrote a.txt")
+        self.assertNotIn(lesson["id"], result["proven"])
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["status"], "unproven")
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["clean_streak"], 1)
+        L.reflect(self.store, "t3", "write a file", steps,
+                  "done", "wrote a.txt")
+        result = L.reflect(self.store, "t4", "write a file", steps,
+                           "done", "wrote a.txt")
         self.assertIn(lesson["id"], result["proven"])
         self.assertEqual(
             [l for l in self.store.active()
              if l["id"] == lesson["id"]][0]["status"], "proven")
+
+    def test_repeat_resets_clean_streak(self):
+        # A repeat of the failure shape resets the streak:
+        # two clean successes, then the shape again, then
+        # the lesson needs a full fresh streak to prove.
+        lesson = self._narration_lesson()
+        good = [step(1, "text", "", "",
+                     "plain-text reply; nudged to use tools/finish"),
+                step(2, "tool", "write_file", "path='a.txt'",
+                     "wrote a.txt")]
+        L.reflect(self.store, "t2", "write a file", good,
+                  "done", "wrote a.txt")
+        L.reflect(self.store, "t3", "write a file", good,
+                  "done", "wrote a.txt")
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["clean_streak"], 2)
+        bad = [step(n, "text", "", "",
+                    "plain-text reply; nudged to use tools/finish")
+               for n in (1, 2, 3)]
+        result = L.reflect(self.store, "t4", "write a file", bad,
+                           "stopped", "")
+        self.assertIn(lesson["id"], result["escalated"])
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["clean_streak"], 0)
+
+    def test_escalated_lesson_needs_longer_streak(self):
+        # An escalated lesson re-earns its proof over the
+        # longer streak: PROOF_STREAK successes are not
+        # enough after an escalation.
+        lesson = self._narration_lesson()
+        good = [step(1, "text", "", "",
+                     "plain-text reply; nudged to use tools/finish"),
+                step(2, "tool", "write_file", "path='a.txt'",
+                     "wrote a.txt")]
+        bad = [step(n, "text", "", "",
+                    "plain-text reply; nudged to use tools/finish")
+               for n in (1, 2, 3)]
+        L.reflect(self.store, "t2", "write a file", bad,
+                  "stopped", "")
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["status"], "escalated")
+        for i in range(L.PROOF_STREAK):
+            result = L.reflect(self.store, f"g{i}", "write a file",
+                               good, "done", "wrote a.txt")
+            self.assertNotIn(lesson["id"], result["proven"])
+        for i in range(L.ESCALATED_PROOF_STREAK - L.PROOF_STREAK):
+            result = L.reflect(self.store, f"h{i}", "write a file",
+                               good, "done", "wrote a.txt")
+        self.assertIn(lesson["id"], result["proven"])
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["status"], "proven")
+
+    def test_proven_lesson_not_reproven_on_later_success(self):
+        # An already-proven lesson earns nothing new from a
+        # later same-shape success — no re-journalled proof.
+        lesson = self._narration_lesson()
+        good = [step(1, "text", "", "",
+                     "plain-text reply; nudged to use tools/finish"),
+                step(2, "tool", "write_file", "path='a.txt'",
+                     "wrote a.txt")]
+        for i in range(L.PROOF_STREAK):
+            L.reflect(self.store, f"t{i}", "write a file", good,
+                      "done", "wrote a.txt")
+        self.assertEqual(
+            [l for l in self.store.active()
+             if l["id"] == lesson["id"]][0]["status"], "proven")
+        doc = self.store.load()
+        journal_before = len(doc["journal"])
+        result = L.reflect(self.store, "t9", "write a file", good,
+                           "done", "wrote a.txt")
+        self.assertNotIn(lesson["id"], result["proven"])
+        doc = self.store.load()
+        self.assertEqual(len(doc["journal"]), journal_before)
 
     def test_repeat_failure_escalates_without_duplicate(self):
         lesson = self._narration_lesson()

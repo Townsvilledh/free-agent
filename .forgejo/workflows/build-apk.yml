@@ -1,0 +1,142 @@
+# Forgejo Actions mirror of .github/workflows/build-apk.yml, for the
+# Codeberg mirror (Townsvilledh/free-agent). Hosted runners cap a job
+# at 10 min on codeberg-medium, so the work is split in two jobs:
+# Python tests on codeberg-small, Android build+tests on
+# codeberg-medium. Secrets (LILLE_KEYSTORE_B64 etc.) are Forgejo repo
+# secrets; absent -> the build falls back to the runner's debug key
+# and says so, exactly like the GitHub workflow.
+name: build-apk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "free_agent/**"
+      - "tests/**"
+      - ".forgejo/workflows/build-apk.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "free_agent/**"
+      - "tests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: codeberg-small
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python core tests
+        run: |
+          set -o pipefail
+          python -m unittest discover tests -v 2>&1 | tee python-tests.log
+
+      - name: Upload Python test log
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: python-tests-log
+          path: python-tests.log
+          if-no-files-found: ignore
+
+  android-build:
+    runs-on: codeberg-medium
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Install Android SDK
+        # Forgejo's action mirror does not carry android-actions/
+        # setup-android (run 9341466 failed at job setup on it), so
+        # install the SDK by hand: cmdline-tools from Google, then
+        # platform + build-tools for API 34.
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd "$ANDROID_HOME/cmdline-tools"
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d tmp
+          mv tmp/cmdline-tools latest
+          rm -rf tmp cmdline-tools.zip
+          # Pre-accept the SDK licences by writing the licence hashes
+          # (the `yes | sdkmanager --licenses` pipe dies with SIGPIPE
+          # under the runner's pipefail shell — run 9342423, exit 141;
+          # the hash files alone were not recognised in run 9343551,
+          # so also feed sdkmanager a bounded stream of y's — small
+          # enough to finish into the pipe buffer, so no SIGPIPE).
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '8933bad161af4178b1185d1a37fbf41ea5269\n' > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf 'd56f5187479451eabf01fb78af6dfcb131a\n' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf 'y\n%.0s' {1..30} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Restore Lille signing keystore (stable signing line)
+        run: |
+          if [ -n "${{ secrets.LILLE_KEYSTORE_B64 }}" ]; then
+            echo "${{ secrets.LILLE_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/lille-signing.p12"
+            echo "LILLE_KEYSTORE_FILE=$RUNNER_TEMP/lille-signing.p12" >> "$GITHUB_ENV"
+            echo "Keystore restored — this APK carries the stable Lille signing certificate."
+          else
+            echo "No LILLE_KEYSTORE_B64 secret available — falling back to the runner's throwaway debug key; this build will NOT install over a stable-line build."
+          fi
+
+      - name: Build release APK (minified, stable signer)
+        working-directory: android
+        env:
+          LILLE_KEYSTORE_PASSWORD: ${{ secrets.LILLE_KEYSTORE_PASSWORD }}
+          LILLE_KEY_ALIAS: ${{ secrets.LILLE_KEY_ALIAS }}
+          LILLE_KEY_PASSWORD: ${{ secrets.LILLE_KEY_PASSWORD }}
+          LILLE_X_KIT_HANDLES: ${{ secrets.LILLE_X_KIT_HANDLES }}
+          LILLE_X_KIT_BIO: ${{ secrets.LILLE_X_KIT_BIO }}
+          LILLE_X_KIT_DOB: ${{ secrets.LILLE_X_KIT_DOB }}
+          LILLE_X_KIT_MAILBOXES: ${{ secrets.LILLE_X_KIT_MAILBOXES }}
+          LILLE_DRIVE_ENABLED: ${{ vars.LILLE_DRIVE_ENABLED }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Write version.json (in-app update check)
+        run: |
+          VC=$(grep -oP 'versionCode\s+\K[0-9]+' android/app/build.gradle | head -1)
+          VN=$(grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -1)
+          test -n "$VC" && test -n "$VN"
+          printf '{"versionCode": %s, "versionName": "%s"}\n' "$VC" "$VN" > version.json
+          cat version.json
+
+      - name: Upload APK
+        # upload-artifact v4 is not supported on Forgejo (GHES error);
+        # v3 is the Forgejo-compatible line.
+        uses: actions/upload-artifact@v3
+        with:
+          name: freeagent-release-apk
+          path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            version.json
+          if-no-files-found: error

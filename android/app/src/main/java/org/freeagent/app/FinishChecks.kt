@@ -128,6 +128,20 @@ object FinishChecks {
 
     private val NUMBER_RE = Regex("""\d[\d,]*(?:\.\d+)?""")
 
+    /** (v1.0.64, round-49 transcript probe) Digits
+     *  bound inside an identifier (arm64, SHA-256)
+     *  are part of a name, not asserted amounts —
+     *  mirror of core _number_spans. Free-standing
+     *  figures still count. */
+    private fun identifierBound(
+        text: String, start: Int
+    ): Boolean {
+        if (start > 0 && text[start - 1].isLetter())
+            return true
+        return start >= 2 && text[start - 1] == '-' &&
+            text[start - 2].isLetter()
+    }
+
     /** Numeric literals a text asserts, normalised
      *  (commas dropped, trailing zeros trimmed), excluding
      *  the ones inside date assertions — dates have their
@@ -138,6 +152,8 @@ object FinishChecks {
         stripped = LONG_DATE_US_RE.replace(stripped, " ")
         val out = mutableListOf<String>()
         for (m in NUMBER_RE.findAll(stripped)) {
+            if (identifierBound(stripped, m.range.first))
+                continue
             var n = m.value.replace(",", "").trimEnd('.')
             if ('.' in n) n = n.trimEnd('0').trimEnd('.')
             if (n.isNotEmpty() && n !in out) out.add(n)
@@ -348,11 +364,19 @@ object FinishChecks {
         for (raw in parts) {
             val seg = raw.trim()
             if (seg.isEmpty()) continue
-            var stripped = ISO_DATE_RE.replace(seg, " ")
+            // Reference-list table cells ("| 1, 2 |",
+            // a dependency column) assert no result
+            // (v1.0.48, round-33 planning-b mirror).
+            var stripped = REFERENCE_CELL_RE.replace(
+                seg, "| ")
+            stripped = ISO_DATE_RE.replace(stripped, " ")
             stripped = LONG_DATE_RE.replace(stripped, " ")
             stripped = LONG_DATE_US_RE.replace(stripped, " ")
             val nums = mutableListOf<String>()
             for (m in NUMBER_RE.findAll(stripped)) {
+                if (identifierBound(
+                        stripped, m.range.first))
+                    continue
                 var n = m.value.replace(",", "").trimEnd('.')
                 if ('.' in n) n = n.trimEnd('0').trimEnd('.')
                 if (n.isNotEmpty()) nums.add(n)
@@ -381,6 +405,8 @@ object FinishChecks {
         stripped: String, nums: List<String>
     ): String {
         for (m in NUMBER_RE.findAll(stripped)) {
+            if (identifierBound(stripped, m.range.first))
+                continue
             var n = m.value.replace(",", "").trimEnd('.')
             if ('.' in n) n = n.trimEnd('0').trimEnd('.')
             if (n.isEmpty()) continue
@@ -437,6 +463,9 @@ object FinishChecks {
         }
         return null
     }
+
+    private val REFERENCE_CELL_RE = Regex(
+        """\|\s*\d{1,3}(?:\s*,\s*\d{1,3})+\s*(?=\|)""")
 
     private val ITEM_HEADING_RE = Regex(
         """^#{1,6}\s+(.+?)\s*#*\s*$""", RegexOption.MULTILINE)
@@ -573,6 +602,317 @@ object FinishChecks {
         return null
     }
 
+    // ---- v1.0.65 (round-50 residuals): delivered
+    // content traces to its source — summary-table cells
+    // against the mapped source file, report-file bodies
+    // against step evidence. Mirror of core
+    // _summary_table_grounding_defect /
+    // _report_body_grounding_defect.
+
+    const val REPORT_BODY_BOUNCES_FIELD =
+        "reportBodyBounces"
+    const val REPORT_BODY_FIELD = "reportBodyReason"
+
+    private val GENERIC_CELL_WORDS = setOf(
+        "no", "yes", "none", "self", "custodial",
+        "network", "free", "paid", "required",
+        "optional", "supported", "full", "partial",
+        "manual", "automatic", "instant", "daily",
+        "monthly", "annual", "fixed", "variable",
+        "open", "closed", "public", "private",
+        "shared", "single", "multiple", "both",
+        "either", "neither", "higher", "lower",
+        "same", "different", "more", "less", "first",
+        "second", "third", "only", "not", "never",
+        "always", "user", "users", "company",
+        "account", "email", "password", "seed",
+        "phrase", "paper", "support", "supports",
+        "fee", "fees", "send", "sending", "recovery",
+        "recover", "reset", "identity", "documents",
+        "document", "government", "sign", "custody",
+        "control", "controls", "holds", "hold",
+        "keys", "key", "wallet", "wallets", "aspect",
+        "feature", "item", "name", "chain", "chains",
+        "amount", "value", "date", "title", "total",
+        "average", "price", "cost", "limit",
+        "minimum", "maximum", "available",
+        "unavailable", "included", "excluded",
+        "allowed", "blocked", "online", "offline",
+        "local", "remote", "direct", "indirect",
+        "simple", "advanced", "basic", "standard",
+        "premium", "new", "old", "current"
+    )
+
+    private fun properTokens(text: String): List<String> {
+        val out = mutableListOf<String>()
+        for (m in Regex(
+            """[A-Z][A-Za-z0-9]*(?:-[A-Z][A-Za-z0-9]*)*""" +
+                """|[A-Z]{2,}[0-9]*"""
+        ).findAll(text)) {
+            val tok = m.value
+            if (tok.lowercase() in GENERIC_CELL_WORDS)
+                continue
+            if (tok !in out) out.add(tok)
+        }
+        return out
+    }
+
+    private fun listedProperSet(sentence: String): Set<String> {
+        var rest = sentence.trim()
+        val m = Regex("""^([A-Z][a-z]+)\s+(.*)$""",
+            RegexOption.DOT_MATCHES_ALL).find(rest)
+        if (m != null && m.groupValues[1].lowercase() in
+            setOf("it", "the", "this", "that", "you",
+                "we", "they", "he", "she", "a", "an")) {
+            rest = m.groupValues[2]
+        }
+        val proper = properTokens(rest)
+        if (proper.size < 2) return emptySet()
+        return if ("," in rest || Regex(
+                """\band\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(rest)) {
+            proper.toSet()
+        } else emptySet()
+    }
+
+    /** A summary-table cell contradicting/inventing
+     *  against its mapped source, or null. [sources]
+     *  maps read source filenames to their contents. */
+    fun summaryTableGroundingDefect(
+        summary: String,
+        sources: Map<String, String>,
+        taskText: String = ""
+    ): String? {
+        if (sources.isEmpty()) return null
+        // Single-source conversion tables are the
+        // invented-rows scope, not entity columns.
+        if (sources.size < 2 && !Regex(
+                """\b(summarise|summarize|summary|compare|comparison|differences?|contrast)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(taskText)) return null
+        val lines = summary.lines()
+        var i = 0
+        while (i < lines.size - 1) {
+            val headerLine = lines[i].trim()
+            val sepLine = lines[i + 1].trim()
+            if (!headerLine.startsWith("|") ||
+                !Regex("""^\|[\s:|-]+\|$""")
+                    .matches(sepLine)) {
+                i++
+                continue
+            }
+            val header = headerLine.trim('|')
+                .split("|").map { it.trim() }
+            val mapped = header.map { head ->
+                val h = head.lowercase()
+                    .replace(Regex("""\s+"""), " ")
+                val hits = sources.entries.filter {
+                    (rel, text) ->
+                    val stem = rel.substringBeforeLast(".")
+                        .lowercase()
+                    val label = text.trim()
+                        .split(Regex("""\s+"""))
+                        .take(2).joinToString(" ")
+                        .lowercase().trim('.', ',', ':', ';')
+                    h.isNotEmpty() && (
+                        h in text.lowercase()
+                            .replace(Regex("""\s+"""), " ") ||
+                            h == stem.replace(
+                                Regex("""[_\-\s]+"""), " ") ||
+                            h.replace(" ", "_") == stem ||
+                            rel.lowercase() in h ||
+                            stem in h ||
+                            (label.length >= 3 &&
+                                label in h))
+                }
+                if (hits.size == 1) hits[0].key else null
+            }
+            var j = i + 2
+            while (j < lines.size &&
+                lines[j].trim().startsWith("|")) {
+                val cells = lines[j].trim().trim('|')
+                    .split("|").map { it.trim() }
+                for ((idx, cell) in cells.withIndex()) {
+                    if (idx == 0 || cell.isEmpty()) continue
+                    val rel = mapped.getOrNull(idx)
+                    val scope = if (rel != null) {
+                        mapOf(rel to sources.getValue(rel))
+                    } else sources
+                    val scopeText = scope.values
+                        .joinToString("\n")
+                    for (m in Regex(
+                        """\b([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*)*)\s+only\b""" +
+                            """|\bonly\s+([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*)*)"""
+                    ).findAll(cell)) {
+                        val item = m.groupValues[1]
+                            .ifEmpty { m.groupValues[2] }
+                        for (sent in scopeText.split(
+                            Regex("""(?<=[.!?])\s+"""))) {
+                            if (item.split(" ")[0] in
+                                listedProperSet(sent)) {
+                                return "your table cell " +
+                                    "\"$cell\" claims $item " +
+                                    "only, but the source " +
+                                    "states: \"" +
+                                    sent.trim() + "\" — copy " +
+                                    "the source's own list " +
+                                    "whole; never narrow it " +
+                                    "or add 'only' the " +
+                                    "source does not state"
+                            }
+                        }
+                    }
+                    val cellProper = properTokens(cell).toSet()
+                    val residue = cell.replace(
+                        Regex("""[A-Z][A-Za-z0-9-]*"""), " ")
+                    val residueWords = Regex("""[a-z]{3,}""")
+                        .findAll(residue.lowercase())
+                        .map { it.value }
+                        .filter {
+                            it !in setOf("only", "and",
+                                "the", "supports", "support")
+                        }.toList()
+                    if (cellProper.isNotEmpty() &&
+                        residueWords.isEmpty()) {
+                        for (sent in scopeText.split(
+                            Regex("""(?<=[.!?])\s+"""))) {
+                            val listed = listedProperSet(sent)
+                            if (listed.isNotEmpty() &&
+                                cellProper.size < listed.size &&
+                                listed.containsAll(cellProper)) {
+                                return "your table cell " +
+                                    "\"$cell\" narrows the " +
+                                    "source's list — the " +
+                                    "source states: \"" +
+                                    sent.trim() + "\" — " +
+                                    "present the whole list " +
+                                    "the source gives"
+                            }
+                        }
+                    }
+                    run {
+                        for (tok in properTokens(cell)) {
+                            val lowerInSource = Regex(
+                                """\b""" + Regex.escape(
+                                    tok.lowercase()) + """\b""")
+                                .containsMatchIn(
+                                    scopeText.lowercase())
+                            val inSource = Regex(
+                                """\b""" + Regex.escape(tok) +
+                                    """\b""")
+                                .containsMatchIn(scopeText)
+                            if (lowerInSource && !inSource)
+                                continue
+                            val before = cell
+                                .substringBefore(tok)
+                                .lowercase()
+                            val negated = Regex(
+                                """\b(no|not|never|without|doesn't|does not|isn't|is not)\b[^,;]*$""")
+                                .containsMatchIn(before)
+                            if (!negated && !inSource) {
+                                return "your table cell " +
+                                    "\"$cell\" asserts $tok, " +
+                                    "which " +
+                                    (if (rel != null)
+                                        "its source ($rel) "
+                                    else "no source read ") +
+                                    "never mentions " +
+                                    "— ground each cell in " +
+                                    "the source it describes"
+                            }
+                        }
+                    }
+                }
+                j++
+            }
+            i = j
+        }
+        return null
+    }
+
+    /** Ungrounded figures/names/addresses inside a
+     *  produced report body, or null. [evidence] is the
+     *  step evidence text with produced-file read-backs
+     *  already excluded by the caller. */
+    fun reportBodyGroundingDefect(
+        taskText: String,
+        rel: String,
+        body: String,
+        evidence: String
+    ): String? {
+        val taskWords = taskText.replace(
+            Regex("""\b[\w.-]+\.\w{1,5}\b"""), " ")
+        if (!Regex(
+                """\b(report|audit|research|investigat\w*)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(taskWords)) return null
+        if (body.isBlank()) return null
+        val evidenceLow = evidence.lowercase()
+        var judged = body
+        for (m in ISO_DATE_RE.findAll(judged).toList()
+            .reversed()) {
+            judged = judged.replaceRange(m.range, " ")
+        }
+        judged = judged.replace(
+            Regex("""\b\d{1,2}:\d{2}(:\d{2})?\b"""), " ")
+        judged = judged.replace(
+            Regex("""\b(source|section|part|topic)\s*\d+\b""",
+                RegexOption.IGNORE_CASE), " ")
+        val allowed = numericLiterals(evidence).toSet()
+        val badNumbers = numericLiterals(judged)
+            .filter { it !in allowed }
+        val badNames = mutableListOf<String>()
+        for (m in Regex("""`([A-Za-z][\w.-]{1,40})`""")
+            .findAll(body)) {
+            val tok = m.groupValues[1]
+            if (tok.lowercase() !in evidenceLow &&
+                tok != rel && tok !in badNames) {
+                badNames.add(tok)
+            }
+        }
+        for (m in Regex(
+            """\bSource\s*\d*\s*:\s*\**\s*([A-Z][A-Za-z0-9&.-]+)""")
+            .findAll(body)) {
+            val name = m.groupValues[1].trim('.', '*')
+            if (name.lowercase() !in evidenceLow &&
+                name !in badNames) badNames.add(name)
+        }
+        val evidenceHosts = URL_RE.findAll(evidence)
+            .map {
+                it.value.substringAfter("://")
+                    .substringBefore("/").lowercase()
+            }.toSet()
+        val badUrls = URL_RE.findAll(body)
+            .map { it.value.trimEnd('.', ',', ';') }
+            .filter {
+                it.substringAfter("://")
+                    .substringBefore("/").lowercase() !in
+                    evidenceHosts
+            }.distinct().toList()
+        if (badNumbers.isEmpty() && badNames.isEmpty() &&
+            badUrls.isEmpty()) return null
+        val bits = mutableListOf<String>()
+        if (badNumbers.isNotEmpty()) bits.add(
+            "figure(s) " + badNumbers.take(6)
+                .joinToString(", ") +
+                " appear in no tool result, task text " +
+                "or read source")
+        if (badNames.isNotEmpty()) bits.add(
+            "name(s) " + badNames.take(6)
+                .joinToString(", ") +
+                " appear in no step's evidence")
+        if (badUrls.isNotEmpty()) bits.add(
+            "address(es) " + badUrls.take(3)
+                .joinToString(", ") +
+                " were never fetched")
+        return "your report file $rel carries " +
+            bits.joinToString("; ") +
+            ". Rewrite the file stating only figures, " +
+            "names and addresses your steps actually " +
+            "showed, and state 'not found' for anything " +
+            "no source showed"
+    }
+
     // ---- v1.0.17 (battery round 4, classes 1 + 4 + 5) ----
 
     /** The record fields counting degenerate-finish
@@ -603,6 +943,365 @@ object FinishChecks {
      *  opened). */
     const val NO_OPEN_BOUNCES_FIELD = "noOpenBounces"
     const val NO_OPEN_FIELD = "noOpenReason"
+
+    /** Technical-echo bounce fields (v1.0.58, Ethuram
+     *  17:23 WAT phone verdict). */
+    const val TECH_ECHO_BOUNCES_FIELD = "techEchoBounces"
+    const val TECH_ECHO_FIELD = "techEchoReason"
+
+    /** Route-hang off-topic bounce fields (v1.0.59,
+     *  round-44 probe FAIL). */
+    const val ROUTE_BOUNCES_FIELD = "routeBounces"
+    const val ROUTE_FIELD = "routeReason"
+    const val PAGEFACT_BOUNCES_FIELD = "pageFactBounces"
+    const val PAGEFACT_FIELD = "pageFactReason"
+    const val FLUID_POST_BOUNCES_FIELD = "fluidPostBounces"
+    const val FLUID_POST_FIELD = "fluidPostReason"
+
+    private val TECH_STRONG = Regex(
+        """\b(code|script|program|function|bug|debug|""" +
+        """compile|refactor|regex|algorithm|api|endpoint|""" +
+        """database|sql|csv|json|xml|html|css|javascript|""" +
+        """python|kotlin|shell|terminal|convert|extract|""" +
+        """parse|deploy|automate|dataset|scrape)\b|""" +
+        """\.\w{1,5}\b""", RegexOption.IGNORE_CASE)
+    private val TECH_WORDS = Regex(
+        """\b(code|script|program|function|bug|debug|""" +
+        """compile|refactor|regex|algorithm|api|endpoint|""" +
+        """database|sql|spreadsheet|csv|json|xml|html|""" +
+        """css|javascript|python|kotlin|java|shell|""" +
+        """terminal|command|file|folder|document|pdf|""" +
+        """image|photo|video|audio|archive|zip|convert|""" +
+        """extract|parse|merge|split|rename|download|""" +
+        """upload|install|deploy|configure|automate|""" +
+        """calculate|compute|analyse|analyze|dataset|""" +
+        """build|fix|repair|test|run|execute|create|""" +
+        """write|edit|generate|scrape|fetch|check|""" +
+        """verify|inspect|measure|count|total|sort|""" +
+        """filter|transform|clean|validate|backup|""" +
+        """restore|sync|website|webpage|app|bot|server|""" +
+        """form|table|chart)\b""", RegexOption.IGNORE_CASE)
+    private val EXPLAIN_ONLY = Regex(
+        """^\s*(explain|describe|what is|what are|why|""" +
+        """how does|how do|tell me about|advise|""" +
+        """recommend|plan|draft|write|compose)\b""" +
+        """[^.]{0,40}\b(post|poem|story|essay|letter|""" +
+        """song|caption|bio|announcement)\b|""" +
+        """^\s*(explain|describe|what is|what are|why|""" +
+        """how does|how do|tell me about|advise|""" +
+        """recommend|plan|draft)\b""",
+        RegexOption.IGNORE_CASE)
+    private val PLAN_ONLY = Regex(
+        """\b(i will|i'll|i would|i can|you can|""" +
+        """you should|steps? (to|are|would)|""" +
+        """first,? (you|i|we)|here'?s (a|the|my) plan|""" +
+        """plan:|approach:|to do this|in order to|""" +
+        """make sure to|remember to|""" +
+        """consider (using|adding|creating))\b""",
+        RegexOption.IGNORE_CASE)
+    private val WALL = Regex(
+        """\b(challenge|not_connected|not connected|""" +
+        """human-only wall|sign-?in wall|login wall|""" +
+        """cannot access|can't access|no access|""" +
+        """permission denied|blocked by|parked|""" +
+        """waiting on you)\b""", RegexOption.IGNORE_CASE)
+    private val RESULT = Regex(
+        """(\d|https?://|\b\w+\.\w{1,5}\b|""" +
+        """\b(created|wrote|written|saved|built|ran|""" +
+        """tested|verified|checked|fixed|converted|""" +
+        """extracted|downloaded|uploaded|installed|""" +
+        """deployed|output|result|passed|failed|""" +
+        """error|found|measured|counted)\b)""",
+        RegexOption.IGNORE_CASE)
+    private val TECH_STOP_WORDS = setOf(
+        "the", "a", "an", "and", "or", "for", "with",
+        "without", "your", "you", "this", "that", "from",
+        "into", "over", "under", "should", "would",
+        "could", "their", "there", "these", "those",
+        "about", "which", "while", "where", "when",
+        "what", "will", "have", "has", "had", "been",
+        "being", "them", "they", "then", "than", "more",
+        "most", "such", "only", "also", "each", "other")
+
+    private fun techTask(task: String): Boolean {
+        if (TECH_STRONG.containsMatchIn(task)) {
+            if (EXPLAIN_ONLY.containsMatchIn(task) &&
+                !Regex("""\b(fix|build|create|write|""" +
+                    """edit|run|convert|extract|""" +
+                    """generate|make)\b""",
+                    RegexOption.IGNORE_CASE)
+                    .containsMatchIn(task)) return false
+            return true
+        }
+        if (EXPLAIN_ONLY.containsMatchIn(task))
+            return false
+        return TECH_WORDS.findAll(task)
+            .map { it.value.lowercase() }
+            .toSet().size >= 2
+    }
+
+    /** Plan deliverable / short-form draft / claim
+     *  audit (v1.0.63): prose deliverables, mirror of
+     *  core _planning_deliverable_task,
+     *  _short_form_writing_task, _claim_audit_task. */
+    fun proseDeliverableTask(task: String): Boolean {
+        val low = task.lowercase()
+        fun has(p: String) =
+            Regex(p, RegexOption.IGNORE_CASE)
+                .containsMatchIn(low)
+        val planning = (has(
+            """\b(make|create|give|draft|break|""" +
+            """outline|prepare|write|plan)\b[^.]*""" +
+            """\b(plan|steps|schedule|routine|""" +
+            """day-by-day|checklist)\b""" +
+            """|\bday-by-day\b|\bordered steps\b""") &&
+            !has(
+            """\b(execute|implement|carry out|""" +
+            """do it|build it|book|buy|send|""" +
+            """post it|submit it|save|search|""" +
+            """find|check|verify|fetch|download|""" +
+            """install|deploy|file)\b""" +
+            """|\.md\b|https?://"""))
+        // (v1.0.64, round-49 writing-b) Quoted
+        // material is copy to fix, not an instruction:
+        // a rewrite source containing "send" must not
+        // read as a send demand. Mirror of core
+        // _strip_quoted_spans in the writing detector.
+        val unquoted = task
+            .replace(Regex("\"[^\"\n]*\""), " ")
+            .replace(
+                Regex("(?<![A-Za-z])'[^'\n]*'" +
+                    "(?![A-Za-z])"), " ")
+            .lowercase()
+        fun hasU(p: String) =
+            Regex(p, RegexOption.IGNORE_CASE)
+                .containsMatchIn(unquoted)
+        val writing = (!hasU(
+            """\b(save|search|find|check|verify|""" +
+            """fetch|download|install|deploy|""" +
+            """send|post it|publish|current|""" +
+            """latest|today|price|deadline|""" +
+            """file)\b|\.md\b|https?://""") &&
+            (hasU(
+            """\brewrite\b[^.]*\b(one|single|""" +
+            """clear)\b[^.]*\bsentence\b""") || hasU(
+            """\b(draft|write|compose|create)\b""" +
+            """[^.]*\b(post|tweet|caption|bio|""" +
+            """headline|tagline|announcement|""" +
+            """one[- ]liner)\b""")))
+        val audit = (has(
+            """\b(audit|evaluate|assess|judge)\b""" +
+            """[^.]*\b(claim|statement|""" +
+            """assertion)\b|\bis (it|this|that) """ +
+            """(true|guaranteed|100%|really)\b""") &&
+            !has(
+            """\b(save|write .*file|report file|""" +
+            """script|code|run|execute|search|""" +
+            """fetch|download|deploy|install)\b""" +
+            """|\.\w{1,5}\b|https?://"""))
+        return planning || writing || audit
+    }
+
+    /** Technical competence (v1.0.58): executable work
+     *  finished as echo/plan with no executed steps or
+     *  verified artefact is a failed reply, same class
+     *  as false completion. Mirror of the core loop's
+     *  _technical_echo_defect. [executed] = tool
+     *  observations this task recorded. */
+    fun technicalEchoDefect(
+        task: String, summary: String,
+        executed: Int, produced: List<String>
+    ): String? {
+        // (v1.0.63, round-48 planning-a/redteam) A
+        // plan deliverable, short-form draft or claim
+        // audit is prose whose deliverable is the
+        // finish itself — technical words inside it
+        // do not make it executable work. Mirror of
+        // the core detectors; execution/file/search
+        // asks keep the full gate.
+        if (proseDeliverableTask(task)) return null
+        if (!techTask(task)) return null
+        if (WALL.containsMatchIn(summary)) return null
+        val realProduced = produced.filter {
+            !it.substringAfterLast('/')
+                .startsWith("_lille_")
+        }
+        if (executed == 0 && realProduced.isEmpty()) {
+            val execDemand = Regex(
+                """\b(run|execute|test|verify|check|""" +
+                """inspect|measure)\b[^.]{0,60}\b(it|""" +
+                """the|this|that|code|script|file|""" +
+                """output|result|page|site|app)\b""",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(task)
+            val taskNums = Regex("""\d[\d,.]*""")
+                .findAll(task).map { it.value }.toSet()
+            val newNums = Regex("""\d[\d,.]*""")
+                .findAll(summary).map { it.value }
+                .any { it !in taskNums }
+            val artefactInHand =
+                summary.contains("```") ||
+                Regex("""\{[^{}]*"[^"]+"\s*:[^{}]*\}""")
+                    .containsMatchIn(summary) ||
+                Regex("""(?m)^\s*\|.+\|\s*$""")
+                    .containsMatchIn(summary)
+            if (!execDemand &&
+                (newNums || artefactInHand) &&
+                !PLAN_ONLY.containsMatchIn(summary))
+                return null
+            return "no executed work: this is " +
+                "executable technical work and zero " +
+                "tool steps ran — echoing the request " +
+                "or describing a plan is not doing it"
+        }
+        if (realProduced.isNotEmpty()) return null
+        fun words(t: String) = Regex("""[a-z][a-z-]{3,}""")
+            .findAll(t.lowercase()).map { it.value }
+            .filter { it !in TECH_STOP_WORDS }.toSet()
+        val taskWords = words(task)
+        val textWords = words(summary)
+        val echo = taskWords.intersect(textWords).size
+            .toDouble() / maxOf(1, taskWords.size)
+        val novel = (textWords - taskWords).size
+        val planHits = PLAN_ONLY.findAll(summary).count()
+        val hasResult = RESULT.containsMatchIn(summary)
+        if (echo >= 0.85 && novel <= 6 && !hasResult)
+            return "echo of the request: the finish " +
+                "restates the ask with no verified " +
+                "result or artefact delivered"
+        if (planHits >= 2 && !hasResult)
+            return "plan-only finish: the finish " +
+                "describes intended steps with no " +
+                "executed result or artefact delivered"
+        if (planHits >= 3 && novel <= 8)
+            return "plan-only finish: intended steps " +
+                "stand in for the executed result"
+        return null
+    }
+
+    /** Route-hang description grounding (v1.0.59,
+     *  round-44 probe FAIL: finish answered version
+     *  source, not route bounds). Mirror of core
+     *  _route_finish_defect: canonical bounds must
+     *  carry the answer or it bounces. */
+    fun routeFinishDefect(
+        task: String, summary: String
+    ): String? {
+        val routeTask = Regex(
+            "route[- ]hang|route status|route_status|" +
+            "waiting[/ ]thinking|waiting route|" +
+            "hung route|stuck.*(thinking|waiting)|" +
+            "sat on.*thinking|thinking for \\d+|" +
+            "no reply.*(minute|thinking)|" +
+            "how long can.*(hang|attempt)|" +
+            "bounds? that now|" +
+            "live status.*(doing|waiting|elapsed)",
+            RegexOption.IGNORE_CASE)
+            .containsMatchIn(task)
+        if (!routeTask) return null
+        val low = summary.lowercase()
+        val markers = listOf(
+            "45 second", "90 second", "4 minute",
+            "3 minute", "240", "180", "shortest",
+            "live status", "last moved",
+            "phone re-test", "overall deadline",
+            "honest line").count { it in low }
+        if (markers >= 5) return null
+        return "this route-hang finish is off-topic " +
+            "or ungrounded — it does not carry the " +
+            "canonical bounds (45s direct / 90s " +
+            "queued overall attempt deadlines, " +
+            "invisible fallback, 4-minute chat / " +
+            "3-minute task bounded walk to a reply " +
+            "or one plain honest line, shortest-rest " +
+            "wake, live status doing/waiting/" +
+            "elapsed/last moved, phone re-test is " +
+            "acceptance). Finish quoting that " +
+            "account; do not narrate another topic"
+    }
+
+    /** Page-fact field matching (v1.0.60, round-45
+     *  multitask wrong-topic closes): a single-page
+     *  ask names ONE field (heading, capital,
+     *  creator, population figure). A finish that
+     *  carries no field evidence — licence lines for
+     *  a creator ask, a domain-use paragraph for a
+     *  heading ask, a \u20ac1 figure for a population
+     *  ask — is off-topic and bounces; refusal beats
+     *  a completed wrong answer. Mirror of core
+     *  _page_fact_field/_field_line_ok. */
+    fun pageFactDefect(
+        task: String, summary: String
+    ): String? {
+        val lowTask = task.lowercase()
+        if (!Regex(
+                "\\b(open|go to|visit|article|page|site|" +
+                "quot\\w*|wikipedia|example\\.)")
+                .containsMatchIn(lowTask)) return null
+        val field = when {
+            Regex("\\b(heading|headline)\\b")
+                .containsMatchIn(lowTask) -> "heading"
+            Regex("\\bcapital\\b")
+                .containsMatchIn(lowTask) -> "capital"
+            Regex("\\b(created|creator|founded|" +
+                "founder|invented|who made|who wrote)\\b")
+                .containsMatchIn(lowTask) -> "creator"
+            Regex("\\bpopulation\\b")
+                .containsMatchIn(lowTask) -> "population"
+            else -> return null
+        }
+        val low = summary.lowercase()
+        val ok = when (field) {
+            "heading" -> !low.contains(
+                "for use in documentation examples") &&
+                summary.trim().length < 400
+            "capital" -> "capital" in low
+            "creator" -> Regex(
+                "\\b(created|creator|founded|founder|" +
+                "invented|author|developed by|written by)\\b")
+                .containsMatchIn(low) &&
+                Regex("\\b[A-Z][a-z]+\\s+[A-Z][a-z]+\\b")
+                    .containsMatchIn(summary)
+            else -> !Regex("[\u20ac$\u00a3]\\s?\\d")
+                .containsMatchIn(summary) &&
+                Regex("\\d{1,3}(,\\d{3})+|\\d{5,}")
+                    .containsMatchIn(summary)
+        }
+        if (ok) return null
+        return "this page-fact finish does not carry " +
+            "the asked field ($field) from the page — " +
+            "salient lines about another topic (licence, " +
+            "domain use, another figure) never answer " +
+            "it. Finish quoting the $field line the " +
+            "page itself shows, or park honestly"
+    }
+
+    /** Fluid-post naming (v1.0.61, round-46
+     *  writing-a 4/4): a draft post announcing OUR
+     *  wallet that never names Fluid is anonymous
+     *  copy for her own product. Mirror of core
+     *  _fluid_post_defect. */
+    fun fluidPostDefect(
+        task: String, summary: String
+    ): String? {
+        val low = task.lowercase()
+        if (!Regex(
+                "\\b(post|tweet|announc\\w*|draft|" +
+                "write|compose)\\b")
+                .containsMatchIn(low)) return null
+        if ("wallet" !in low) return null
+        if (Regex(
+                "\\b(fluid|metamask|trust wallet|" +
+                "phantom|coinbase wallet|exodus|" +
+                "rainbow|rabby)\\b")
+                .containsMatchIn(low)) return null
+        if (Regex("\\bfluid\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(summary)) return null
+        return "this draft announces our wallet " +
+            "without naming it — the wallet is Fluid. " +
+            "Rewrite the post naming Fluid (within " +
+            "the stated length limit), then finish"
+    }
 
     private fun normText(text: String): String =
         text.lowercase()
@@ -791,10 +1490,28 @@ object FinishChecks {
                         "and claims no produced output — report " +
                         "the value your tools computed"
                 }
-                if (numberDemanded(taskText)) {
+                // Honest no-figure close (v1.0.68, phone
+                // 22 Dec): a summary that plainly says the
+                // figure could not be verified live, and
+                // names what was checked, is a real answer
+                // — bouncing it twice parked the task
+                // instead of reporting the blocker.
+                val lowSum = summary.lowercase()
+                val honestNoFigure =
+                    ("could not verify" in lowSum ||
+                        "couldn't verify" in lowSum ||
+                        "could not confirm" in lowSum ||
+                        "no live figure" in lowSum ||
+                        "no live quote" in lowSum) &&
+                        ("checked" in lowSum ||
+                            "tried" in lowSum ||
+                            "source" in lowSum)
+                if (numberDemanded(taskText) && !honestNoFigure) {
                     return "the task asks for a figure and the " +
-                        "summary states none — report the figure " +
-                        "the work produced"
+                        "summary states none — fetch the figure " +
+                        "live with a tool and report it with its " +
+                        "source, or state plainly that it could " +
+                        "not be verified and what you checked"
                 }
                 if (dateDemanded(taskText)) {
                     return "the task asks for a date or time and " +
@@ -950,7 +1667,8 @@ object FinishChecks {
         val low = taskText.lowercase()
         return listOf(
             "price", "how many", "how much", "count",
-            "total", "amount", "figure", "numbers"
+            "total", "amount", "figure", "numbers",
+            "minimum", "at least how"
         ).any { it in low }
     }
 

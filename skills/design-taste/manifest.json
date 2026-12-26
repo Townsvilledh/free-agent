@@ -1,0 +1,14 @@
+{
+  "name": "design-taste",
+  "licence": "own-work",
+  "triggers": [
+    "design",
+    "ui",
+    "ux",
+    "landing page",
+    "website",
+    "interface",
+    "hero"
+  ],
+  "version": "1.0.0"
+}

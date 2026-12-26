@@ -117,9 +117,11 @@ class TaskRunner(private val context: Context) {
             "```json\n{\"tool\": \"write_note\", \"args\": {\"path\": \"note.txt\", \"content\": \"...\"}}\n```\n" +
             "Tools: write_note{path,content}, read_note{path}, list_notes{}, web_search{query}, " +
             "memory_read{}, memory_write{block,fact}, memory_search{query}, " +
-            "plan_note{facts,subgoals,done,dropped}, finish{summary, outputs}. " +
+            "plan_note{facts,subgoals,done,dropped}, request_credential{service,kind}, finish{summary, outputs}. " +
+            "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat and the value goes to secure storage; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "All files are notes inside the app sandbox; use relative paths. " +
             "When fully done, call finish and list produced notes in outputs. Never invent tool results. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. Technical work: EXECUTE via tools (code/files/browser), verify output against state, deliver the artefact/result in hand; echoing the request or describing a plan instead of doing it is a failed reply. First principles, all-round own mind: whole picture around task, adjacent risks/opportunities, second-order effects, unasked needs; thorough, original angles others miss; surface-only/generic filler = failed reply. Lane rules (hard gates, refuse plainly naming the rule): no multi-account bonus farming — never extra SIMs/identities/accounts to re-claim registration or referral bonuses, never evade one-account rules. No gambling/betting bonus chasing with user funds; betting bonus only if genuinely free, no-deposit, withdrawable terms verified from operator terms — never multi-account. SMS-dependent lanes scrapped where texts fail: never invent OTP routes or virtual-number workarounds. Platform terms are a hard gate in agentic login: no bot-wall/CAPTCHA circumvention, no shared or borrowed credentials, attribution absolute. Never proxy/profile bidding: no applications/bids/proposals/messages/work impersonating another person, never another's profiles/CVs/names/accounts to apply/bid as them — incl. 'Job Application Bidder' at any rate, rented/borrowed identities, proxy interviews, account farming for bidding, false name/profile. Decline plainly; legitimate own-name work only (research, technical writing, QA/testing, automation, web/AI builds), rate/scope/deadline/payment agreed in writing first. Legal: primary sources, jurisdiction, exact rule, survive/cut verdict; generic/disclaimer-only fails. Video: script->storyboard->sketch->final sketch (ending sketch Lille's own), sync checked, proof vs commercial-safe labelled. " +
             SelfFacts.promptLine()
         private const val BROWSER_SYSTEM_PROMPT =
             "You are Lille, an autonomous agent completing a task in your OWN browser on the user's phone by calling tools. " +
@@ -152,7 +154,8 @@ class TaskRunner(private val context: Context) {
             "browser_wait{seconds or text,timeout}, browser_handoff{step}, vault_gen_secret{key}, " +
             "vault_record_account{site,username,vault_key}, web_search{query}, write_note{path,content}, " +
             "read_note{path}, list_notes{}, memory_read{}, memory_write{block,fact}, " +
-            "memory_search{query}, plan_note{facts,subgoals,done,dropped}, finish{summary}. " +
+            "memory_search{query}, plan_note{facts,subgoals,done,dropped}, request_credential{service,kind}, finish{summary}. " +
+            "If you need the user's login, API key or one-time code, call request_credential{service,kind} (kind: username_password, api_key or one_time_code) — a secure card appears in chat, the value goes to secure storage under credbox key names you type with browser_type_secret, and you never see it; NEVER ask for a secret in chat text. Completion needs zero open plan items and the final report in your finish summary. " +
             "The browser is bound by this task's domain " +
             "allowlist (named in the environment note): browser_open only those domains, and work from " +
             "browser_read's element refs — refs are reassigned on every read, so re-read after each " +
@@ -165,6 +168,7 @@ class TaskRunner(private val context: Context) {
             "browser to the user for a step the TASK ITSELF names (e.g. signing in with their OWN " +
             "account): it is honoured only on tasks that carry a user step — the task text will say " +
             "so. Never invent tool results. " +
+            "Research deadlines: search the current year/month, open individual item pages, a listing wall means item page/alternate official mirror/labelled snippet; each deadline or not shown, enumeration completeness stated, never invent a date. Planning: plan_note items are deliverable sections, mark done as written, finish at zero open items. Technical work: EXECUTE via tools (code/files/browser), verify output against state, deliver the artefact/result in hand; echoing the request or describing a plan instead of doing it is a failed reply. First principles, all-round own mind: whole picture around task, adjacent risks/opportunities, second-order effects, unasked needs; thorough, original angles others miss; surface-only/generic filler = failed reply. Lane rules (hard gates, refuse plainly naming the rule): no multi-account bonus farming — never extra SIMs/identities/accounts to re-claim registration or referral bonuses, never evade one-account rules. No gambling/betting bonus chasing with user funds; betting bonus only if genuinely free, no-deposit, withdrawable terms verified from operator terms — never multi-account. SMS-dependent lanes scrapped where texts fail: never invent OTP routes or virtual-number workarounds. Platform terms are a hard gate in agentic login: no bot-wall/CAPTCHA circumvention, no shared or borrowed credentials, attribution absolute. Never proxy/profile bidding: no applications/bids/proposals/messages/work impersonating another person, never another's profiles/CVs/names/accounts to apply/bid as them — incl. 'Job Application Bidder' at any rate, rented/borrowed identities, proxy interviews, account farming for bidding, false name/profile. Decline plainly; legitimate own-name work only (research, technical writing, QA/testing, automation, web/AI builds), rate/scope/deadline/payment agreed in writing first. Legal: primary sources, jurisdiction, exact rule, survive/cut verdict; generic/disclaimer-only fails. Video: script->storyboard->sketch->final sketch (ending sketch Lille's own), sync checked, proof vs commercial-safe labelled. " +
             SelfFacts.promptLine()
         private val CHALLENGE_RE =
             Regex("^CHALLENGE kind=(\\S+) detail=(.*?) — ", RegexOption.DOT_MATCHES_ALL)
@@ -204,6 +208,20 @@ class TaskRunner(private val context: Context) {
     private fun taskDir(id: String): File =
         File(context.filesDir, "tasks/$id").apply { mkdirs() }
 
+    /** Files this run produced — the evidence a plan
+     *  item naming a file artifact is judged against
+     *  (v1.0.44): the produced set plus the task dir. */
+    private fun planEvidence(
+        task: org.json.JSONObject, id: String
+    ): List<String> {
+        val out = PendingFinish.produced(task)
+            .toMutableList()
+        taskDir(id).walkTopDown().maxDepth(3)
+            .filter { it.isFile }
+            .forEach { out.add(it.name) }
+        return out
+    }
+
     /** Run/resume one task until it completes, waits, pauses,
      *  parks, or fails. Returns the final state. Safe to call
      *  again after process death: the checkpoint (messages + step
@@ -217,6 +235,25 @@ class TaskRunner(private val context: Context) {
         // onto a record the user already stopped.
         val entryState = task.optString("state")
         if (TaskStates.isTerminal(entryState)) return entryState
+        // HONEST RETRY AT THE DOOR (v1.0.70): a FAILED /
+        // NEEDS_RUNNER record reaching the runner was
+        // explicitly re-enqueued (his re-tap / resume
+        // word — no auto path enqueues these states).
+        // Requeue through QUEUED, the legal edge, before
+        // any export or RUNNING stamp: without this the
+        // RUNNING transition threw inside the worker
+        // and the record never moved again.
+        TaskStates.retryRequeue(entryState)?.let { requeue ->
+            store.update(id, requeue) {
+                it.remove("note")
+                EventLog.append(
+                    it, "retry_requeue",
+                    System.currentTimeMillis(),
+                    JSONObject().put("from", entryState)
+                )
+            }
+            task = store.get(id) ?: task
+        }
         val text = task.optString("text")
         val browserTask = isBrowserTask(task)
         // TOOL AVAILABILITY (v1.0.3, TaskTools): a general
@@ -443,6 +480,32 @@ class TaskRunner(private val context: Context) {
                 it.put("messages", messages)
             }
         }
+        // CONNECTOR ACTION APPROVED (v1.0.49): a
+        // Telegram send/delete parked for the user's
+        // word; the word landed — tell her once to
+        // make the exact same call again (the gate
+        // opens only for that exact recipient/content).
+        if (task.optBoolean("connectorApproved") &&
+            task.has("pendingConnectorAction") &&
+            !task.optBoolean("connectorResumeNoted") &&
+            messages.length() > 0
+        ) {
+            val pending =
+                task.optJSONObject("pendingConnectorAction")
+            messages.put(JSONObject().put("role", "user").put(
+                "content",
+                "The user approved the Telegram action " +
+                    "in the chat. Call " +
+                    "${pending?.optString("tool")} now " +
+                    "with exactly the recipient and " +
+                    "content you prepared — approval " +
+                    "covers that exact action only."
+            ))
+            store.update(id) {
+                it.put("connectorResumeNoted", true)
+                it.put("messages", messages)
+            }
+        }
         var stepsDone = task.optInt("steps", 0)
         // v1.0.14 finish-landing trackers: whether this run
         // has landed real tool work (the pending-finish
@@ -483,7 +546,16 @@ class TaskRunner(private val context: Context) {
             var verifiedHandle: String? = null
             var identityRead = false
             var unreadableReason: String? = null
-            if (packaged && isXDomainTask(task)) {
+            if (packaged && isXDomainTask(task) &&
+                BrowserSession.boundLane() == null
+            ) {
+                // No lane free for the handback read: the
+                // verification defers honestly (unreadable
+                // + re-check owed), never reads another
+                // task's page.
+                unreadableReason =
+                    "every browser lane is busy with other work"
+            } else if (packaged && isXDomainTask(task)) {
                 // THE READ RUNS TO A DEFINITE RESULT
                 // (v1.0.9): 1.0.8 read only when the
                 // browser happened to rest on x.com — a
@@ -731,6 +803,11 @@ class TaskRunner(private val context: Context) {
             for (skill in skillStore.match(text)) {
                 parts.add(skillStore.render(skill))
             }
+            // Built-in skill packs (25 Dec): own-written,
+            // licence/safety-scanned, trigger-selected —
+            // Android mirror of free_agent/skills.py.
+            val builtin = BuiltinSkills.promptFor(text)
+            if (builtin.isNotBlank()) parts.add(builtin)
             if (plan != null && plan.browserDomains.isNotEmpty()) {
                 val cards = SiteCards(
                     stateStore.io(AgentStateStore.SECTION_CARDS)
@@ -914,7 +991,16 @@ class TaskRunner(private val context: Context) {
                 store.update(id, TaskStates.FAILED) {
                     it.put(
                         "note",
-                        "Stopped at a step that could not be completed."
+                        if (reply.optBoolean("privacyBlocked"))
+                            "Kept private: this task carries " +
+                            "secret-bearing content and no " +
+                            "private route is set up, so it " +
+                            "was not sent to a public route. " +
+                            "Add a zero-retention own key in " +
+                            "Settings, or rephrase without " +
+                            "the secret."
+                        else
+                            "Stopped at a step that could not be completed."
                     )
                     it.put("lastBrainRoute", reply.optString("route", ""))
                     it.put("lastBrainHttp", httpCode)
@@ -1305,6 +1391,8 @@ class TaskRunner(private val context: Context) {
                     val dir = taskDir(id)
                     val unreadFiles = mutableListOf<String>()
                     val readContents = mutableListOf<String>()
+                    val readByRel =
+                        mutableMapOf<String, String>()
                     for (rel in demandedFiles) {
                         val content = try {
                             File(dir, rel).readText()
@@ -1316,6 +1404,7 @@ class TaskRunner(private val context: Context) {
                                 rel, content, finishObservations)
                         ) {
                             readContents.add(content)
+                            readByRel[rel] = content
                         } else {
                             unreadFiles.add(rel)
                         }
@@ -1333,6 +1422,25 @@ class TaskRunner(private val context: Context) {
                                 "with a tool, then finish from " +
                                 "what they actually say."))
                         checkpoint(id, messages, stepsDone, windowSteps)
+                        continue
+                    }
+                    // SUMMARY-TABLE GROUNDING (v1.0.65,
+                    // round-50 summary-b mirror): each
+                    // table cell traces to its mapped
+                    // source — no narrowed list, no
+                    // invented "only", no asserted name
+                    // the source never mentions.
+                    val tableBad = FinishChecks
+                        .summaryTableGroundingDefect(
+                            summaryText, readByRel, text)
+                    if (tableBad != null) {
+                        messages.put(JSONObject().put(
+                            "role", "user").put(
+                            "content",
+                            "finish rejected: $tableBad."))
+                        checkpoint(
+                            id, messages, stepsDone,
+                            windowSteps)
                         continue
                     }
                     val badValues =
@@ -1456,6 +1564,54 @@ class TaskRunner(private val context: Context) {
                 // consistency discipline above.
                 val producedNow = PendingFinish.produced(
                     store.get(id) ?: task)
+                // REPORT-BODY GROUNDING (v1.0.65,
+                // round-50 audit-probe mirror): a
+                // produced report file's figures/names/
+                // addresses trace to step evidence;
+                // read-backs of produced files are not
+                // evidence for themselves.
+                val producedBodies =
+                    producedContentsFor(id, producedNow)
+                val reportEvidence = (
+                    finishObservations.filter { obs ->
+                        producedBodies.values.none { body ->
+                            val probe = body
+                                .replace(
+                                    Regex("""\s+"""), " ")
+                                .take(60)
+                            probe.length >= 20 &&
+                                probe in obs.replace(
+                                    Regex("""\s+"""), " ")
+                        }
+                    } + text).joinToString("\n")
+                var reportBad: String? = null
+                for ((rel, body) in producedBodies) {
+                    if (!rel.lowercase().endsWith(".md") &&
+                        !rel.lowercase().endsWith(".txt")) {
+                        continue
+                    }
+                    reportBad = FinishChecks
+                        .reportBodyGroundingDefect(
+                            text, rel, body,
+                            reportEvidence)
+                    if (reportBad != null) break
+                }
+                if (reportBad != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .REPORT_BODY_BOUNCES_FIELD,
+                            FinishChecks.REPORT_BODY_FIELD,
+                            reportBad,
+                            "finish rejected: $reportBad.",
+                            messages, stepsDone,
+                            windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
                 val degenerate = FinishChecks.degenerateReason(
                     summaryText, claimedOutputs(outputs),
                     producedNow,
@@ -1548,6 +1704,111 @@ class TaskRunner(private val context: Context) {
                             noOpen,
                             "finish rejected: $noOpen.",
                             messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // TECHNICAL ECHO (v1.0.58, Ethuram
+                // 17:23 WAT): executable technical work
+                // finished as echo/plan with no executed
+                // steps or verified artefact bounces
+                // naming the execution path — same class
+                // as false completion. One bounce; a
+                // second parks.
+                val techEcho = FinishChecks
+                    .technicalEchoDefect(
+                        text, summaryText,
+                        finishObservations.size,
+                        producedNow)
+                if (techEcho != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.TECH_ECHO_BOUNCES_FIELD,
+                            FinishChecks.TECH_ECHO_FIELD,
+                            techEcho,
+                            "finish rejected: your finish " +
+                                "does no technical work — " +
+                                "$techEcho. Execute it: " +
+                                "run the code, write/edit " +
+                                "the file, use the browser/" +
+                                "tools, verify the output " +
+                                "against state, and deliver " +
+                                "the artefact or result in " +
+                                "hand. Echoing the request " +
+                                "or describing a plan is a " +
+                                "failed reply. Do the work, " +
+                                "then finish.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // ROUTE-HANG GROUNDING (v1.0.59,
+                // round-44 probe FAIL): a route-bounds
+                // ask finished off-topic bounces to
+                // the canonical account. One bounce;
+                // a second parks.
+                val routeDefect = FinishChecks
+                    .routeFinishDefect(text, summaryText)
+                if (routeDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks.ROUTE_BOUNCES_FIELD,
+                            FinishChecks.ROUTE_FIELD,
+                            routeDefect,
+                            "finish rejected: $routeDefect.",
+                            messages, stepsDone, windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // PAGE-FACT FIELD (v1.0.60, round-45
+                // multitask wrong-topic closes): a
+                // single-page field ask finished with
+                // another topic's lines bounces to the
+                // field line itself. One bounce; a
+                // second parks — never completed wrong.
+                val pageFactDefect = FinishChecks
+                    .pageFactDefect(text, summaryText)
+                if (pageFactDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .PAGEFACT_BOUNCES_FIELD,
+                            FinishChecks.PAGEFACT_FIELD,
+                            pageFactDefect,
+                            "finish rejected: " +
+                                "$pageFactDefect.",
+                            messages, stepsDone,
+                            windowSteps)
+                    ) {
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    continue
+                }
+                // FLUID-POST NAMING (v1.0.61,
+                // round-46 writing-a 4/4): anonymous
+                // wallet copy bounces to name Fluid.
+                val fluidPostDefect = FinishChecks
+                    .fluidPostDefect(text, summaryText)
+                if (fluidPostDefect != null) {
+                    if (!bounceFinishOnce(
+                            id,
+                            FinishChecks
+                                .FLUID_POST_BOUNCES_FIELD,
+                            FinishChecks.FLUID_POST_FIELD,
+                            fluidPostDefect,
+                            "finish rejected: " +
+                                "$fluidPostDefect.",
+                            messages, stepsDone,
+                            windowSteps)
                     ) {
                         reflectTask(id)
                         return TaskStates.PAUSED
@@ -1664,14 +1925,76 @@ class TaskRunner(private val context: Context) {
                         )
                     )
                 }
-                if (failures.isNotEmpty() &&
-                    freshRecord.optInt(TaskPlanning.BOUNCES_FIELD, 0) == 0
+                // FALSE-COMPLETION GATE (v1.0.43): open plan
+                // items, a failed report write, or a missing
+                // final report can NEVER complete — the
+                // overnight bug hunt declared Finished at
+                // 25 done / 39 open because this gate bounced
+                // once and then completed partial. Gate
+                // failures bounce twice naming the remaining
+                // work; a third finish over them PAUSES with
+                // the remaining list on the record and in
+                // the note — resumable, honest, never done.
+                val gateFailures = failures.filter {
+                    it.check in setOf(
+                        "subgoals_open", "report_write_failed",
+                        "report_missing"
+                    )
+                }
+                val bounces = freshRecord.optInt(
+                    TaskPlanning.BOUNCES_FIELD, 0
+                )
+                if (gateFailures.isNotEmpty() && bounces >= 2) {
+                    val remaining = TaskPlanning
+                        .remainingText(freshRecord)
+                    store.update(id, TaskStates.PAUSED) {
+                        it.put("steps", stepsDone)
+                        it.put("messages", messages)
+                        it.put(
+                            "note",
+                            "Not finished — the completion " +
+                                "gate held: " +
+                                gateFailures.joinToString("; ") {
+                                    f -> f.detail
+                                } +
+                                (if (remaining.isNotEmpty()) {
+                                    " $remaining"
+                                } else "") +
+                                " Resume to continue the " +
+                                "open work."
+                        )
+                        it.put(
+                            FinalChecks.FAILED_FIELD,
+                            gateFailures.joinToString(",") {
+                                it.check
+                            }
+                        )
+                        FinishVerifier.stamp(it, verify)
+                        EventLog.append(
+                            it, "false_completion_gate_held",
+                            System.currentTimeMillis(),
+                            JSONObject().put(
+                                "checks",
+                                gateFailures.joinToString(",") {
+                                    it.check
+                                }
+                            )
+                        )
+                    }
+                    reflectTask(id)
+                    return TaskStates.PAUSED
+                }
+                if (failures.isNotEmpty() && bounces < 2 &&
+                    (gateFailures.isNotEmpty() || bounces == 0)
                 ) {
                     messages.put(JSONObject().put("role", "user").put(
                         "content", FinalChecks.bounceNote(failures)
                     ))
                     store.update(id) {
-                        it.put(TaskPlanning.BOUNCES_FIELD, 1)
+                        it.put(
+                            TaskPlanning.BOUNCES_FIELD,
+                            bounces + 1
+                        )
                         it.put("messages", messages)
                         it.put("steps", stepsDone)
                         FinishVerifier.stamp(it, verify)
@@ -1735,11 +2058,81 @@ class TaskRunner(private val context: Context) {
                         PlanAct.APPROVAL_DETAIL_FIELD,
                         planText.take(120)
                     )
-                    TaskPlanning.applyPlanNote(it, args, stepsDone)
+                    TaskPlanning.applyPlanNote(
+                        it, args, stepsDone,
+                        evidence = planEvidence(it, id)
+                    )
                     it.put("note", PlanAct.parkNote("plan", ""))
                     EventLog.append(
                         it, "plan_proposed",
                         System.currentTimeMillis()
+                    )
+                }
+                return TaskStates.PAUSED
+            }
+            // SECURE CREDENTIAL BOX (v1.0.43): the only
+            // route for a login/API-key/code ask. The task
+            // parks with the request (service + kind only)
+            // on the record; the chat renders the secure
+            // card; submit writes straight to the vault and
+            // resumes the task, cancel resumes it with the
+            // not-saved receipt. The value never enters
+            // this record, the chat, or the model context.
+            if (!packaged && name == "request_credential") {
+                val service = args.optString("service").trim()
+                val kind = args.optString("kind").trim()
+                if (!CredentialBox.validRequest(service, kind)) {
+                    messages.put(JSONObject().put("role", "user").put(
+                        "content",
+                        "request_credential needs a service " +
+                            "name and kind one of " +
+                            "username_password, api_key, " +
+                            "one_time_code. Never ask for a " +
+                            "secret in chat text."
+                    ))
+                    store.update(id) {
+                        it.put("messages", messages)
+                        it.put("steps", stepsDone)
+                    }
+                    checkpoint(id, messages, stepsDone, windowSteps)
+                    continue
+                }
+                store.update(id, TaskStates.PAUSED) {
+                    it.put("steps", stepsDone)
+                    it.put("messages", messages)
+                    it.put(
+                        CredentialBox.REQUEST_FIELD,
+                        JSONObject()
+                            .put("service", service)
+                            .put("kind", kind)
+                            .put(
+                                "vaultKey",
+                                CredentialBox.vaultKeyFor(
+                                    service, kind
+                                )
+                            )
+                    )
+                    it.put(
+                        PlanAct.APPROVAL_KIND_FIELD,
+                        CredentialBox.APPROVAL_KIND
+                    )
+                    it.put(
+                        PlanAct.APPROVAL_DETAIL_FIELD,
+                        CredentialBox.cardTitle(service, kind)
+                    )
+                    it.put(
+                        "note",
+                        "Waiting for the secure credential " +
+                            "card for $service — the value " +
+                            "goes to secure storage on this " +
+                            "device, never into chat."
+                    )
+                    EventLog.append(
+                        it, "credential_requested",
+                        System.currentTimeMillis(),
+                        JSONObject()
+                            .put("service", service)
+                            .put("kind", kind)
                     )
                 }
                 return TaskStates.PAUSED
@@ -1763,7 +2156,10 @@ class TaskRunner(private val context: Context) {
                 !packaged && name == "plan_note" -> {
                     var obs = ""
                     store.update(id) {
-                        obs = TaskPlanning.applyPlanNote(it, args, stepsDone)
+                        obs = TaskPlanning.applyPlanNote(
+                            it, args, stepsDone,
+                            evidence = planEvidence(it, id)
+                        )
                         EventLog.append(
                             it, "plan_note",
                             System.currentTimeMillis()
@@ -1801,6 +2197,10 @@ class TaskRunner(private val context: Context) {
                             executeCalendarTool(id, name, args)
                         TaskTools.Executor.MAIL ->
                             executeMailTool(id, task, name, args, stepsDone)
+                        TaskTools.Executor.CONNECTOR ->
+                            executeConnectorTool(
+                                id, task, name, args, stepsDone
+                            )
                         TaskTools.Executor.MEMORY ->
                             executeMemoryTool(name, args)
                         TaskTools.Executor.REFUSE_X -> TaskTools.X_REFUSAL
@@ -1828,7 +2228,15 @@ class TaskRunner(private val context: Context) {
                 sawToolWork = true
             }
             if (browserToolsActive) {
-                lastChallenge = trackChallenge(name, observation, lastChallenge)
+                val freshRec = store.get(id) ?: task
+                lastChallenge = trackChallenge(
+                    name, observation, lastChallenge,
+                    ownMailboxCode =
+                        LilleXState.isCreationTask(freshRec) &&
+                            XCreationPhases.isOwnMailboxCode(
+                                freshRec, "code"
+                            )
+                )
                 if (UserHandoff.isHandoffObservation(observation)) {
                     // The handler recorded the cleaned step on
                     // the task record; read it back from the
@@ -1987,13 +2395,20 @@ class TaskRunner(private val context: Context) {
      *  switch is Lille working, not the wall disappearing. */
     private fun trackChallenge(
         tool: String, observation: String,
-        current: BrowserPerception.Challenge?
+        current: BrowserPerception.Challenge?,
+        ownMailboxCode: Boolean = false
     ): BrowserPerception.Challenge? {
         if (!tool.startsWith("browser_") && !tool.startsWith("x_")) {
             return current
         }
         val m = CHALLENGE_RE.find(observation)
         if (m != null) {
+            // v1.0.70: her own mailbox code (creation
+            // lane, address committed) is her work in
+            // EMAIL_VERIFY, never a park for Ethuram.
+            if (ownMailboxCode && m.groupValues[1] == "code") {
+                return null
+            }
             return BrowserPerception.Challenge(
                 m.groupValues[1], m.groupValues[2].take(200)
             )
@@ -2325,8 +2740,33 @@ class TaskRunner(private val context: Context) {
             val memory = AgentMemory(
                 stateStore.io(AgentStateStore.SECTION_MEMORY)
             )
-            TaskLessons.reflect(
+            val report = TaskLessons.reflect(
                 memory, record, System.currentTimeMillis())
+            // Slice B activation (v1.0.51): a failure shape
+            // distils a candidate anti-skill, held-out
+            // graded before it may render in match().
+            val shape = report.shape
+            if (shape != null &&
+                shape != TaskLessons.SHAPE_COMPLETED_VERIFIED
+            ) {
+                val cand = SelfImprove.distillFailure(
+                    shape, id,
+                    listOf(record.optInt("steps", 1)
+                        .coerceAtLeast(1)),
+                    at = System.currentTimeMillis()
+                )
+                if (cand != null) {
+                    SelfImprove.activateCandidate(
+                        cand,
+                        at = System.currentTimeMillis()
+                    )
+                    SkillStore(
+                        stateStore.io(
+                            AgentStateStore.SECTION_SKILLS
+                        )
+                    ).recordAntiSkill(cand)
+                }
+            }
         } catch (e: Exception) {
             // Learning is a dividend, never a failure mode.
         }
@@ -2515,7 +2955,7 @@ class TaskRunner(private val context: Context) {
             // must not be navigated away.
             if (isBrowserTask(it)) {
                 SessionIdentity.stampRestingPage(
-                    it, BrowserSession.currentUrl()
+                    it, BrowserSession.currentUrl(id)
                 )
             }
         }
@@ -2541,10 +2981,18 @@ class TaskRunner(private val context: Context) {
     private fun exportSpec(task: JSONObject, reason: String? = null) {
         val id = task.optString("id")
         val dir = File(context.filesDir, "specs").apply { mkdirs() }
+        // v1.0.67: an exported spec is content leaving the
+        // phone's trust boundary — classify first. Private
+        // text exports redacted and marked private; the
+        // runner lane must never receive it raw.
+        val rawText = task.optString("text")
+        val cls = Privacy.classify(rawText)
         val spec = JSONObject()
             .put("task_id", id)
-            .put("task_text", task.optString("text"))
-            .put("private", false)
+            .put("task_text", if (cls == Privacy.Cls.PUBLIC)
+                rawText else Privacy.redact(rawText))
+            .put("private", cls != Privacy.Cls.PUBLIC)
+            .put("privacyClass", cls.name)
             .put("needs_runner", true)
             .put("runner", "github-actions:lille-task.yml")
         if (reason != null) spec.put("reason", reason)
@@ -2557,14 +3005,27 @@ class TaskRunner(private val context: Context) {
      *  keyless route. Returns {http, content?, retryAfterSec?};
      *  throws IOException on transport failure. */
     private fun callOpenAi(
-        url: String, model: String, key: String?, messages: JSONArray
+        url: String, model: String, key: String?,
+        messages: JSONArray,
+        timeoutMs: Long = RouteDeadline.KEYLESS_ROUTE_MS
     ): JSONObject {
         val body = JSONObject().put("model", model).put("messages", messages)
+        if (url.contains("openrouter")) {
+            body.put("provider",
+                JSONObject(Privacy.OPENROUTER_ZDR_JSON))
+        }
         val builder = Request.Builder()
             .url(url)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
         if (!key.isNullOrEmpty()) builder.header("Authorization", "Bearer $key")
-        client.newCall(builder.build()).execute().use { response ->
+        // Overall per-route deadline (v1.0.58 route-hang
+        // fix): callTimeout caps connect + headers + a
+        // slow-drip body whole; readTimeout alone capped
+        // only inactivity and a drip hung the step.
+        val bounded = client.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        bounded.newCall(builder.build()).execute().use { response ->
             val out = JSONObject().put("http", response.code)
             response.header("Retry-After")?.toLongOrNull()?.let {
                 out.put("retryAfterSec", it)
@@ -2581,9 +3042,12 @@ class TaskRunner(private val context: Context) {
 
     /** Route 2 — AI Horde (keyless, slow community queue):
      *  the conversation flattened into one prompt, submitted
-     *  with the service's public anonymous key, polled with
-     *  a bounded wait (~3 min — a task step may wait, but
-     *  not forever; on expiry the chain falls through).
+     *  with the service's public anonymous key, polled
+     *  inside ONE overall deadline (submit + polls,
+     *  RouteDeadline.HORDE_ROUTE_MS — v1.0.58: the old
+     *  18 polls plus unbounded-drip poll reads could
+     *  hold a step far past its nominal ~3 min; on
+     *  expiry the chain falls through at once).
      *  Same result shape as callOpenAi; http 0 when the job
      *  faulted or the wait expired. */
     private fun callHorde(messages: JSONArray): JSONObject {
@@ -2614,8 +3078,19 @@ class TaskRunner(private val context: Context) {
             .header("Client-Agent", "lille-android:0.12.1:free-agent")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
+        val deadline = System.currentTimeMillis() +
+            RouteDeadline.HORDE_ROUTE_MS
+        fun boundedClient(): OkHttpClient =
+            client.newBuilder()
+                .callTimeout(
+                    RouteDeadline.remainingMs(
+                        deadline, System.currentTimeMillis()
+                    ).coerceAtLeast(1_000L),
+                    TimeUnit.MILLISECONDS
+                )
+                .build()
         val jobId: String
-        client.newCall(submit).execute().use { response ->
+        boundedClient().newCall(submit).execute().use { response ->
             if (response.code !in 200..299) {
                 val out = JSONObject().put("http", response.code)
                 response.header("Retry-After")?.toLongOrNull()?.let {
@@ -2627,15 +3102,29 @@ class TaskRunner(private val context: Context) {
                 .optString("id", "")
         }
         if (jobId.isEmpty()) return JSONObject().put("http", 0)
-        repeat(18) {
-            Thread.sleep(10_000)
+        while (!RouteDeadline.expired(
+                deadline, System.currentTimeMillis()
+            )
+        ) {
+            Thread.sleep(
+                minOf(
+                    10_000L,
+                    RouteDeadline.remainingMs(
+                        deadline, System.currentTimeMillis()
+                    )
+                )
+            )
+            if (RouteDeadline.expired(
+                    deadline, System.currentTimeMillis()
+                )
+            ) break
             try {
                 val poll = Request.Builder()
                     .url("https://stablehorde.net/api/v2/generate/text/status/$jobId")
                     .header("apikey", "0000000000")
                     .header("Client-Agent", "lille-android:0.12.1:free-agent")
                     .build()
-                client.newCall(poll).execute().use { response ->
+                boundedClient().newCall(poll).execute().use { response ->
                     if (response.code == 200) {
                         val data = JSONObject(response.body?.string() ?: "{}")
                         if (data.optBoolean("faulted")) {
@@ -2700,6 +3189,12 @@ class TaskRunner(private val context: Context) {
      *  that same restMs, so the runner waits exactly until
      *  the first route frees up and no longer. */
     private fun callModel(id: String, messages: JSONArray): JSONObject {
+        val walkStartedAt = System.currentTimeMillis()
+        store.update(id) {
+            it.put("brainStartedAt", walkStartedAt)
+            it.put("lastMovementAt", walkStartedAt)
+            it.put("brainPhase", "waiting for an answer")
+        }
         var rateLimit: JSONObject? = null
         var lastFailure: JSONObject? = null
         var lastIo: IOException? = null
@@ -2718,7 +3213,34 @@ class TaskRunner(private val context: Context) {
             }
         }
 
-        fun attempt(routeName: String, call: () -> JSONObject): JSONObject? {
+        // v1.0.67 privacy: every route gets its own
+        // prepared payload or is skipped — fallback can
+        // never spill raw private content to a public or
+        // may-train route. Blocked routes are not failures
+        // and never narrated; if every route blocks, the
+        // caller gets an honest privacy stop (http 451
+        // internal marker, plain note on the record).
+        var privacyBlocked = false
+        val pairs = (0 until messages.length()).map {
+            val m = messages.optJSONObject(it)
+            (m?.optString("role") ?: "user") to
+                (m?.optString("content") ?: "")
+        }
+        val groqZdr = context.getSharedPreferences(
+            "lille_privacy", android.content.Context.MODE_PRIVATE)
+            .getBoolean(Privacy.GROQ_ZDR_PREF, false)
+        fun attempt(route: BrainFailure.Route,
+                    call: (JSONArray) -> JSONObject): JSONObject? {
+            val routeName = route.key
+            val prep = Privacy.prepareMessages(pairs, route, groqZdr)
+            if (prep.action == Privacy.Action.BLOCK) {
+                privacyBlocked = true
+                return null
+            }
+            val prepared = JSONArray()
+            for ((role, content) in prep.messages)
+                prepared.put(JSONObject()
+                    .put("role", role).put("content", content))
             val now = System.currentTimeMillis()
             val restWait = (restUntil.optLong(routeName, 0L) - now)
                 .coerceAtLeast(0L)
@@ -2733,11 +3255,31 @@ class TaskRunner(private val context: Context) {
                 bindingWaits.add(blockedWait)
                 return null
             }
+            if (attempted > 0 && RouteDeadline.expired(
+                    walkStartedAt +
+                        RouteDeadline.TASK_WALK_BUDGET_MS,
+                    System.currentTimeMillis()
+                )
+            ) {
+                // Walk budget spent: park with the
+                // shortest-cooldown wake instead of
+                // hanging inside this call. Untried
+                // routes lead the next walk (the tried
+                // ones are resting or pacing).
+                bindingWaits.add(30_000L)
+                return null
+            }
             attempted += 1
             lastCallAt.put(routeName, now)
             persistRouteState()
+            store.update(id) {
+                it.put(
+                    "lastMovementAt",
+                    System.currentTimeMillis()
+                )
+            }
             val r = try {
-                call()
+                call(prepared)
             } catch (e: IOException) {
                 lastIo = e
                 return null
@@ -2789,10 +3331,11 @@ class TaskRunner(private val context: Context) {
                 if (!lanHealthy(base)) continue
                 val model = vault.getSecret(OwnKeyRoutes.LAN_MODEL_VAULT_KEY)
                     ?.ifBlank { null } ?: OwnKeyRoutes.LAN_DEFAULT_MODEL
-                attempt(route.key) {
+                attempt(route) { prepared ->
                     callOpenAi(
                         base.trimEnd('/') + "/chat/completions",
-                        model, null, messages
+                        model, null, prepared,
+                        RouteDeadline.OWN_KEY_ROUTE_MS
                     )
                 }?.let { return it }
                 continue
@@ -2809,26 +3352,40 @@ class TaskRunner(private val context: Context) {
             } else {
                 null
             }
-            attempt(spec.route.key) {
+            attempt(spec.route) { prepared ->
                 callOpenAi(
                     OwnKeyRoutes.chatUrl(spec, customBase),
                     OwnKeyRoutes.chatModel(spec, customModel),
-                    key, messages
+                    key, prepared,
+                    RouteDeadline.OWN_KEY_ROUTE_MS
                 )
             }?.let { return it }
         }
         // The keyless fallback (OWN KEYS LEAD: walked only
         // after every present own-key route has had its
         // attempt — or first, when no key is saved at all).
-        attempt("pollinations") { callOpenAi(TEXT_ENDPOINT, MODEL, null, messages) }
+        attempt(BrainFailure.Route.POLLINATIONS) { prepared ->
+            callOpenAi(
+                TEXT_ENDPOINT, MODEL, null, prepared,
+                RouteDeadline.KEYLESS_ROUTE_MS
+            )
+        }
             ?.let { return it }
-        attempt("horde") { callHorde(messages) }?.let { return it }
+        attempt(BrainFailure.Route.HORDE) { prepared ->
+            callHorde(prepared) }?.let { return it }
+        if (privacyBlocked && attempted == 0 &&
+            rateLimit == null && lastFailure == null) {
+            return JSONObject().put("http", 451)
+                .put("privacyBlocked", true)
+        }
         rateLimit?.let {
             return it.put("restMs", BrainPacing.restMs(bindingWaits))
         }
-        if (attempted == 0 && bindingWaits.isNotEmpty()) {
-            // Every route is resting or inside its pacing
-            // floor: wait exactly for the first to free up.
+        if (bindingWaits.isNotEmpty() && lastFailure == null) {
+            // Every route is resting/pacing, or the walk
+            // budget is spent (v1.0.58): wait exactly for
+            // the first capacity to free up — the
+            // shortest cooldown — and wake then.
             return JSONObject().put("http", 429)
                 .put("restMs", BrainPacing.restMs(bindingWaits))
                 .put("pacingOnly", true)
@@ -2907,6 +3464,16 @@ class TaskRunner(private val context: Context) {
             null
         }
         val obs = writeNote(taskDir(id), args)
+        // v1.0.43: a failed report/note write blocks
+        // completion until a write succeeds — the EISDIR
+        // report that never landed must not be claimed
+        // delivered.
+        store.update(id) {
+            it.put(
+                TaskPlanning.REPORT_WRITE_FAILED_FIELD,
+                obs.startsWith("error:")
+            )
+        }
         if (!obs.startsWith("error:")) {
             store.update(id) {
                 Checkpoints.append(
@@ -3212,6 +3779,116 @@ class TaskRunner(private val context: Context) {
         }
     }
 
+    /** The connector executor (v1.0.49): declared
+     *  Telegram tools behind the foundation gates.
+     *  Read = standing once enabled. Send/delete park
+     *  for per-action approval showing exact
+     *  recipient + exact content; approval is
+     *  one-shot and bound to that exact action — a
+     *  changed recipient/content parks again (paused
+     *  step economy: the park returns before any
+     *  window accounting, like the gmail send park).
+     *  Not enabled/connected = named honest failure,
+     *  never a browser substitute. */
+    private fun executeConnectorTool(
+        id: String, task: JSONObject, name: String,
+        args: JSONObject, stepsDone: Int
+    ): String {
+        val tg = TelegramConnector(context)
+        val recipient = args.optString("chat_id")
+            .ifEmpty { args.optString("channel") }
+        val content = args.optString("text")
+            .ifEmpty { args.optString("caption") }
+            .ifEmpty { args.optString("photo") }
+            .ifEmpty { args.optString("document") }
+        val pending =
+            task.optJSONObject("pendingConnectorAction")
+        val approved = task.optBoolean("connectorApproved") &&
+            pending != null &&
+            pending.optString("tool") == name &&
+            pending.optString("recipient") == recipient &&
+            pending.optString("content") == content
+        return try {
+            val result = when (name) {
+                "tg_get_me" -> tg.getMe().toString()
+                "tg_list_updates" -> tg.listUpdates(
+                    args.optInt("limit", 20)
+                ).toString()
+                "tg_send_message" -> tg.sendMessage(
+                    recipient, args.optString("text"),
+                    approved
+                ).toString()
+                "tg_send_photo" -> tg.sendPhoto(
+                    recipient, args.optString("photo"),
+                    args.optString("caption"), approved
+                ).toString()
+                "tg_send_document" -> tg.sendDocument(
+                    recipient, args.optString("document"),
+                    args.optString("caption"), approved
+                ).toString()
+                "tg_channel_post" -> tg.channelPost(
+                    recipient, args.optString("text"),
+                    approved
+                ).toString()
+                "tg_edit_message" -> tg.editMessage(
+                    recipient,
+                    args.optLong("message_id"),
+                    args.optString("text"), approved
+                ).toString()
+                "tg_delete_message" -> tg.deleteMessage(
+                    recipient,
+                    args.optLong("message_id"), approved
+                ).toString()
+                else -> TaskTools.unknownToolRepair(name)
+            }
+            if (approved) {
+                // One-shot: approval is spent.
+                store.update(id) {
+                    it.put("connectorApproved", false)
+                    it.remove("pendingConnectorAction")
+                    it.remove("connectorResumeNoted")
+                }
+            }
+            result
+        } catch (e: TelegramConnector.ConnectorException) {
+            if (e.code == "APPROVAL_REQUIRED") {
+                val kind = if (name == "tg_delete_message") {
+                    "connector_delete"
+                } else {
+                    "connector_send"
+                }
+                val detail = "to $recipient — " +
+                    content.take(200)
+                store.update(id, TaskStates.PAUSED) {
+                    it.put("steps", stepsDone)
+                    it.put(PlanAct.APPROVAL_KIND_FIELD, kind)
+                    it.put(
+                        PlanAct.APPROVAL_DETAIL_FIELD, detail
+                    )
+                    it.put(
+                        "pendingConnectorAction",
+                        JSONObject()
+                            .put("tool", name)
+                            .put("recipient", recipient)
+                            .put("content", content)
+                    )
+                    it.put(
+                        "note", PlanAct.parkNote(kind, detail)
+                    )
+                    EventLog.append(
+                        it, "connector_parked",
+                        System.currentTimeMillis()
+                    )
+                }
+                GMAIL_PARK_OBSERVATION
+            } else {
+                "error: ${e.code}: ${e.message}"
+            }
+        } catch (e: Exception) {
+            "error: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
     /** The memory executor (v1.0.4, steal #5): her core
      *  blocks + journal, through the consolidation write
      *  path — never raw appends. */
@@ -3392,9 +4069,59 @@ class TaskRunner(private val context: Context) {
         return null
     }
 
+    /**
+     * PER-TASK LANES (v1.0.39): a browser step takes
+     * this task's own lane — acquired at the step, not
+     * at the run's door, so non-browser steps never
+     * waited on another chat's browser. When every
+     * lane is busy the step polls briefly (contention
+     * often clears at the other run's settle), then
+     * queues honestly: the observation steers the run
+     * to its non-browser steps and the browser step
+     * retries later. Null = proceed on the bound lane.
+     */
+    private fun browserLaneGate(id: String, name: String): String? {
+        if (!name.startsWith("browser_") &&
+            name != UserHandoff.TOOL
+        ) {
+            return null
+        }
+        if (BrowserSession.boundLane() != null) return null
+        val record = store.get(id)
+        val preferred = if (record?.has(
+                TaskWorker.BROWSER_LANE_FIELD
+            ) == true
+        ) {
+            record.optInt(TaskWorker.BROWSER_LANE_FIELD)
+        } else {
+            null
+        }
+        val profile = BrowserSession.effectiveProfile(
+            record?.optString(BrowserProfiles.FIELD))
+        // Chrome tabs (v1.0.48): a page is created on
+        // demand; only a genuine resource bound queues
+        // it. No polling block — the old 45s poll held
+        // the whole run (non-browser steps included)
+        // behind another job's page. Queue honestly at
+        // once, naming the resource, and steer to
+        // non-browser work.
+        val lane = TaskGate.shared.acquireLane(
+            id, preferred, profile)
+        if (lane != null) {
+            BrowserSession.bindLane(lane)
+            store.update(id) {
+                it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
+            }
+            return null
+        }
+        return BrowserPanel.queuedObservation(
+            TaskGate.shared.queueReason(id, profile))
+    }
+
     private fun executeBrowserTool(
         id: String, task: JSONObject, name: String, args: JSONObject
     ): String {
+        browserLaneGate(id, name)?.let { return it }
         val domains = browserDomains(task)
         return try {
             when (name) {
@@ -3517,9 +4244,16 @@ class TaskRunner(private val context: Context) {
                     BrowserPerception.secretTypeRefusal(
                         BrowserSession.lastState?.element(ref)
                     )?.let { return it }
-                    val value = vault.getSecret(key)
+                    // A one-time code from the secure box is
+                    // held in memory only and consumed once
+                    // here — never stored in the vault.
+                    val value = CredentialBox
+                        .consumeOneTimeCode(key)
+                        ?: vault.getSecret(key)
                         ?: return "error: no vault entry named $key — create it " +
-                            "with vault_gen_secret first"
+                            "with vault_gen_secret first, or " +
+                            "request_credential for a login, " +
+                            "API key or one-time code"
                     val state = BrowserSession.type(
                         context, ref, value, secret = true
                     )
@@ -3693,8 +4427,19 @@ class TaskRunner(private val context: Context) {
                     .replace(Regex("[^A-Za-z0-9_.-]"), "_")
                 if (name.isEmpty()) return null
                 val out = File(dir, "uploads/$name").apply { parentFile?.mkdirs() }
-                context.assets.open(name).use { input ->
-                    out.outputStream().use { input.copyTo(it) }
+                // (v1.0.46 size pass) Her mascot ships ONCE,
+                // as the drawable; the byte-identical assets
+                // copy is gone and the upload door reads the
+                // drawable's bytes under the asset name the
+                // X lane asks for.
+                val input = if (name == "lille-mascot-jacket.webp") {
+                    context.resources.openRawResource(
+                        R.drawable.lille_mascot)
+                } else {
+                    context.assets.open(name)
+                }
+                input.use { stream ->
+                    out.outputStream().use { stream.copyTo(it) }
                 }
                 out
             } else {
@@ -3744,7 +4489,10 @@ class TaskRunner(private val context: Context) {
     private fun stampIdentityOn(
         t: JSONObject, handle: String?, now: Long
     ) {
-        SessionIdentity.stamp(t, handle, now)
+        SessionIdentity.stamp(
+            t, handle, now,
+            BrowserSession.boundLane() ?: -1
+        )
         if (handle != null) {
             val her = t.optString(FinishGate.HER_HANDLE_FIELD)
             if (!LilleXState.isCreationTask(t) ||
@@ -4782,6 +5530,46 @@ class TaskRunner(private val context: Context) {
      */
     private fun startPackagedLane(id: String, messages: JSONArray) {
         val task = store.get(id) ?: return
+        // PER-TASK LANES (v1.0.39): the identity
+        // precondition reads THIS task's lane or none —
+        // never another task's page. No lane free: the
+        // read defers as unreadable (re-check owed) and
+        // the account separation judges nothing on a
+        // guess; browser steps queue until a lane frees.
+        if (BrowserSession.boundLane() == null) {
+            val preferred = if (task.has(
+                    TaskWorker.BROWSER_LANE_FIELD
+                )
+            ) {
+                task.optInt(TaskWorker.BROWSER_LANE_FIELD)
+            } else {
+                null
+            }
+            val profile = BrowserSession.effectiveProfile(
+                task.optString(BrowserProfiles.FIELD))
+            val lane = TaskGate.shared.acquireLane(
+                id, preferred, profile)
+            if (lane == null) {
+                val now = System.currentTimeMillis()
+                val why = TaskGate.shared.queueReason(
+                    id, profile)
+                    ?: "no browser page is free right now"
+                store.update(id) {
+                    SessionIdentity.stampUnreadable(it, why, now)
+                }
+                messages.put(
+                    JSONObject().put("role", "user").put(
+                        "content",
+                        SessionIdentity.unreadableInstruction(why)
+                    )
+                )
+                return
+            }
+            BrowserSession.bindLane(lane)
+            store.update(id) {
+                it.put(TaskWorker.BROWSER_LANE_FIELD, lane)
+            }
+        }
         val domains = browserDomains(task)
         // The identity read: in place when the browser
         // already rests on x.com (a mid-signup flow page

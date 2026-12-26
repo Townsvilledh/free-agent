@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.FreeAgent" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
-        <!-- Brand: black + Bitcoin orange, matching the user's other apps. -->
+    <!-- Brand: true black + Bitcoin orange, dark only
+         (v1.0.43 tokens/theme). NoActionBar: the slim
+         in-layout header is the chrome. Window/status/
+         nav black so cold open never flashes white;
+         splash icon rides values-v31. -->
+    <style name="Theme.FreeAgent" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">#F7931A</item>
         <item name="colorPrimaryVariant">#1A1A1A</item>
-        <item name="colorOnPrimary">#000000</item>
+        <item name="colorOnPrimary">#1A1206</item>
+        <item name="android:windowBackground">@color/lille_bg</item>
+        <item name="android:statusBarColor">@color/lille_bg</item>
+        <item name="android:navigationBarColor">@color/lille_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

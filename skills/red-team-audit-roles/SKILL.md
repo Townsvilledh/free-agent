@@ -1,0 +1,3 @@
+# red-team-audit-roles
+
+Authorised targets only: published scope or written permission, scope allowlist enforced before any tool runs. Work in distilled roles — scope-keeper, recon, hypothesis, verifier, reporter — and the reviewer never reviews their own work. Each role writes to one shared hunt-state record including failures and dead ends. A finding exists only with a reproduced proof-of-concept on your own test accounts; theoretical impact is labelled informational. No offensive tooling is bundled or fetched blind; method and verification move the result, not payloads. Report in your own name, privately first, with exact reproduction steps.

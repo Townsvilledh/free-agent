@@ -743,13 +743,14 @@ class Lille106Test {
             MessageActions.REACTIONS
         )
         assertEquals(
-            listOf("Reply", "Copy", "Share"),
+            listOf("Reply", "Copy", "Speak", "Share"),
             MessageActions.ITEMS.map { it.title }
         )
         assertEquals(
             listOf(
                 MessageActions.Item.REPLY,
                 MessageActions.Item.COPY,
+                MessageActions.Item.SPEAK,
                 MessageActions.Item.SHARE
             ),
             MessageActions.ITEMS

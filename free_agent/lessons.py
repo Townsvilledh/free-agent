@@ -7,9 +7,12 @@ tiered memory — from her own record only, every lesson
 citing its task + step evidence, no invented lessons.
 Lessons ride the memory snapshot into future task prompts
 and her backup; and the lesson set self-corrects against
-outcomes: a later same-shape success marks a lesson
-proven, a repeat of the same failure escalates/rewrites
-it, a lesson contradicted by outcomes is deleted.
+outcomes: a lesson is proven only after a STREAK of
+same-shape successes (v1.0.23 — one recovery proved
+nothing; round 8 flipped 29 lessons on single events
+while their shapes recurred in the same round), a repeat
+of the same failure escalates/rewrites it and resets the
+streak, a lesson contradicted by outcomes is deleted.
 
 Design (all deterministic — no model call in the loop):
 - SHAPES are the failure taxonomy the battery rounds
@@ -30,12 +33,19 @@ Design (all deterministic — no model call in the loop):
   outcome shape and its TRIGGER set (the situations the
   run actually exhibited — e.g. a browser open that was
   authorised, a malformed call that was repaired). A
-  lesson is PROVEN when its trigger situation arose in a
-  later task that completed; ESCALATED when the same
-  failure shape repeats (rewritten after two repeats);
-  DELETED when the same failure shape repeats but the
-  lesson's PREMISE does not hold on the new record — the
-  diagnosis was wrong, so the lesson goes, with the
+  lesson is PROVEN only when its failure shape stays
+  ABSENT across a streak of tasks where its trigger
+  situation arose and the task completed — PROOF_STREAK
+  in a row for an unproven lesson, ESCALATED_PROOF_STREAK
+  for an escalated one (a lesson that already failed
+  twice must re-earn its proof over a longer clean run);
+  a single same-shape success only advances the streak.
+  ESCALATED when the same failure shape repeats
+  (rewritten after two repeats) — and the repeat resets
+  the streak to zero, so a proof never survives its own
+  round; DELETED when the same failure shape repeats but
+  the lesson's PREMISE does not hold on the new record —
+  the diagnosis was wrong, so the lesson goes, with the
   deletion journalled.
 - The store is one JSON document (lessons + journal) at
   the host's FREEAGENT_HOME (shared across tasks, like
@@ -77,6 +87,18 @@ FAILURE_SHAPES = tuple(s for s in SHAPES
                        if s != "completed-verified")
 
 STATUSES = ("unproven", "proven", "escalated", "deleted")
+
+# (v1.0.23, battery fix 7) How many consecutive
+# same-shape successes — the lesson's trigger situation
+# arose and the task completed, with the failure shape
+# absent — prove a lesson. One recovery proved nothing:
+# round 8 flipped 29 lessons on single events while
+# their shapes recurred in the same round, emptying the
+# escalated column (14→0). An escalated lesson must
+# re-earn its proof over a longer clean run than an
+# unproven one — it already failed twice.
+PROOF_STREAK = 3
+ESCALATED_PROOF_STREAK = 5
 
 MAX_LESSONS = 200
 SNAPSHOT_MAX_LESSONS = 8
@@ -511,6 +533,10 @@ def _compose_lesson(task_id, shape, steps, evidence_steps,
         "evidence_quotes": list(evidence_quotes),
         "status": "unproven",
         "escalations": 0,
+        # (v1.0.23, battery fix 7) Consecutive
+        # same-shape successes so far toward proof (see
+        # PROOF_STREAK). A repeat resets it to zero.
+        "clean_streak": 0,
         "created_at": int(time.time()),
         "updated_at": int(time.time()),
         "history": [{"at": int(time.time()), "event": "written",
@@ -577,7 +603,9 @@ class LessonStore:
         out: the newest learning must ride, not only the
         oldest."""
         lessons = self.active()
-        if not lessons:
+        if not lessons and not any(
+                s.get("status") == "active"
+                for s in self.anti_skills()):
             return ""
         tier = {"escalated": 0, "unproven": 1, "proven": 2}
         lessons = sorted(
@@ -601,7 +629,38 @@ class LessonStore:
                 break
             lines.append(line)
             total += len(line)
+        # Slice B (v1.0.51): activated failure anti-skills
+        # ride the same snapshot; candidate/quarantined/
+        # advisory-frozen ones never render.
+        for skill in self.anti_skills():
+            if skill.get("status") != "active":
+                continue
+            line = (f"- [anti-skill {skill.get('shape')}] "
+                    + "; ".join(skill.get("steps") or [])
+                    + " | never: "
+                    + "; ".join(skill.get("pitfalls") or []))
+            if total + len(line) > SNAPSHOT_MAX_CHARS:
+                break
+            lines.append(line)
+            total += len(line)
         return "\n".join(lines)
+
+    def anti_skills(self):
+        return self.load().get("antiSkills", [])
+
+    def record_anti_skill(self, candidate):
+        """Merge a distilled B candidate into the store
+        (dedupe by slug, journalled). Returns stored."""
+        from . import selfimprove
+        doc = self.load()
+        skills = doc.setdefault("antiSkills", [])
+        stored = selfimprove.merge_failure_candidate(
+            skills, candidate, at=int(time.time()))
+        self._journal(doc, "anti-skill",
+                      f"{stored.get('slug')} "
+                      f"{stored.get('status')}")
+        self.save(doc)
+        return stored
 
     def add(self, lesson, trace_steps, trace_text):
         """Validated write: the cited steps must exist in
@@ -657,8 +716,12 @@ class LessonStore:
             {"at": now, "event": event, "note": note})
         if event == "proven":
             target["status"] = "proven"
+            target["clean_streak"] = 0
         elif event == "escalated":
             target["status"] = "escalated"
+            # A repeat breaks the clean run: the proof
+            # must be re-earned from zero (fix 7).
+            target["clean_streak"] = 0
             target["escalations"] = target.get("escalations", 0) + 1
             if target["escalations"] >= 2:
                 # Rewrite: the repeat evidence joins the text,
@@ -667,8 +730,39 @@ class LessonStore:
                                   + f" It repeated in {note}.")
         elif event == "deleted":
             target["status"] = "deleted"
+            target["clean_streak"] = 0
         self._journal(doc, f"lesson-{event}",
                       f"{target['shape']}: {note}")
+        self.save(doc)
+        return True
+
+    def record_clean_streak(self, lesson, streak, required,
+                            task_id, trigger):
+        """Advance a lesson's clean streak by one same-shape
+        success, journalled — no status change. The streak
+        is the proof's evidence; only the streak reaching
+        its required length flips the lesson to proven
+        (see verify)."""
+        now = int(time.time())
+        doc = self.load()
+        target = None
+        for existing in doc["lessons"]:
+            if existing.get("id") == lesson["id"]:
+                target = existing
+                break
+        if target is None:
+            return False
+        target["updated_at"] = now
+        target["clean_streak"] = streak
+        target.setdefault("history", []).append(
+            {"at": now, "event": "clean-streak",
+             "note": f"same-shape success in {task_id}: the "
+                     f"{trigger} situation arose and the task "
+                     f"completed ({streak}/{required} toward "
+                     "proven)"})
+        self._journal(doc, "lesson-clean-streak",
+                      f"{target['shape']}: {streak}/{required} "
+                      f"after {task_id}")
         self.save(doc)
         return True
 
@@ -706,6 +800,23 @@ def reflect(store, task_id, task_text, steps, status, summary="",
             if added:
                 result["written"].append(lesson["id"])
                 existing_shapes.add(shape)
+            # Slice B activation (v1.0.51): the same failure
+            # distils a candidate anti-skill, held-out graded
+            # (slice C) before it may render. Money/security
+            # freezes advisory; poison quarantines.
+            try:
+                from . import selfimprove
+                cand = selfimprove.distill_failure({
+                    "shape": shape, "task_id": task_id,
+                    "evidence_steps": ev_steps,
+                    "source": "failure"})
+                if cand is not None:
+                    selfimprove.activate_candidate(cand)
+                    store.record_anti_skill(cand)
+                    result.setdefault("anti_skills", []).append(
+                        cand["slug"] + ":" + cand["status"])
+            except Exception:
+                pass
         verify(store, task_id, steps, status, summary,
                route_events, result, task_text=task_text,
                exclude_ids=set(result["written"]))
@@ -717,13 +828,14 @@ def reflect(store, task_id, task_text, steps, status, summary="",
 def verify(store, task_id, steps, status, summary="",
            route_events=None, result=None, task_text="",
            exclude_ids=None):
-    """Verify the lesson set against this outcome. A
-    same-shape success proves; a repeat escalates; a
-    repeat whose premise fails deletes. Lessons written
-    by THIS outcome (exclude_ids) are never verified
-    against it — verification compares against LATER
-    outcomes only, or a lesson would escalate itself on
-    the task that wrote it."""
+    """Verify the lesson set against this outcome. A streak
+    of same-shape successes proves (see PROOF_STREAK); a
+    repeat escalates and resets the streak; a repeat whose
+    premise fails deletes. Lessons written by THIS outcome
+    (exclude_ids) are never verified against it —
+    verification compares against LATER outcomes only, or
+    a lesson would escalate itself on the task that wrote
+    it."""
     if result is None:
         result = {"written": [], "proven": [], "escalated": [],
                   "deleted": []}
@@ -743,12 +855,31 @@ def verify(store, task_id, steps, status, summary="",
                 continue
             if status == "done" and PROOF_TRIGGER.get(shape) \
                     in triggers:
-                if store.transition(
-                        lesson, "proven",
-                        f"same-shape success in {task_id}: the "
-                        f"{PROOF_TRIGGER[shape]} situation arose "
-                        "and the task completed"):
-                    result["proven"].append(lesson["id"])
+                # (v1.0.23, battery fix 7) One recovery is
+                # not proof: the failure shape must stay
+                # absent across a streak of same-shape
+                # successes first. An already-proven lesson
+                # earns nothing new here — and is not
+                # re-journalled as proven again (round 8
+                # marked lessons proven 3x in one round).
+                if lesson.get("status") == "proven":
+                    continue
+                required = ESCALATED_PROOF_STREAK \
+                    if lesson.get("status") == "escalated" \
+                    else PROOF_STREAK
+                streak = lesson.get("clean_streak", 0) + 1
+                if streak >= required:
+                    if store.transition(
+                            lesson, "proven",
+                            f"same-shape success in {task_id}: the "
+                            f"{PROOF_TRIGGER[shape]} situation "
+                            f"arose and the task completed "
+                            f"({streak}/{required} clean)"):
+                        result["proven"].append(lesson["id"])
+                else:
+                    store.record_clean_streak(
+                        lesson, streak, required, task_id,
+                        PROOF_TRIGGER[shape])
                 continue
             if shape in shape_set:
                 # A repeat — but first ask whether the

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash (v1.0.43): system SplashScreen, mascot on
+     true black, no white flash, no Android robot, no
+     custom activity; first app frame is the same black. -->
+<resources>
+    <style name="Theme.FreeAgent" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#F7931A</item>
+        <item name="colorPrimaryVariant">#1A1A1A</item>
+        <item name="colorOnPrimary">#1A1206</item>
+        <item name="android:windowBackground">@color/lille_bg</item>
+        <item name="android:statusBarColor">@color/lille_bg</item>
+        <item name="android:navigationBarColor">@color/lille_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/lille_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_mascot</item>
+    </style>
+</resources>
