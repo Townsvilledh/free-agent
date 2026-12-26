@@ -4744,6 +4744,39 @@ def _format_claim_defect(state, summary):
     return None
 
 
+_CALL_CLAIM = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\(\s*(-?\d+(?:\.\d+)?)\s*\)"
+    r"\s*=\s*(-?\d+(?:\.\d+)?)")
+
+def call_claim_contradiction(summary, state):
+    """(claim, evidence_value_or_None) when the summary
+    asserts ident(arg)=value for a function the run's
+    execution output also exercised, but that exact pair
+    never appears in execution output (1.0.76 battery-2
+    code-b: summary claimed fee(50)=50 'proved by a green
+    run'; the code gives 0.5 and no step printed that
+    pair). Execution observations only — the model's own
+    prose is not evidence for its own claim. A function
+    never exercised in execution output is not judged
+    here (mental arithmetic stays the other gates' job)."""
+    claims = _CALL_CLAIM.findall(summary or "")
+    if not claims:
+        return None
+    evidence = {}
+    for text in _observation_texts(state["messages"],
+                                   EXECUTION_TOOLS):
+        for name, arg, val in _CALL_CLAIM.findall(text):
+            evidence.setdefault(name, {})[float(arg)] = float(val)
+    for name, arg, val in claims:
+        seen = evidence.get(name)
+        if not seen:
+            continue
+        got = seen.get(float(arg))
+        if got is None or abs(got - float(val)) > 1e-9:
+            return (f"{name}({arg})={val}", got)
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -4813,6 +4846,18 @@ def finish_consistency(state, summary):
     if ordering:
         return ordering + (" — reassign the days so the "
                            "constraint holds, then finish")
+    call_claim = call_claim_contradiction(summary, state)
+    if call_claim:
+        claim, got = call_claim
+        return (f"your summary claims {claim} as proven, but "
+                + (f"your execution output shows a different "
+                   f"value ({got}) for that call"
+                   if got is not None else
+                   "no execution step in this run printed that "
+                   "call with that value")
+                + " — quote only call results your steps "
+                  "actually printed, or run the call and "
+                  "finish on its real output")
     fmt = _format_claim_defect(state, summary)
     if fmt:
         return fmt

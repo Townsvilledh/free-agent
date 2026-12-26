@@ -566,6 +566,40 @@ object FinishChecks {
         }
     }
 
+    /** Mirror of core call_claim_contradiction (1.0.76
+     *  battery-2 code-b): ident(arg)=value claimed for a
+     *  function execution output exercised, but that exact
+     *  pair never printed there. Observations only. */
+    fun callClaimContradiction(
+        summary: String, observations: List<String>
+    ): String? {
+        val re = Regex(
+            """\b([A-Za-z_][A-Za-z0-9_]*)\(\s*(-?\d+(?:\.\d+)?)\s*\)\s*=\s*(-?\d+(?:\.\d+)?)""")
+        val evidence = mutableMapOf<String,
+            MutableMap<Double, Double>>()
+        for (text in observations)
+            for (m in re.findAll(text))
+                evidence.getOrPut(m.groupValues[1]) {
+                    mutableMapOf() }[
+                    m.groupValues[2].toDouble()] =
+                    m.groupValues[3].toDouble()
+        for (m in re.findAll(summary)) {
+            val seen = evidence[m.groupValues[1]] ?: continue
+            val got = seen[m.groupValues[2].toDouble()]
+            if (got == null ||
+                kotlin.math.abs(got -
+                    m.groupValues[3].toDouble()) > 1e-9)
+                return "your summary claims " +
+                    "${m.groupValues[1]}(${m.groupValues[2]})" +
+                    "=${m.groupValues[3]} as proven, but no " +
+                    "execution step printed that call with " +
+                    "that value — quote only call results " +
+                    "your steps actually printed, or run " +
+                    "the call and finish on its real output"
+        }
+        return null
+    }
+
     /** The first named contradiction between a finish
      *  summary and the run's own steps, or null. The
      *  produced pool is the run's observations plus her
@@ -590,6 +624,9 @@ object FinishChecks {
         }
         val num = numberContradiction(summary, produced)
         if (num != null) return num
+        val callClaim = callClaimContradiction(
+            summary, observations)
+        if (callClaim != null) return callClaim
         val unsourced = unsourcedItems(
             summary, produced, fetchDemanded)
         if (unsourced.isNotEmpty()) {
