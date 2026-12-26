@@ -1,0 +1,14 @@
+{
+  "name": "promo-directory-sweep",
+  "licence": "own-work",
+  "triggers": [
+    "directory",
+    "submit",
+    "launch",
+    "product hunt",
+    "backlink",
+    "promotion",
+    "listing"
+  ],
+  "version": "1.0.0"
+}

@@ -1,0 +1,3 @@
+# solver-loop
+
+Optimisation is a measured loop, not a guess. State the objective, constraints and scoring exactly as the benchmark defines them; build a baseline first and record its score. Change one design decision at a time — representation, neighbourhood, acceptance rule, restart policy — and keep a change only if it improves held-out instances, not just the tuning set. Watch runtime and memory as constraints, not afterthoughts. Log every trial with seed and score so results reproduce. A solver that wins on one instance and collapses on the next is overfit; say so plainly and widen the test set.

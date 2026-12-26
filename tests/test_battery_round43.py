@@ -310,8 +310,8 @@ class BrowserMultitaskTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 99", gradle)
-        self.assertIn('versionName "1.0.76"', gradle)
+        self.assertIn("versionCode 100", gradle)
+        self.assertIn('versionName "1.0.77"', gradle)
         self.assertIn("| 100 |", read("PARITY.md"))
 
 
@@ -486,34 +486,32 @@ class TechnicalCompetenceTest(unittest.TestCase):
 
 
 class SupporterBasketTest(unittest.TestCase):
-    """Ethuram correction 2026-12-15 20:01 WAT: the
-    20% is founder upkeep/support to his wallet, not
-    a float seed; corrected account pinned, old
-    wording absent repo-wide in prompt sources."""
+    """Legal cut 2026-12-16: pooled refundable basket,
+    quota/vote, P2P-as-a-service and own escrow
+    withdrawn, never revived. Legal-safe Founding
+    Supporter pinned; withdrawn offer absent."""
 
-    def test_corrected_account_pinned(self):
+    def test_legal_safe_account_pinned(self):
         from free_agent import selffacts
         block = selffacts.facts_block()
         for phrase in (
-                "unlimited backers, any amount",
-                "20% to Ethuram",
-                "founder upkeep/support",
-                "sent to his wallet",
-                "80% held in basket stablecoins",
-                "Lubrica/licensing/float",
-                "replenished by fees",
-                "refundable/withdrawable any time",
-                "1-35% immediate",
-                ">35-50% after 3 days",
-                ">50-100% after 7 days"):
+                "Founding Supporter (legal cut 2026-12-16)",
+                "Milestone 1 only",
+                "not a deposit, investment or security",
+                "no repayment, profit, quota or vote right",
+                "receipts published",
+                "never offered"):
             self.assertIn(phrase, block)
-        self.assertNotIn("float seed", block.lower())
+        for banned in ("unlimited backers", "20% to Ethuram",
+                       "80% held", "refundable/withdrawable",
+                       "1-35% immediate"):
+            self.assertNotIn(banned, block)
         android = read("android/app/src/main/java/org/"
                        "freeagent/app/SelfFacts.kt")
-        self.assertIn("founder upkeep/support", android)
-        self.assertNotIn("float seed", android.lower())
+        self.assertIn("Founding", android)
+        self.assertIn("never offered", android)
+        self.assertNotIn("unlimited", android)
         self.assertLessEqual(len(loop.SYSTEM_PROMPT), 6750)
-
 
 if __name__ == "__main__":
     unittest.main()

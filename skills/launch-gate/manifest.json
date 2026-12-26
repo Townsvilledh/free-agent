@@ -1,0 +1,14 @@
+{
+  "name": "launch-gate",
+  "licence": "own-work",
+  "triggers": [
+    "launch",
+    "pre-launch",
+    "checklist",
+    "go live",
+    "release check",
+    "repo security",
+    "branch protection"
+  ],
+  "version": "1.0.0"
+}

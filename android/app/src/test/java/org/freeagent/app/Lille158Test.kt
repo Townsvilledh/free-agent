@@ -153,18 +153,17 @@ class Lille158Test {
                 "Explain how photosynthesis works",
                 "Plants convert light into energy.",
                 0, emptyList()))
-        // Supporter basket corrected account
-        // (Ethuram 2026-12-15): 20% founder upkeep,
-        // never a float seed.
+        // Founding Supporter legal cut 2026-12-16:
+        // pooled refundable basket withdrawn, never
+        // revived; no repayment/profit/quota/vote.
         val facts = SelfFacts.promptLine()
-        assertTrue(facts.contains("unlimited backers"))
+        assertTrue(facts.contains("Founding Supporter"))
+        assertTrue(facts.contains("Milestone 1 only"))
         assertTrue(facts.contains(
-            "20% to Ethuram as founder upkeep/support"))
-        assertTrue(facts.contains(
-            "80% held in basket stablecoins"))
-        assertTrue(facts.contains("1-35% immediate"))
-        assertFalse(facts.lowercase()
-            .contains("float seed"))
+            "no repayment, profit, quota or vote right"))
+        assertTrue(facts.contains("never offered"))
+        assertFalse(facts.contains("unlimited backers"))
+        assertFalse(facts.contains("80% held"))
         // Honest wall passes.
         assertEquals(null, FinishChecks
             .technicalEchoDefect(

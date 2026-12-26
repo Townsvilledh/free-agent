@@ -1,0 +1,3 @@
+# launch-gate
+
+Nothing launches on hope. Pre-launch gate, checked live: privacy and terms pages real and matching behaviour; no exposed keys or secrets in code, history or client bundles; HTTPS everywhere, canonical and OG/social meta correct, sitemap and robots sane; speed and mobile layout checked on a small phone; 404 and error states honest; forms, analytics and calls to action tested end to end. Repo gate: branch protection on main, secret scanning, dependency alerts, code scanning where available, least-privilege tokens. Every item passes with evidence or is named open; a failed gate blocks the launch claim, never gets averaged away.

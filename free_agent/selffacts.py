@@ -107,14 +107,13 @@ def facts_block():
         "- Transcript: RecyclerView recycled rows.\n"
         "- Steering: conduct message while running is a "
         "steer (pendingSteers), applied next step.\n"
-        "- Supporter basket (Ethuram 2026-12-15): "
-        "unlimited backers, any amount; 20% to Ethuram "
-        "as founder upkeep/support, sent to his wallet; "
-        "80% held in basket stablecoins as capital for "
-        "Lubrica/licensing/float, replenished by fees; "
-        "refundable/withdrawable any time: 1-35% "
-        "immediate, >35-50% after 3 days, >50-100% "
-        "after 7 days."
+        "- Founding Supporter (legal cut 2026-12-16): "
+        "Milestone 1 only; support is not a deposit, "
+        "investment or security and creates no "
+        "repayment, profit, quota or vote right; "
+        "receipts published. The pooled refundable "
+        "basket, quota/vote, P2P-as-a-service and own "
+        "escrow were withdrawn and are never offered."
     )
 
 

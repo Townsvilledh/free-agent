@@ -1,0 +1,3 @@
+# promo-directory-sweep
+
+Promotion is a sweep with evidence, not spray. Build the directory list from primary sources, verify each venue live before submitting: free or paid stated plainly, terms, category fit, account/identity needs, dofollow or nofollow only if proven. Free-only by default; any fee, card or identity wall is named and skipped, never paid silently. One truthful listing per venue in the owner's own name, copy fitted per venue, only what is live today claimed. Track every submission in a ledger: venue, date, URL, status, receipt. A submitted listing is not traffic; report live listings and measured referrals only. Plan launches weeks ahead, bring your own audience, test every link and asset the day before.

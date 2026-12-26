@@ -302,8 +302,8 @@ class EngineInferenceTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v157(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 99", gradle)
-        self.assertIn('versionName "1.0.76"', gradle)
+        self.assertIn("versionCode 100", gradle)
+        self.assertIn('versionName "1.0.77"', gradle)
 
 
 if __name__ == "__main__":

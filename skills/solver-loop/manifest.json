@@ -1,0 +1,14 @@
+{
+  "name": "solver-loop",
+  "licence": "own-work",
+  "triggers": [
+    "optimization",
+    "optimise",
+    "optimize",
+    "solver",
+    "benchmark",
+    "heuristic",
+    "tuning"
+  ],
+  "version": "1.0.0"
+}

@@ -8,7 +8,7 @@ import org.junit.Test
 /** Built-in skill packs (25 Dec): Android mirror of skills.py. */
 class BuiltinSkillsTest {
     @Test fun ownPacksAllPassScan() {
-        assertEquals(19, BuiltinSkills.PACKS.size)
+        assertEquals(22, BuiltinSkills.PACKS.size)
         for (p in BuiltinSkills.PACKS)
             assertTrue(p.name, BuiltinSkills.scan(p).isEmpty())
     }
