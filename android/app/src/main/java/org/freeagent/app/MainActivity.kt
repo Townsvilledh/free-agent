@@ -1828,15 +1828,26 @@ class MainActivity : AppCompatActivity() {
             // honest not-seen marker (vision opt-in only).
             outgoing = AttachmentSense.turnContent(raw,
                 pickedMedia.map { (uri, name, mime) ->
-                    val kind = AttachmentSense.kindOf(mime, name)
-                    val text = if (kind == "text") try {
-                        val bytes = contentResolver
-                            .openInputStream(uri)?.use {
-                                it.readBytes().take(262144)
-                                    .toByteArray() }
+                    // File-type classifier (1.0.76): content
+                    // decides, never the extension. A
+                    // mismatch/executable quarantines — not
+                    // read or routed as the claimed type.
+                    val head = try {
+                        contentResolver.openInputStream(uri)
+                            ?.use { it.readBytes().take(262144)
+                                .toByteArray() }
                             ?: ByteArray(0)
-                        AttachmentSense.extractText(bytes).first
-                    } catch (e: Exception) { "" } else ""
+                    } catch (e: Exception) { ByteArray(0) }
+                    val verdict = FileTypeSense.classify(name, head)
+                    val kind = if (verdict.quarantine) "file"
+                        else AttachmentSense.kindOf(mime, name)
+                    val text = when {
+                        verdict.quarantine ->
+                            "Quarantined: ${verdict.reason}"
+                        kind == "text" ->
+                            AttachmentSense.extractText(head).first
+                        else -> ""
+                    }
                     AttachmentSense.Item(name, kind, text)
                 })
             display = MediaSend.displayText(raw, items)
