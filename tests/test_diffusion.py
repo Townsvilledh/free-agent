@@ -99,7 +99,7 @@ class QaGateTest(unittest.TestCase):
     def test_frozen_background_fails_under_moving_subject(self):
         qa = background_motion_qa(frames(bg_moves=False))
         self.assertFalse(qa["passed"])
-        self.assertIn("frozen background", qa["reasons"][0])
+        self.assertIn("only a little alive", qa["reasons"][0])
 
     def test_living_background_passes(self):
         qa = background_motion_qa(frames(bg_moves=True))
@@ -112,6 +112,25 @@ class QaGateTest(unittest.TestCase):
         shifted = [0.0] * 6 + energy[:-6]
         bad = lip_sync_qa(shifted, energy)
         self.assertFalse(bad["passed"])
+
+    def test_weak_background_fails_grade_bar(self):
+        # Ethuram grade 26 Dec: a little alive is not alive.
+        weak = [[[100 + ((x + i // 6) % 7) for x in range(40)]
+                 for _ in range(30)] for i in range(24)]
+        self.assertFalse(background_motion_qa(weak)["passed"])
+
+    def test_lagging_ending_fails_word_lock(self):
+        from free_agent.motion_qa import assess_lip_sync
+        words = [("one", 0, 300), ("two", 400, 700),
+                 ("three", 800, 1100), ("final", 1200, 1600)]
+        obs = [("one", 10), ("two", 410), ("three", 820),
+               ("final", 1480)]
+        qa = assess_lip_sync(words, obs)
+        self.assertFalse(qa["passed"])
+        self.assertEqual(qa["last_word"], "final")
+        self.assertEqual(qa["last_word_error_ms"], 280)
+        exact = [(w, t + 20) for w, t, _ in words]
+        self.assertTrue(assess_lip_sync(words, exact)["passed"])
 
     def test_grade_never_claims_standard_unmeasured(self):
         g = grade_clip(frames())

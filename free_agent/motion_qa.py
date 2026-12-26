@@ -111,3 +111,113 @@ def inbetween_plan(keys, fps=24, seconds_per_key=0.5):
     if keys:
         plan.append((len(keys) - 1, 0.0, frame))
     return plan
+
+
+# --- Ethuram grade 2026-12-26: background only a little alive is not
+# alive; ending lip-sync lagged off exact lyric timing. Both gates
+# below are measured, per-step/per-word, never averaged away.
+
+VEO_BG_MEAN_DIFF = 1.735   # reference take, outside subject box
+VEO_BG_ALIVE_FRACTION = 1.0
+
+
+def _bg_flat(frame, box):
+    """Pixels outside subject box (x0, y0, x1, y1); box None = all."""
+    out = []
+    for y, row in enumerate(frame):
+        for x, v in enumerate(row):
+            if box and box[0] <= x < box[2] and box[1] <= y < box[3]:
+                continue
+            out.append(v)
+    return out
+
+
+def assess_background(frames, subject_box=None, alive_step=0.3,
+                      min_mean_diff=1.2, min_alive_fraction=1.0):
+    """Living-background gate, measured outside the subject box on
+    every step. 'A little alive' fails: mean background change must
+    clear min_mean_diff (Veo reference 1.735) AND every step must move
+    (alive_fraction 1.0, as the reference). Clouds, light, atmosphere
+    and environment detail moving is the requirement, not a backdrop
+    that twitches once."""
+    if len(frames) < 3:
+        return {"passed": False, "reasons": ["fewer than 3 frames"],
+                "bg_diffs": [], "bg_mean_diff": 0.0, "alive_fraction": 0.0}
+    flats = [_bg_flat(f, subject_box) for f in frames]
+    diffs = []
+    for a, b in zip(flats, flats[1:]):
+        if len(a) != len(b) or not a:
+            raise ValueError("frames must share shape; box must leave background")
+        diffs.append(sum(abs(x - y) for x, y in zip(a, b)) / len(a))
+    mean = sum(diffs) / len(diffs)
+    alive = sum(1 for d in diffs if d > alive_step) / len(diffs)
+    reasons = []
+    if mean < min_mean_diff:
+        reasons.append(
+            "background only a little alive: mean diff %.3f below %.3f "
+            "(Veo reference %.3f)" % (mean, min_mean_diff, VEO_BG_MEAN_DIFF))
+    if alive < min_alive_fraction:
+        dead = [i + 1 for i, d in enumerate(diffs) if d <= alive_step]
+        reasons.append(
+            "background frozen on step(s) %s: alive %.0f%% of steps, "
+            "living background is every step" % (dead, alive * 100))
+    return {"passed": not reasons, "reasons": reasons,
+            "bg_diffs": [round(d, 3) for d in diffs],
+            "bg_mean_diff": round(mean, 3), "alive_fraction": round(alive, 3)}
+
+
+def word_timing_lock(words, fps=24):
+    """Conditioning schedule from dissected lyric word timings.
+    words: [(word, start_ms, end_ms)]. Every word, final phrase
+    included, gets its exact frame span; the ending is scheduled
+    with the same lock as the opening, never left to drift."""
+    schedule = []
+    for word, start_ms, end_ms in words:
+        if end_ms <= start_ms:
+            raise ValueError("word %r ends before it starts" % (word,))
+        schedule.append({
+            "word": word, "start_ms": start_ms, "end_ms": end_ms,
+            "start_frame": round(start_ms * fps / 1000),
+            "end_frame": round(end_ms * fps / 1000)})
+    starts = [s["start_ms"] for s in schedule]
+    if starts != sorted(starts):
+        raise ValueError("word timings must be in lyric order")
+    return schedule
+
+
+def assess_lip_sync(words, observed, tolerance_ms=80, ending_words=3):
+    """Exact word-timing gate. words: [(word, start_ms, end_ms)] from
+    the real vocal; observed: [(word, mouth_start_ms)] measured on the
+    take. Offset is reported per word; the ending (last `ending_words`
+    words) is judged on its own — a good average never rescues a
+    lagging ending, and the last word's error is named."""
+    obs = {}
+    for word, ms in observed:
+        obs.setdefault(word, []).append(ms)
+    per_word, reasons = [], []
+    used = {}
+    for word, start_ms, _end in words:
+        hits = obs.get(word, [])
+        i = used.get(word, 0)
+        if i >= len(hits):
+            per_word.append({"word": word, "offset_ms": None})
+            reasons.append("word %r has no mouth event on the take" % word)
+            continue
+        used[word] = i + 1
+        per_word.append({"word": word, "offset_ms": hits[i] - start_ms})
+    offsets = [p["offset_ms"] for p in per_word if p["offset_ms"] is not None]
+    ending = per_word[-ending_words:] if ending_words else []
+    for p in per_word:
+        if p["offset_ms"] is not None and abs(p["offset_ms"]) > tolerance_ms:
+            where = "ending " if p in ending else ""
+            reasons.append(
+                "%sword %r off exact timing by %+d ms (tolerance %d ms)"
+                % (where, p["word"], p["offset_ms"], tolerance_ms))
+    last = per_word[-1] if per_word else {"word": None, "offset_ms": None}
+    return {"passed": not reasons, "reasons": reasons,
+            "per_word": per_word,
+            "mean_offset_ms": round(sum(offsets) / len(offsets), 1) if offsets else None,
+            "max_abs_offset_ms": max((abs(o) for o in offsets), default=None),
+            "ending_offsets_ms": [p["offset_ms"] for p in ending],
+            "last_word": last["word"],
+            "last_word_error_ms": last["offset_ms"]}

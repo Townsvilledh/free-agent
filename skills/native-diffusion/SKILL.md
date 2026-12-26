@@ -41,3 +41,11 @@ and QA-checks; no diffusion in the APK.
    standard met; name the gap and regenerate or re-time once.
 8. Free-tier closed-platform output is proof only, never the
    deliverable and never commercial. Source ledger per clip.
+9. Grade 2026-12-26: background only a little alive FAILS. Mean
+   background change outside the subject box must clear the grade
+   bar (Veo reference 1.735, alive 100% of steps); any frozen step
+   fails however smooth the subject.
+10. Exact word-timing lock through the ending: lyric dissected to
+    per-word timestamps, mouth offset measured per word within
+    80 ms, last word's error named. A lagging ending fails on its
+    own; a good average never rescues it.

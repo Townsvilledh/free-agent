@@ -40,7 +40,8 @@ import math
 import statistics
 
 from .compute_router import check_licences, LicenceRefused  # noqa: F401
-from .motion_qa import assess_motion, frame_diffs
+from .motion_qa import (assess_lip_sync, assess_motion, frame_diffs,
+                        word_timing_lock)  # noqa: F401
 
 # tool -> role in her stack. Licence/use live in compute_router's
 # registry; this table is the engineering placement.
@@ -63,7 +64,8 @@ STACK = {
 # frozen 0/192, identity histogram drift 0->0.101 gradual.
 VEO_REFERENCE = {"frame_diff_mean": 3.60, "frame_diff_p95": 5.96,
                  "frozen_frames": 0, "identity_drift": 0.101,
-                 "width": 1280, "height": 720, "fps": 24}
+                 "width": 1280, "height": 720, "fps": 24,
+                 "bg_mean_diff": 1.735, "bg_alive_fraction": 1.0}
 
 NEGATIVE_FENCE = (
     "still face with moving mouth, pasted face, frozen background, "
@@ -227,7 +229,7 @@ def _region_diffs(frames, box):
 
 
 def background_motion_qa(frames, subject_box=(0.3, 0.1, 0.7, 1.0),
-                         min_mean=0.35, min_moving_share=0.6):
+                         min_mean=1.2, min_moving_share=1.0):
     """Living-background gate: measure change OUTSIDE the subject
     box (sky/court edges). A take whose character moves over a
     frozen backdrop fails here however good the performance is."""
@@ -241,11 +243,11 @@ def background_motion_qa(frames, subject_box=(0.3, 0.1, 0.7, 1.0),
                  if s[2] > s[0] and s[3] > s[1]]
     bg = [statistics.mean(vals) for vals in zip(*per_strip)]
     mean = statistics.mean(bg) if bg else 0.0
-    moving = sum(1 for d in bg if d > 0.15) / max(len(bg), 1)
+    moving = sum(1 for d in bg if d > 0.3) / max(len(bg), 1)
     reasons = []
     if mean < min_mean:
         reasons.append(
-            "frozen background: backdrop change %.3f below %.2f "
+            "background only a little alive: backdrop change %.3f below %.2f (Veo reference 1.735) "
             "while subject moves — living background law failed"
             % (mean, min_mean))
     if moving < min_moving_share:
@@ -295,7 +297,8 @@ def lip_sync_qa(mouth_open, audio_energy, max_lag=2,
 
 
 def grade_clip(frames, mouth_open=None, audio_energy=None,
-               subject_box=(0.3, 0.1, 0.7, 1.0)):
+               subject_box=(0.3, 0.1, 0.7, 1.0),
+               words=None, observed_mouth=None):
     """All gates, scored against the Veo reference measurements.
     Never claim the standard met below the measurements."""
     motion = assess_motion(frames)
@@ -308,7 +311,14 @@ def grade_clip(frames, mouth_open=None, audio_energy=None,
            else {"passed": False,
                  "reasons": ["lip-sync unmeasured: no mouth/audio "
                              "series supplied"]})
-    reasons = (motion["reasons"] + bg["reasons"] + lip["reasons"])
+    word_lock = (assess_lip_sync(words, observed_mouth)
+                 if words and observed_mouth else
+                 {"passed": False,
+                  "reasons": ["word-timing lock unmeasured: exact "
+                              "lyric timings + observed mouth events "
+                              "required, ending included"]})
+    reasons = (motion["reasons"] + bg["reasons"] + lip["reasons"]
+               + word_lock["reasons"])
     if frozen:
         reasons.append("%d frozen steps (Veo reference: 0)" % frozen)
     return {
@@ -317,6 +327,7 @@ def grade_clip(frames, mouth_open=None, audio_energy=None,
         "veo_frame_diff_mean": VEO_REFERENCE["frame_diff_mean"],
         "frozen_steps": frozen,
         "background": bg, "lip_sync": lip, "motion": motion,
+        "word_lock": word_lock,
         "standard_met": not reasons
         and mean >= 0.5 * VEO_REFERENCE["frame_diff_mean"],
     }
