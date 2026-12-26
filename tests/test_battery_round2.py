@@ -224,10 +224,11 @@ class ZeroWorkFinishTests(unittest.TestCase):
             native("read_file", {"path": "wallet_a.txt"}),
             native("read_file", {"path": "wallet_b.txt"}),
             native("finish", {
-                "summary": "Wallet A is self-custody with no "
-                           "KYC and 3 chains; Wallet B is "
-                           "custodial, requires KYC, is "
-                           "Ethereum only and charges a 1% fee.",
+                "summary": "| Aspect | Wallet A | Wallet B |\n"
+                           "|---|---|---|\n"
+                           "| Custody | self-custody | custodial |\n"
+                           "| KYC | none | required |\n"
+                           "| Chains | 3 chains | Ethereum only, 1% fee |",
                 "outputs": []}),
         ])
         loop = TaskLoop(model_call=model, workspace_root=self.root)
