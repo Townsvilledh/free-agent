@@ -10732,7 +10732,23 @@ def _held_evidence_candidate(state, earned_only=False):
                 r"\d{1,3}(?:,\d{3})+|\d{5,}", ln)) \
                 and bool(words & task_words)
             if field and _field_line_ok(field, ln, obs):
-                scored.append((score + 10, ln))
+                bonus = 10
+                # (1.0.76 battery-2 browser-a/b) The
+                # HEADING line is the heading; Title is
+                # only fallback evidence. Population:
+                # area lines (km2) are not population,
+                # census/estimate lines are the answer.
+                if field == "heading":
+                    bonus += 20 if ln.startswith(
+                        "HEADING:") else -5
+                if field == "population":
+                    if re.search(r"km2|sq mi|km²", ln):
+                        bonus -= 20
+                    if re.search(
+                            r"\b(census|estimate)\b", ln,
+                            re.I):
+                        bonus += 10
+                scored.append((score + bonus, ln))
             elif score >= 3 or (score >= 2
                               and words & _FIELD_WORDS) \
                     or figure_line:
@@ -10742,6 +10758,11 @@ def _held_evidence_candidate(state, earned_only=False):
         if not scored:
             continue
         scored.sort(key=lambda t: -t[0])
+        if field == "heading" and any(
+                ln.startswith("HEADING:")
+                for _s, ln in scored):
+            scored = [(s, ln) for s, ln in scored
+                      if not ln.startswith("Title:")]
         lines = []
         for _score, ln in scored:
             if ln not in lines:
