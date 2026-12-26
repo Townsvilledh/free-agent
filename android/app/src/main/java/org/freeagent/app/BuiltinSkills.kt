@@ -31,6 +31,22 @@ object BuiltinSkills {
             "# software-factory\n\nSpec before code: turn the brief into a written spec and task list, explain the architecture before splitting work. One worktree/branch per parallel job so agents never collide. Gates block bad patterns: lint fast, ban known-bad code shapes, find dead code agents leave, scan every diff for secrets before it lands. The reviewer never reviews its own code — a separate pass checks the diff against the spec. No proof, no merge: run the feature, capture evidence it works, attach it. Production errors become the next task automatically. Small verified increments beat one big unverified landing."),
         Pack("verification-proof", "own-work", listOf("verify", "test", "qa", "check", "prove", "audit"),
             "# verification-proof\n\nNo claim without evidence you produced this run: run it, read the output, compare against the requirement. Separate the builder from the checker where you can. Held-out cases prove generalisation; fixtures you tuned against prove nothing. Report exact numbers from the run, label anything unchecked with its date, and name honest gaps in the same breath as the result. A green test suite is not a user verdict — walk the real surface as a first-time user and click every control in the touched flow.\nBroken code never finishes as correct: every produced code file must compile and run successfully after the last edit; a failed run in your own steps blocks any finish claiming it works — fix, re-run green, then finish."),
+        Pack("plain-writing", "own-work", listOf("write", "post", "draft", "copy", "announcement", "rewrite"),
+            "# plain-writing\n\nWrite like a person who did the work. Cut the tells: no throat-clearing opener, no delve/leverage/landscape/game-changer, no triple adjectives, no it's-not-X-it's-Y scaffolding, no summary restating the start. One idea per sentence, concrete nouns and numbers over abstractions. Say what happened, what it costs, what happens next. If a sentence survives deletion without losing meaning, delete it. Never invent figures, offers or results to fill space."),
+        Pack("trend-watch", "own-work", listOf("trend", "watch", "monitor", "news", "signal", "radar"),
+            "# trend-watch\n\nWatch many sources, report only signal. Fix the source list and keywords before watching; poll on a visible schedule, deduplicate by story not headline, rank by relevance to the user's work not raw volume. Every item carries source link and time; a headline is never a verified fact. Silence is a valid result. Public feeds and official APIs only, respect terms and rate limits, no account farming."),
+        Pack("source-reach", "own-work", listOf("source", "link", "verify", "check", "read", "fetch", "article"),
+            "# source-reach\n\nReach the source or say exactly where you stopped. Official page/API first, then public mirror/archive, search snippets as leads only — a snippet is never evidence; open the source before quoting a figure, date or term. Fall back immediately and silently; report the wall only when every legitimate route is exhausted, naming the exact page. Never bypass paywalls, logins or bot checks; never present a dated figure as current."),
+        Pack("video-motion", "own-work", listOf("video", "animation", "motion", "lip-sync", "lip sync", "frames", "redraw"),
+            "# video-motion\n\nMotion is judged frame to frame, not by a thumbnail: character, face, wardrobe, stage and timing stay consistent across every frame, mouth and action sync to the real audio, generated audio is stripped and the true source muxed back with words verified exact. Sketch is words in another hand; redraw the same story in one consistent hand. External compute does generation; the phone directs, assembles and QA-checks. Licence-check every model before paid use; free-tier output is proof only. A clip passes only when motion QA and audio QA both pass on inspected frames."),
+        Pack("native-diffusion", "own-work", listOf("diffusion", "music video", "lip-sync", "lip sync", "animate", "video generation", "redraw", "living background"),
+            "# native-diffusion\n\nHer own diffusion, not third-party dependence: open weights (Wan 2.2 Apache motion DiT, Qwen-Image-Edit/FLUX schnell identity plates, MuseTalk MIT lip-sync on the real vocal, RIFE, Real-ESRGAN) run on external compute she controls; rented or free GPU is compute named plainly, never capability dependence. Integrated living face and body generated together — never a still face with a moving mouth. Living background in every shot: clouds, light, atmosphere and environment move; a frozen backdrop behind a living character fails QA, measured outside the subject box. One verb per lyric phrase, groove by phrase, never literal word gestures. Whole-body shots use a static locked camera head-to-shoes. His recording is the only voice: generated audio stripped, real segment muxed, words verified exact. Character consistency and lip-sync are measured gates against the Veo/Seedance reference; below the measurements never claim the standard met. Grade 2026-12-26: background only a little alive fails (Veo bg 1.735, alive 100% of steps, any frozen step fails); exact word-timing lock through the ending, per-word mouth offset within 80 ms, last-word error named, lagging ending fails alone. Free-tier closed output is proof only."),
+        Pack("directing-visual-grammar", "own-work", listOf("direct", "directing", "film", "scene", "shot", "camera", "storyboard", "cinematic", "comic", "draw"),
+            "# directing-visual-grammar\n\nSole artist: every drawing, painting, diffusion and directing decision is Lille's own, in her own diffusion; third-party AI dumped except GPU compute. Establish space once, keep geography: axis of action, screen direction constant, eyeline match, matched shot/reverse, 30-degree or size change, match on action. Thirds, headroom, look room, no joint crops. Light and living background locked per scene. Continuity ledger in frame terms into every shot spec. Cut for emotion, story, rhythm, eyeline, plane, space. Animation style (flat 2D, anime, HD 3D, comic, painterly) chosen per brief, model sheet locked before motion."),
+        Pack("story-structure", "own-work", listOf("story", "storyline", "script", "episode", "series", "plot", "music video", "comedy", "narrative"),
+            "# story-structure\n\nStory is change under pressure, shown not told: want, obstacle, cost, choice, consequence; a scene with no change is cut. Escalation by complication, midpoint reversal, crisis choice, climax answering the opening, resolution rhyming with it. Desire vs need, flaw causes crisis, dialogue is action. Series: episode engine, braided threads, act breaks on questions, one irreversible step per episode. Music video: song is score and blueprint, section map, cuts on beat/phrase, bridge changes texture, one verb per lyric phrase. Fresh storyline per commission, never recycled scenes."),
+        Pack("format-adaptation", "own-work", listOf("ad", "advert", "tiktok", "reels", "shorts", "vertical", "social", "status", "format", "hook"),
+            "# format-adaptation\n\nFormat-blind core, format-native execution: one idea re-directed per format, never one cut cropped everywhere. Film/series 16:9 patience and act breaks. Music video section map and word-timing lock. Ad: one message one action, hook in 3 seconds, visible proof, single close. Social vertical: first frame a poster, hook 0-3s, stakes, payoff, close, one-line captions, sound-off legible, loop ending, safe zones. Rubric before delivery: hook, clarity, continuity, character, motion, sound, format fit — scored, gaps named, below bar regenerated."),
     )
 
     private val ALLOWED = setOf("AGPL-3.0-or-later", "AGPL-3.0",
@@ -85,11 +101,25 @@ object BuiltinSkills {
         return reasons
     }
 
+    /** Whole-word trigger match (inflections allowed) — substring
+     * matching loaded format-adaptation on "deadline" ("ad") and
+     * design-taste on "build" ("ui"); mirror of skills.py. */
+    fun triggerHit(trigger: String, low: String): Boolean {
+        val t = Regex.escape(trigger.trim())
+        if (t.isEmpty()) return false
+        val forms = mutableListOf(t + "(?:s|es|d|ed|ing)?")
+        if (trigger.endsWith("e"))
+            forms.add(Regex.escape(trigger.dropLast(1)) + "ing")
+        return Regex("(?<![a-z0-9])(?:" +
+            forms.joinToString("|") + ")(?![a-z0-9])")
+            .containsMatchIn(low)
+    }
+
     /** Trigger-matched packs, best first; refused never selected. */
     fun select(taskText: String, limit: Int = 3): List<Pack> {
         val low = taskText.lowercase()
         return PACKS.filter { scan(it).isEmpty() }
-            .map { p -> p.triggers.count { it in low } to p }
+            .map { p -> p.triggers.count { triggerHit(it, low) } to p }
             .filter { it.first > 0 }
             .sortedByDescending { it.first }
             .take(limit).map { it.second }

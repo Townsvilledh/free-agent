@@ -114,7 +114,7 @@ object UpdateChecker {
         }
         inFlight = true
         Thread {
-            val remote = fetchRemote()
+            val remote = fetchRemote(appContext)
             inFlight = false
             val fetchOk = remote != null
             if (fetchOk) {
@@ -155,9 +155,24 @@ object UpdateChecker {
         }.start()
     }
 
-    private fun fetchRemote(): UpdateCheck.RemoteVersion? {
+    private fun fetchRemote(
+        context: Context
+    ): UpdateCheck.RemoteVersion? {
+        // Anonymous install counter (1.0.75): hash +
+        // version ride the update check unless opted
+        // out; counter failure falls back to the plain
+        // hub file so updates never depend on counting.
+        val counted = fetchUrl(
+            InstallCounter.checkUrlFor(context))
+        if (counted != null) return counted
+        return fetchUrl(UpdateCheck.VERSION_URL)
+    }
+
+    private fun fetchUrl(
+        url: String
+    ): UpdateCheck.RemoteVersion? {
         return try {
-            val request = Request.Builder().url(UpdateCheck.VERSION_URL).build()
+            val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
                 if (response.code != 200) {
                     null

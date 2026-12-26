@@ -1,14 +1,36 @@
 # Privacy Policy — Lille
 
-**Last updated: 21 December 2026**
+**Last updated: 26 December 2026**
 
 Lille is a free, open-source (AGPL-3.0-or-later) Android app. This policy is
 short because there is very little to say: **Lille has no
-servers, no accounts of its own, no telemetry, no analytics,
-and no ads. The developers receive no data about you or your
-use of the app — there is nowhere for it to go.** The full
+accounts of its own, no analytics, and no ads. The one
+counting mechanism is the anonymous install counter below,
+and you can turn it off.** The full
 source code is public in this repository, so you don't have
 to take our word for any of this.
+
+## Anonymous install counting (opt-out)
+
+So installs can be counted honestly — downloads alone cannot
+tell a real user from our own tests — Lille 1.0.75 adds an
+anonymous install counter. On first open the app generates
+a random install ID and stores it only in app-private
+storage on your phone. With the update check (at most every
+6 hours) it sends only a one-way SHA-256 hash of that ID
+plus the app version. No name, no Fluid username, no device
+identifiers, nothing that can be reversed back to you or
+your phone. The counter stores, per hash, first-seen,
+last-seen and app version, and publishes only totals:
+unique installs, active in the last 7/30 days, and a version
+breakdown. IP addresses are not stored.
+
+Turn it off any time in Settings -> Privacy ("Count this
+install anonymously"); the hash then stops being sent and
+the update check uses the plain version file. Uninstalling
+or clearing app data deletes the ID; a reinstall counts as
+a new anonymous install, because there is deliberately no
+way to recognise you.
 
 ## Your identity: your Fluid name
 

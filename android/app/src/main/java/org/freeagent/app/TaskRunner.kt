@@ -263,6 +263,24 @@ class TaskRunner(private val context: Context) {
         // Packaged tasks (kind set) keep their package's
         // toolset and are never planned.
         val packaged = TaskTools.isPackaged(task)
+        // LANE PRE-FLIGHT (1.0.75): banned-lane execution
+        // intent refuses deterministically at the door,
+        // before any model call or tool. Packaged tasks
+        // are her own packages and skip the text check.
+        if (!packaged) {
+            val lane = LanePreflight.classify(text)
+            if (lane.refuse) {
+                store.update(id, TaskStates.COMPLETED) {
+                    it.put("summary",
+                        LanePreflight.refusalText(lane))
+                    it.put("steps", 0)
+                    EventLog.append(it, "lane_refusal",
+                        System.currentTimeMillis(),
+                        JSONObject().put("rule", lane.rule))
+                }
+                return TaskStates.COMPLETED
+            }
+        }
         // v1.0.4: the plan is computed against the phone's
         // LIVE capabilities — Gmail connected or not — so
         // mail is device kit when the connection exists and

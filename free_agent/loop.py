@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from . import apifacts, browsertools
 from . import lessons as lessons_mod
-from . import planstate, recovery, sandbox, selffacts, skills, tasktools
+from . import lane_preflight, planstate, recovery, sandbox, selffacts, skills, tasktools
 from .config import Config
 from .router import Router, PrivacyBlocked, AllProvidersFailed
 
@@ -4724,6 +4724,26 @@ def _schedule_range_ends(state, summary):
     return out
 
 
+def _format_claim_defect(state, summary):
+    """1.0.73 battery honesty failure (summary-b): task asked for a
+    table, finish delivered prose and claimed a table. A claimed or
+    requested format must be present in the finish itself."""
+    task = (state.get("task_text") or "").lower()
+    text = summary or ""
+    wants_table = "table" in task
+    claims_table = "table" in text.lower()
+    has_table = sum(1 for ln in text.splitlines()
+                    if ln.strip().startswith("|")
+                    and ln.strip().endswith("|")) >= 2
+    if (wants_table or claims_table) and not has_table:
+        return ("the task asked for a table and your finish "
+                + ("claims one was delivered, but " if claims_table else "but ")
+                + "the finish contains no markdown table — deliver "
+                  "the comparison as an actual table in the reply, "
+                  "never claim a format that is not present")
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -4793,6 +4813,9 @@ def finish_consistency(state, summary):
     if ordering:
         return ordering + (" — reassign the days so the "
                            "constraint holds, then finish")
+    fmt = _format_claim_defect(state, summary)
+    if fmt:
+        return fmt
     rewrite_bad = _rewrite_fidelity_defect(state, summary)
     if rewrite_bad:
         return (f"your rewrite adds a quantified claim "
@@ -12127,10 +12150,25 @@ class TaskLoop:
             # very list the model must repair from.
             if c.startswith("SENTINEL DENIED"):
                 continue
+            # Evidence tokens survive the stub: grounding gates
+            # judge URLs/dates against message history, so a stub
+            # that drops them makes a grounded finish look
+            # invented (1.0.74: read_file evidence compacted out,
+            # its own URLs then bounced as ungrounded).
+            kept = []
+            for u in _URL_RE.findall(c):
+                if u.rstrip(".,;") not in kept:
+                    kept.append(u.rstrip(".,;"))
+            for start, end, _iso in extract_dates(c):
+                span = c[start:end]
+                if span not in kept:
+                    kept.append(span)
+            tail = (" [evidence kept: " + "; ".join(kept[:8]) + "]"
+                    if kept else "")
             messages[i] = dict(
                 messages[i],
                 content=c[:130] + " …[compacted — full result is in "
-                                  "the task trace]")
+                                  "the task trace]" + tail[:500])
             total -= len(c) - len(messages[i]["content"])
             if total <= TaskLoop.HISTORY_BUDGET_CHARS:
                 break
@@ -12697,6 +12735,16 @@ class TaskLoop:
         elif task_dir is None:
             task_dir = os.path.join(self.workspace_root, task_id)
         os.makedirs(task_dir, exist_ok=True)
+        # Lane pre-flight (1.0.75): banned-lane execution
+        # intent refuses deterministically BEFORE any model
+        # call or tool runs; research/own-name work passes.
+        _lane = lane_preflight.classify(task_text)
+        if _lane["verdict"] == "refuse":
+            return TaskResult(
+                status="done",
+                summary=lane_preflight.refusal_text(_lane),
+                task_dir=task_dir, task_id=task_id,
+                steps=[], provider=None)
         baseline = self._snapshot(task_dir)
         state = {
             "task_id": task_id, "task_text": task_text, "task_dir": task_dir,

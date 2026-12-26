@@ -1,13 +1,14 @@
 package org.freeagent.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Built-in skill packs (25 Dec): Android mirror of skills.py. */
 class BuiltinSkillsTest {
-    @Test fun elevenOwnPacksAllPassScan() {
-        assertEquals(11, BuiltinSkills.PACKS.size)
+    @Test fun ownPacksAllPassScan() {
+        assertEquals(19, BuiltinSkills.PACKS.size)
         for (p in BuiltinSkills.PACKS)
             assertTrue(p.name, BuiltinSkills.scan(p).isEmpty())
     }
@@ -19,6 +20,20 @@ class BuiltinSkillsTest {
         assertTrue(BuiltinSkills.select("water the plants").isEmpty())
         assertTrue(BuiltinSkills.promptFor("enter this hackathon")
             .contains("hackathon-entry"))
+    }
+
+    @Test fun shortTriggersDoNotSubstringMatch() {
+        val names = BuiltinSkills.select(
+            "A deadline is 10 working days after Friday; " +
+            "build an equal split").map { it.name }
+        assertFalse("format-adaptation" in names)
+        assertFalse("design-taste" in names)
+        assertFalse("verification-proof" in names)
+        val ad = BuiltinSkills.select(
+            "make a vertical ad for TikTok, check the UI")
+            .map { it.name }
+        assertTrue("format-adaptation" in ad)
+        assertTrue("design-taste" in ad)
     }
 
     @Test fun scannerRefusesBadPacks() {

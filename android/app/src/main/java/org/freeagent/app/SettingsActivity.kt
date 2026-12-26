@@ -538,6 +538,16 @@ class SettingsActivity : AppCompatActivity() {
                 Privacy.GROQ_ZDR_PREF, on).apply()
         }
         block.addView(zdr)
+        // Anonymous install counter opt-out (1.0.75).
+        val countSwitch = Switch(this)
+        countSwitch.text = InstallCounter.SETTINGS_TEXT
+        countSwitch.setTextColor(0xFFF5EFE7.toInt())
+        countSwitch.isChecked =
+            !InstallCounter.isOptedOut(this)
+        countSwitch.setOnCheckedChangeListener { _, on ->
+            InstallCounter.setOptOut(this, !on)
+        }
+        block.addView(countSwitch)
         block.addView(blockTitle("What Lille learned"))
         val learned = try {
             val store = AgentStateStore(this)

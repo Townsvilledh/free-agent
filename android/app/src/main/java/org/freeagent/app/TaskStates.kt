@@ -47,7 +47,10 @@ object TaskStates {
         // queued/paused/waiting record threw an illegal
         // transition inside the worker and left the
         // record a zombie in its entry state.
-        QUEUED to setOf(RUNNING, CANCELLED, PAUSED, NEEDS_RUNNER),
+        // COMPLETED from QUEUED is the lane pre-flight door
+        // refusal (1.0.75): refused before any model/tool
+        // ran, summary carries the rule + alternative.
+        QUEUED to setOf(RUNNING, CANCELLED, PAUSED, NEEDS_RUNNER, COMPLETED),
         RUNNING to setOf(
             WAITING_NETWORK, WAITING_ROUTE, PAUSED, FAILED,
             COMPLETED, CANCELLED, NEEDS_RUNNER, PARKED_AT_WALL

@@ -177,8 +177,8 @@ class HostParityAndVersionTest(unittest.TestCase):
         with open(os.path.join(
                 ROOT, "android/app/build.gradle")) as f:
             gradle = f.read()
-        self.assertIn("versionCode 95", gradle)
-        self.assertIn('versionName "1.0.72"', gradle)
+        self.assertIn("versionCode 98", gradle)
+        self.assertIn('versionName "1.0.75"', gradle)
 
 if __name__ == "__main__":
     unittest.main()
