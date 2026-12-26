@@ -38,6 +38,24 @@ class SkillPackTest(unittest.TestCase):
             names = [p["name"] for p in skills.select_skills(task)]
             self.assertIn(want, names, task)
 
+    def test_short_triggers_do_not_substring_match(self):
+        # Held-out: "ad" in deadline, "ui" in build, "qa" in
+        # equal must not load packs; real words still do.
+        names = [p["name"] for p in skills.select_skills(
+            "A deadline is 10 working days after Friday; "
+            "build an equal split")]
+        self.assertNotIn("format-adaptation", names)
+        self.assertNotIn("design-taste", names)
+        self.assertNotIn("verification-proof", names)
+        names = [p["name"] for p in skills.select_skills(
+            "make a vertical ad for TikTok, check the UI")]
+        self.assertIn("format-adaptation", names)
+        self.assertIn("design-taste", names)
+        names = [p["name"] for p in skills.select_skills(
+            "find hackathons with deadlines still ahead")]
+        self.assertIn("hackathon-entry", names)
+        self.assertNotIn("format-adaptation", names)
+
     def test_refusals(self):
         with tempfile.TemporaryDirectory() as root:
             make_pack(root, "nc", "CC-BY-NC-4.0", ["x"], "do things")

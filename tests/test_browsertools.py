@@ -539,6 +539,26 @@ class PayloadDisciplineTests(unittest.TestCase):
         self.assertIn("obs-7", msgs[-1]["content"])
         self.assertGreater(len(msgs[-1]["content"]), 4000)
 
+    def test_compact_history_keeps_evidence_tokens(self):
+        # Grounding gates judge URLs/dates against history; a
+        # stub dropping them bounces grounded finishes.
+        from free_agent.loop import TaskLoop, ungrounded_urls
+        msgs = [{"role": "system", "content": "x" * 9000},
+                {"role": "user", "content": "task"},
+                {"role": "tool", "tool_call_id": "c1",
+                 "content": "Alpha https://alpha.example.com/ "
+                            "closes 20 December 2026. "
+                            + "filler " * 100
+                            + "Beta https://beta.example.com/ "
+                              "closes 15 January 2027."},
+                {"role": "tool", "tool_call_id": "c2",
+                 "content": "latest " + "y" * 500}]
+        TaskLoop._compact_history(msgs)
+        self.assertIn("evidence kept", msgs[2]["content"])
+        self.assertEqual(ungrounded_urls(
+            "Beta https://beta.example.com/ deadline "
+            "15 January 2027", msgs), [])
+
 
 class WallEvidenceTests(unittest.TestCase):
     """v0.8 X attempt 1: the model finished at step 2 claiming a

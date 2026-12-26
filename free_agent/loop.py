@@ -12150,10 +12150,25 @@ class TaskLoop:
             # very list the model must repair from.
             if c.startswith("SENTINEL DENIED"):
                 continue
+            # Evidence tokens survive the stub: grounding gates
+            # judge URLs/dates against message history, so a stub
+            # that drops them makes a grounded finish look
+            # invented (1.0.74: read_file evidence compacted out,
+            # its own URLs then bounced as ungrounded).
+            kept = []
+            for u in _URL_RE.findall(c):
+                if u.rstrip(".,;") not in kept:
+                    kept.append(u.rstrip(".,;"))
+            for start, end, _iso in extract_dates(c):
+                span = c[start:end]
+                if span not in kept:
+                    kept.append(span)
+            tail = (" [evidence kept: " + "; ".join(kept[:8]) + "]"
+                    if kept else "")
             messages[i] = dict(
                 messages[i],
                 content=c[:130] + " …[compacted — full result is in "
-                                  "the task trace]")
+                                  "the task trace]" + tail[:500])
             total -= len(c) - len(messages[i]["content"])
             if total <= TaskLoop.HISTORY_BUDGET_CHARS:
                 break

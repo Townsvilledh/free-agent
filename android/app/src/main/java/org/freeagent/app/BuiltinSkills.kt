@@ -101,11 +101,25 @@ object BuiltinSkills {
         return reasons
     }
 
+    /** Whole-word trigger match (inflections allowed) — substring
+     * matching loaded format-adaptation on "deadline" ("ad") and
+     * design-taste on "build" ("ui"); mirror of skills.py. */
+    fun triggerHit(trigger: String, low: String): Boolean {
+        val t = Regex.escape(trigger.trim())
+        if (t.isEmpty()) return false
+        val forms = mutableListOf(t + "(?:s|es|d|ed|ing)?")
+        if (trigger.endsWith("e"))
+            forms.add(Regex.escape(trigger.dropLast(1)) + "ing")
+        return Regex("(?<![a-z0-9])(?:" +
+            forms.joinToString("|") + ")(?![a-z0-9])")
+            .containsMatchIn(low)
+    }
+
     /** Trigger-matched packs, best first; refused never selected. */
     fun select(taskText: String, limit: Int = 3): List<Pack> {
         val low = taskText.lowercase()
         return PACKS.filter { scan(it).isEmpty() }
-            .map { p -> p.triggers.count { it in low } to p }
+            .map { p -> p.triggers.count { triggerHit(it, low) } to p }
             .filter { it.first > 0 }
             .sortedByDescending { it.first }
             .take(limit).map { it.second }

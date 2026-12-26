@@ -126,6 +126,23 @@ def default_roots():
             os.path.expanduser("~/.freeagent/skills")]
 
 
+def _trigger_hit(trigger, low):
+    """Whole-word trigger match (plural/verb inflections allowed).
+    Substring matching loaded format-adaptation on every task
+    containing "deadline" (trigger "ad"), design-taste on "build"
+    ("ui"), verification on "equal" ("qa") — the inflated system
+    prompt then compacted real tool evidence out of history and
+    grounded finishes bounced as ungrounded (1.0.74 suite)."""
+    t = re.escape(trigger.strip())
+    if not t:
+        return False
+    forms = [t + r"(?:s|es|d|ed|ing)?"]
+    if trigger.endswith("e"):
+        forms.append(re.escape(trigger[:-1]) + r"ing")
+    return re.search(r"(?<![a-z0-9])(?:%s)(?![a-z0-9])"
+                     % "|".join(forms), low) is not None
+
+
 def select_skills(task_text, roots=None, limit=3):
     """Packs whose triggers appear in the task, best match first.
     Refused packs are never selected."""
@@ -133,7 +150,7 @@ def select_skills(task_text, roots=None, limit=3):
     low = (task_text or "").lower()
     scored = []
     for p in packs:
-        hits = sum(1 for t in p["triggers"] if t in low)
+        hits = sum(1 for t in p["triggers"] if _trigger_hit(t, low))
         if hits:
             scored.append((hits, p))
     scored.sort(key=lambda x: -x[0])
