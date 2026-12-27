@@ -336,7 +336,11 @@ _CHOP_PATTERNS = [
 
 def render(plan, out_wav):
     p = validate_plan(plan)
-    rng = np.random.default_rng(int(p["seed"]))
+    seed = p["seed"]
+    if not isinstance(seed, (int, float)):
+        seed = abs(hash(str(seed))) % 100000
+    p["seed"] = int(seed)
+    rng = np.random.default_rng(int(seed))
     bpm = float(p["bpm"])
     beat = 60.0 / bpm
     bar_dur = beat * 4
