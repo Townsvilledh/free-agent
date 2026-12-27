@@ -80,8 +80,7 @@ object DeepScout {
         val query = afterScheme.substringAfter('?', "")
             .split('&').filter { it.isNotEmpty() }
             .filter {
-                it.substringBefore('=').lowercase()
-                    !in tracking
+                it.substringBefore('=').lowercase() !in tracking
             }.sorted().joinToString("&")
         return host + (if (path.isEmpty()) "" else "/$path") +
             (if (query.isEmpty()) "" else "?$query")
