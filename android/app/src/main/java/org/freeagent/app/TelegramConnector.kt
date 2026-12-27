@@ -182,6 +182,17 @@ class TelegramConnector(
 
     fun hasToken(): Boolean = vault.hasSecret(TOKEN_KEY)
 
+    /** 1.0.80 live probe verdict (getMe): off or
+     *  tokenless = NOT_CONNECTED, probe not called;
+     *  network/rate failure = DEGRADED; CONNECTED
+     *  only on a real getMe answer. Token never
+     *  appears in any verdict. */
+    fun probeVerdict(probeStatus: String?):
+        Pair<String, Boolean> = Connectors.probeVerdict(
+            manifest, state(), listOf("bot_token"),
+            if (hasToken()) setOf("bot_token")
+            else emptySet(), probeStatus)
+
     /** Rotation replaces atomically in the vault;
      *  receipt only, never the value. */
     fun storeToken(value: String): String? {

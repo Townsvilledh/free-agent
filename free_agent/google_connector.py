@@ -31,6 +31,7 @@ MANIFEST = {
     "auth": {
         "type": "oauth2",
         "vault_key": "connector:google:oauth_token",
+        "credentials": ["client_secrets"],
         "setup": "Bring your own Google OAuth client: in "
                  "Google Cloud Console create a project, "
                  "enable Gmail + Calendar APIs, create a "
@@ -133,6 +134,29 @@ class GoogleConnector:
         """Metadata only: (connected, reason, scopes)."""
         return mailtools.connection_state()
 
+    def live_probe(self, state_fn=None):
+        """Honest live depth: NOT_CONNECTED (probe not
+        called) until enabled with credentials; then
+        the connection record decides CONNECTED vs
+        DEGRADED vs NOT_CONNECTED. Scope surface rides
+        along; no credential value ever appears."""
+        fn = state_fn or self.connection_state
+        def probe():
+            connected, reason, scopes = fn()
+            if connected:
+                return {"status": "ok",
+                        "detail": "scopes: " + ",".join(
+                            sorted(scopes or ()))}
+            if "consent" in str(reason).lower() or \
+                    "not connected" in str(reason).lower():
+                return {"status": "auth_error",
+                        "detail": "consent incomplete"}
+            return {"status": "degraded",
+                    "detail": str(reason)[:120]}
+        result = self.runtime.live_probe(probe)
+        result["scopes"] = scope_surface()
+        return result
+
     def _call(self, tool, args, ctx=None, approved=False,
               recipient="", content=""):
         allowed, reason = self.runtime.gate(
@@ -188,3 +212,40 @@ class GoogleConnector:
                           approved=approved,
                           recipient=event_id,
                           content="delete event")
+
+
+# --- Live depth (1.0.80): scope surface + probe.
+# Tool -> OAuth scope it needs; read scopes first,
+# write scopes only when the user turns that on.
+TOOL_SCOPES = {
+    "gmail_search": "gmail.readonly",
+    "gmail_read": "gmail.readonly",
+    "gmail_send": "gmail.send",
+    "gmail_delete": "gmail.modify",
+    "calendar_list": "calendar.readonly",
+    "calendar_get": "calendar.readonly",
+    "calendar_create": "calendar.events",
+    "calendar_delete": "calendar.events",
+}
+READ_SCOPES = ("gmail.readonly", "calendar.readonly")
+
+
+def scope_surface(granted_scopes=()):
+    """Declared vs granted scopes, honestly: a tool
+    whose scope was never granted is NOT_CONNECTED
+    for that tool, never silently attempted."""
+    granted = set(granted_scopes or ())
+    return {
+        "connector": "google",
+        "read_scopes_first": list(READ_SCOPES),
+        "tools": {tool: {
+            "scope": scope,
+            "granted": scope in granted,
+            "verdict": "READY" if scope in granted
+                       else "SCOPE_NOT_GRANTED",
+        } for tool, scope in sorted(TOOL_SCOPES.items())},
+        "hosts": list(MANIFEST["permissions"]
+                      ["network_hosts"]),
+        "credentials_via": "secure box / vault only; "
+                           "never chat, never printed",
+    }

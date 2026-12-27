@@ -373,6 +373,83 @@ object Connectors {
         }
     }
 
+
+    /** 1.0.80 live depth, mirrors connectors.py:
+     *  probe verdict from state + probe status.
+     *  Off/missing credential = NOT_CONNECTED and the
+     *  probe must not be called; failed probe =
+     *  DEGRADED, never CONNECTED. */
+    fun probeVerdict(
+        m: Manifest, state: State,
+        declaredCredentials: List<String>,
+        presentCredentials: Set<String>,
+        probeStatus: String?, quarantined: Boolean = false
+    ): Pair<String, Boolean> {
+        val (health, _) = healthVerdict(
+            m, state, declaredCredentials,
+            presentCredentials)
+        if (health == "NOT_CONNECTED" ||
+            health == "INSTALLED_NOT_ENABLED" ||
+            health == "CREDENTIAL_MISSING")
+            return "NOT_CONNECTED" to false
+        if (quarantined) return "QUARANTINED" to false
+        return when (probeStatus?.lowercase()) {
+            "ok" -> "CONNECTED" to true
+            "auth_error" -> "NOT_CONNECTED" to true
+            else -> "DEGRADED" to true
+        }
+    }
+
+    /** Canonical manifest hash (rug-pull re-check on
+     *  use): tools+risk, hosts, permissions, auth. */
+    fun manifestHash(m: Manifest): String {
+        val canon = listOf(
+            m.id, m.version,
+            m.tools.map { "${it.name}:${it.risk}" }
+                .sorted().joinToString(","),
+            m.networkHosts.sorted().joinToString(","),
+            m.androidPermissions.sorted()
+                .joinToString(","),
+            m.authType, m.dataLeavesDevice,
+            m.privacyClass,
+            "${m.sendPerMinute}/${m.sendPerDay}"
+        ).joinToString("|")
+        val digest = java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest(canon.toByteArray())
+        return digest.joinToString("") {
+            "%02x".format(it) }
+    }
+
+    fun rugPullQuarantined(
+        m: Manifest, consentedHash: String?
+    ): Boolean = consentedHash != null &&
+        consentedHash != manifestHash(m)
+
+    /** Scope surface: what was granted, names only. */
+    fun scopeSurface(m: Manifest): String =
+        "${m.id}: tools " + m.tools.joinToString(", ") {
+            "${it.name} (${it.risk.name.lowercase()})"
+        } + "; hosts " + (m.networkHosts
+            .joinToString(", ").ifEmpty { "none" }) +
+            "; permissions " + (m.androidPermissions
+            .joinToString(", ").ifEmpty { "none" }) +
+            "; auth ${m.authType}; nothing on by " +
+            "default; credentials via secure box/" +
+            "vault only, never chat, never printed"
+
+    /** Approval inheritance proof per tool: enabling
+     *  never inherits send/delete/money approval. */
+    fun approvalInheritance(m: Manifest):
+        Map<String, Pair<Boolean, Boolean>> =
+        m.tools.associate { t ->
+            t.name to when (t.risk) {
+                Risk.READ -> true to true
+                Risk.WRITE_PRIVATE -> true to false
+                else -> false to false
+            }
+        }
+
     fun rateRetryAfter(
         m: Manifest, sendTimesMs: List<Long>,
         nowMs: Long

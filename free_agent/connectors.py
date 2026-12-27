@@ -14,6 +14,8 @@ connector failure is named, never silently replaced by
 browser scraping; the scout proposes, never installs;
 no runtime remote code — declared tools only.
 """
+import hashlib
+import json
 import re
 import time
 
@@ -364,6 +366,9 @@ class ConnectorRuntime:
             manifest["rate_limits"]["send_per_day"],
             clock=clock)
         self._standing_write_private = set()
+        self.consented_hash = None
+        self.quarantined = False
+        self.last_probe = None
 
     # -- lifecycle --
     def install(self, consented):
@@ -374,6 +379,8 @@ class ConnectorRuntime:
                 "consented before install")
         self.state = "installed"
         self.consented_version = self.manifest["version"]
+        self.consented_hash = manifest_hash(self.manifest)
+        self.quarantined = False
         return self.state
 
     def enable(self):
@@ -409,6 +416,9 @@ class ConnectorRuntime:
                 self.vault.delete(name)
         self.state = "available"
         self.consented_version = None
+        self.consented_hash = None
+        self.quarantined = False
+        self.last_probe = None
         return self.manifest.get(
             "revocation_step",
             "revoke this connector's access with the "
@@ -428,6 +438,8 @@ class ConnectorRuntime:
                 "BAD_MANIFEST", "; ".join(reasons))
         self.manifest = new_manifest
         self.consented_version = new_manifest["version"]
+        self.consented_hash = manifest_hash(new_manifest)
+        self.quarantined = False
         return growth
 
     # -- credentials (namespace-scoped) --
@@ -498,6 +510,15 @@ class ConnectorRuntime:
                 "is not enabled — enable it in "
                 "Settings → Connectors first. No "
                 "browser substitute was used.")
+        if not self.verify_on_use():
+            return False, (
+                "RUG_PULL_QUARANTINE: the manifest "
+                "changed after consent (tool, host, "
+                "permission or data-flow hash no longer "
+                "matches what was consented). The "
+                "connector is quarantined; review the "
+                "new manifest and re-consent in "
+                "Settings → Connectors before any use.")
         if risk == "read":
             return True, "standing read approval"
         if self.state != "write_enabled":
@@ -597,7 +618,123 @@ class ConnectorRuntime:
                 self.consented_version and
                 self.consented_version !=
                 self.manifest["version"]),
+            "manifest_hash": manifest_hash(
+                self.manifest)[:16],
+            "consented_hash_match": (
+                self.consented_hash is None or
+                self.consented_hash ==
+                manifest_hash(self.manifest)),
+            "quarantined": self.quarantined,
+            "last_probe": self.last_probe,
+            "scope": scope_surface(self.manifest),
+            "approval_inheritance":
+                approval_inheritance_proof(
+                    self.manifest),
         }
+
+    def verify_on_use(self):
+        """Rug-pull re-check on every use: the live
+        manifest hash must equal the consented hash.
+        A silent tool/host/permission/data-flow change
+        quarantines the connector (audit metadata
+        only) until re-consent. No consent on record
+        (pre-hash installs) verifies as-is once and
+        pins the hash."""
+        current = manifest_hash(self.manifest)
+        if self.consented_hash is None:
+            if self.state in ("enabled",
+                              "write_enabled"):
+                self.consented_hash = current
+            return True
+        if current != self.consented_hash:
+            if not self.quarantined:
+                self.audit.record(
+                    self.manifest["id"], "-", "read",
+                    "rug_pull_quarantine", "",
+                    "hash_mismatch")
+            self.quarantined = True
+            return False
+        self.quarantined = False
+        return True
+
+    def live_probe(self, probe_fn):
+        """Live health probe with honest states.
+        probe_fn() -> {"status": ok|degraded|down|
+        auth_error|rate_limited, "detail": str} is the
+        connector's own read-only identity check
+        (Telegram getMe, Google connection_state).
+        Off/missing credential = NOT_CONNECTED and the
+        probe is NEVER called (no credential, no call,
+        no browser substitute). A failed/timed-out
+        probe is DEGRADED, never CONNECTED; auth
+        rejection is NOT_CONNECTED naming reconnect.
+        Detail is metadata only: credential values and
+        fragments are stripped before it is stored."""
+        cid = self.manifest["id"]
+        base = self.health()
+        if base["verdict"] in (
+                "NOT_CONNECTED", "INSTALLED_NOT_ENABLED",
+                "CREDENTIAL_MISSING"):
+            result = {"verdict": "NOT_CONNECTED",
+                      "state": self.state,
+                      "next_step": base["next_step"],
+                      "probed": False}
+            self.last_probe = result
+            return result
+        if not self.verify_on_use():
+            result = {"verdict": "QUARANTINED",
+                      "state": self.state, "probed": False,
+                      "next_step": "manifest changed "
+                      "after consent — review and "
+                      "re-consent in Settings → "
+                      "Connectors"}
+            self.last_probe = result
+            return result
+        try:
+            raw = probe_fn() or {}
+            status = str(raw.get("status", "")).lower()
+            detail = str(raw.get("detail", ""))[:200]
+        except ConnectorError as e:
+            status = ("auth_error" if e.code in
+                      ("AUTH_EXPIRED", "NOT_CONNECTED")
+                      else "degraded")
+            detail = e.code
+        except Exception as e:  # timeout/network/etc.
+            status, detail = "degraded", type(e).__name__
+        for name in self.manifest["auth"].get(
+                "credentials", []):
+            value = self.credential(name)
+            if value and not leakage_check(value, detail):
+                detail = "(detail withheld: carried "
+                detail += "credential material)"
+        verdict = {
+            "ok": "CONNECTED",
+            "auth_error": "NOT_CONNECTED",
+            "rate_limited": "DEGRADED",
+            "degraded": "DEGRADED",
+            "down": "DEGRADED",
+        }.get(status, "DEGRADED")
+        step = {
+            "CONNECTED": "live probe answered; tools "
+                         "still run through their gates",
+            "NOT_CONNECTED": "the provider rejected "
+                             "the credential — reconnect "
+                             "through the secure box in "
+                             "Settings → Connectors; "
+                             "nothing was sent",
+            "DEGRADED": "enabled but the live probe did "
+                        "not answer cleanly; retry later "
+                        "— no success is claimed and no "
+                        "browser substitute is used",
+        }[verdict]
+        result = {"verdict": verdict, "state": self.state,
+                  "probed": True, "probe_status": status,
+                  "detail": detail, "next_step": step,
+                  "scope": scope_surface(self.manifest)}
+        self.audit.record(cid, "live_probe", "read",
+                          verdict.lower(), "", status)
+        self.last_probe = result
+        return result
 
     def set_standing_write_private(self, tool_name, on):
         tool = self.tool(tool_name)
@@ -688,3 +825,86 @@ def depth_report(runtimes):
             f"(state {r['state']}, queued "
             f"{r['queued']}) — {r['next_step']}")
     return "\n".join(lines)
+
+
+# --- Live depth (1.0.80): rug-pull hash, scope surface,
+# approval-inheritance proof. Deterministic, metadata
+# only; credential values never enter any of these.
+
+def manifest_hash(m):
+    """Canonical hash of everything consent covers:
+    tools+risk, hosts, android permissions, auth type,
+    credential names, data flow, rate caps. A change
+    to any of them is a different manifest."""
+    canon = {
+        "id": m.get("id"), "version": m.get("version"),
+        "tools": sorted(
+            (t.get("name"), t.get("risk"))
+            for t in m.get("tools", [])),
+        "hosts": sorted(m.get("permissions", {})
+                        .get("network_hosts", [])),
+        "android": sorted(m.get("permissions", {})
+                          .get("android", [])),
+        "auth_type": m.get("auth", {}).get("type"),
+        "credentials": sorted(m.get("auth", {})
+                              .get("credentials", [])),
+        "data_leaves_device": m.get("data_leaves_device"),
+        "privacy_class": m.get("privacy_class"),
+        "rate_limits": m.get("rate_limits"),
+    }
+    return hashlib.sha256(json.dumps(
+        canon, sort_keys=True).encode()).hexdigest()
+
+
+def scope_surface(m):
+    """What the user actually granted, in one record:
+    tools grouped by risk, hosts, permissions, auth,
+    credential NAMES (never values), data flow."""
+    by_risk = {}
+    for t in m.get("tools", []):
+        by_risk.setdefault(t["risk"], []).append(t["name"])
+    return {
+        "id": m.get("id"),
+        "tools_by_risk": {k: sorted(v) for k, v in
+                          sorted(by_risk.items())},
+        "network_hosts": list(m.get("permissions", {})
+                              .get("network_hosts", [])),
+        "android_permissions": list(
+            m.get("permissions", {}).get("android", [])),
+        "auth_type": m.get("auth", {}).get("type"),
+        "credential_names": list(m.get("auth", {})
+                                 .get("credentials", [])),
+        "data_leaves_device": m.get("data_leaves_device"),
+        "privacy_class": m.get("privacy_class"),
+        "nothing_on_by_default": True,
+        "credentials_via": "secure box / vault only; "
+                           "never chat, never printed",
+    }
+
+
+def approval_inheritance_proof(m):
+    """Per-tool gate inheritance, proven from the risk
+    class alone: installing/enabling a connector can
+    never silently inherit send/delete/money approval.
+    Returns {tool: {risk, gate, standing_allowed}}."""
+    proof = {}
+    for t in m.get("tools", []):
+        risk = t["risk"]
+        if risk == "read":
+            gate = "standing per connector once enabled"
+            standing = True
+        elif risk == "write_private":
+            gate = ("write-enable + per-action, or a "
+                    "user-set standing rule for this "
+                    "tool only")
+            standing = True
+        else:  # send/delete/money
+            gate = ("write-enable + per-action approval "
+                    "showing exact recipient/content, "
+                    "every time")
+            standing = False
+        proof[t["name"]] = {
+            "risk": risk, "gate": gate,
+            "standing_allowed": standing,
+            "inherited_from_enable": risk == "read"}
+    return proof

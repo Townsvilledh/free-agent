@@ -38,6 +38,7 @@ MANIFEST = {
     "auth": {
         "type": "bot_token",
         "vault_key": "connector:telegram:bot_token",
+        "credentials": ["bot_token"],
         "setup": "Create a bot with @BotFather in "
                  "Telegram (about 2 minutes), then "
                  "paste its token into the secure "
@@ -195,6 +196,20 @@ class TelegramBot:
         self.rt.limiter.record()
 
     # -- tools --
+    def live_probe(self):
+        """Live depth via getMe (read-only identity):
+        NOT_CONNECTED without calling Telegram when
+        off/tokenless; DEGRADED on network/rate
+        failure; CONNECTED only on a real getMe
+        answer. Receipt carries the bot username
+        only, never the token."""
+        def probe():
+            me = self.get_me()
+            return {"status": "ok",
+                    "detail": "bot @" + str(
+                        me.get("username", "?"))}
+        return self.rt.live_probe(probe)
+
     def connect_receipt(self):
         """getMe verification; receipt carries the bot
         username only, never the token."""

@@ -96,11 +96,13 @@ def check_licences(tools, paid):
 
 class ComputeJob:
     """One delegated job. Status is read from this record only."""
-    def __init__(self, kind, tools, payload, paid=False):
+    def __init__(self, kind, tools, payload, paid=False,
+                 max_privacy_tier=None):
         self.kind = kind
         self.tools = list(tools)
         self.payload = payload
         self.paid = paid
+        self.max_privacy_tier = max_privacy_tier
         self.state = "queued"      # queued|running|done|resting|failed
         self.route = None
         self.result = None
@@ -122,10 +124,34 @@ class ComputeRouter:
     hourly_budget, used_this_hour}] — run is injected (server API,
     user computer, headless lane); this module owns selection,
     queueing, licence gating and the honest record."""
-    def __init__(self, routes, clock):
+    def __init__(self, routes, clock, registry=None):
         self.routes = routes
         self.clock = clock          # callable -> epoch seconds
+        self.registry = registry    # RouteRegistry (R17)
         self.queue = []
+
+    def _vetted(self, route, job):
+        """R17 gate at use time: the route must carry a
+        vetting record (embedded or in the registry)
+        that is verified, unexpired, privacy-tiered
+        within the job's cap. Unvetted = refused."""
+        record = route.get("vetting")
+        if record is None and self.registry is not None:
+            record = self.registry.records.get(
+                route.get("name"))
+        if record is None:
+            return False, "no vetting record (R17)"
+        ok, reasons = vet_route(record, self.clock())
+        if not ok:
+            return False, "; ".join(reasons)
+        cap = getattr(job, "max_privacy_tier", None)
+        if cap and PRIVACY_TIERS.index(
+                record["privacy_tier"]) > \
+                PRIVACY_TIERS.index(cap):
+            return False, (
+                f"privacy tier {record['privacy_tier']} "
+                f"exceeds job cap {cap}")
+        return True, ""
 
     def submit(self, job):
         if job.kind in ON_DEVICE:
@@ -140,6 +166,9 @@ class ComputeRouter:
     def _available(self, route, job):
         now = self.clock()
         if job.kind not in route.get("kinds", ()):
+            return False
+        vetted, _ = self._vetted(route, job)
+        if not vetted:
             return False
         if route.get("cooldown_until", 0) > now:
             return False
@@ -184,6 +213,135 @@ class ComputeRouter:
             return job
         # Every route cooling, over budget, or just failed: rest.
         job.state = "resting"
+        for r in candidates:
+            vetted, why = self._vetted(r, job)
+            if not vetted:
+                job.ledger.append(
+                    {"route": r.get("name"),
+                     "refused_unvetted": why})
         retry_at = min((r.get("cooldown_until", 0) for r in candidates),
                        default=None)
         raise AllRoutesExhausted(retry_at=retry_at or None)
+
+
+# --- R17 compute-route registry / vetting (1.0.80) ---
+# A route may carry work only with a vetting record:
+# verified gates (licence/terms/privacy/quota evidence
+# read from the primary source), a privacy tier, data
+# retention, cost class and an expiry. Expired or
+# unverified routes are refused by the router itself,
+# never by prompt discipline. Figures from posts are
+# leads until the gate evidence is recorded.
+
+PRIVACY_TIERS = ("own-device", "own-computer",
+                 "zero-retention", "metadata-logged",
+                 "public-free-tier")
+# Lower index = more private. A job states the worst
+# tier it tolerates; private payloads cap at
+# zero-retention.
+REQUIRED_GATES = ("licence", "terms", "privacy",
+                  "quota", "cost")
+
+
+def vet_route(record, now):
+    """(ok, reasons) for one route vetting record.
+    record: {name, kinds, privacy_tier, retention,
+    cost_class, gates:{licence,terms,privacy,quota,
+    cost -> evidence string}, verified_at, expires_at,
+    owner}. Every gate needs named evidence; expiry
+    is hard."""
+    reasons = []
+    r = record or {}
+    if not str(r.get("name") or "").strip():
+        reasons.append("route has no name")
+    if not r.get("kinds"):
+        reasons.append("route declares no job kinds")
+    if r.get("privacy_tier") not in PRIVACY_TIERS:
+        reasons.append(
+            "privacy tier missing/unknown: "
+            + repr(r.get("privacy_tier")))
+    if not str(r.get("retention") or "").strip():
+        reasons.append("data retention not recorded")
+    if r.get("cost_class") not in (
+            "free", "own", "paid", "credits"):
+        reasons.append("cost class missing/unknown")
+    gates = r.get("gates") or {}
+    for gate in REQUIRED_GATES:
+        if not str(gates.get(gate) or "").strip():
+            reasons.append(
+                f"gate unverified: {gate} (primary-"
+                "source evidence required, post "
+                "figures are leads)")
+    verified = r.get("verified_at")
+    expires = r.get("expires_at")
+    if not isinstance(verified, (int, float)):
+        reasons.append("verified_at missing")
+    if not isinstance(expires, (int, float)):
+        reasons.append("expires_at missing — vetting "
+                       "without expiry is not vetting")
+    elif isinstance(verified, (int, float)) \
+            and expires <= verified:
+        reasons.append("expires_at must be after "
+                       "verified_at")
+    elif expires <= now:
+        reasons.append("vetting expired — re-verify "
+                       "gates before use")
+    return (not reasons), reasons
+
+
+class RouteRegistry:
+    """Vetted compute routes. Registration refuses an
+    unvetted/expired record; usable() re-checks expiry
+    at use time so a route that lapses mid-queue
+    stops carrying work."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.records = {}
+
+    def register(self, record):
+        ok, reasons = vet_route(record, self.clock())
+        if not ok:
+            raise LicenceRefused(
+                "route not vetted: " + "; ".join(reasons))
+        self.records[record["name"]] = dict(record)
+        return record["name"]
+
+    def usable(self, kind=None, max_tier=None):
+        now = self.clock()
+        out = []
+        for record in self.records.values():
+            ok, _ = vet_route(record, now)
+            if not ok:
+                continue
+            if kind and kind not in record["kinds"]:
+                continue
+            if max_tier and PRIVACY_TIERS.index(
+                    record["privacy_tier"]) > \
+                    PRIVACY_TIERS.index(max_tier):
+                continue
+            out.append(record)
+        return out
+
+    def board(self):
+        now = self.clock()
+        rows = []
+        for record in self.records.values():
+            ok, reasons = vet_route(record, now)
+            rows.append({
+                "name": record["name"],
+                "privacy_tier": record["privacy_tier"],
+                "cost_class": record["cost_class"],
+                "expires_at": record["expires_at"],
+                "usable": ok, "reasons": reasons})
+        if not rows:
+            return ("No vetted compute routes. External "
+                    "compute rests until a route is "
+                    "registered with verified gates, "
+                    "privacy tier and expiry.")
+        return "\n".join(
+            f"{r['name']}: tier {r['privacy_tier']}, "
+            f"cost {r['cost_class']}, "
+            + ("usable" if r["usable"]
+               else "REFUSED: " + "; ".join(r["reasons"]))
+            for r in rows)

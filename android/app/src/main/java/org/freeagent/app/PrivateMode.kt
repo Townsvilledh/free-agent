@@ -159,6 +159,86 @@ object PrivateMode {
         "Meanwhile: own-key Groq Whisper/vision " +
         "and Private T0 routing."
 
+
+    /** 1.0.80 phone proof path, mirrors miniagent.py
+     *  preflight/fallback_honesty/proof_checklist. */
+    fun preflightVerdict(
+        ramGb: Int, freeBytes: Long,
+        enginePackInstalled: Boolean,
+        modelInstalled: Boolean,
+        modelSha256Verified: Boolean,
+        downloadConsent: Boolean,
+        metered: Boolean, meteredConsent: Boolean
+    ): Pair<String, List<String>> {
+        val gates = mutableListOf<String>()
+        val fits = offered(ramGb, freeBytes)
+        if (fits.isEmpty()) gates +=
+            "no catalogue model fits this phone"
+        val needsDownload = !enginePackInstalled ||
+            !modelInstalled
+        if (needsDownload && !downloadConsent)
+            gates += "download consent not given " +
+                "(optional and deletable)"
+        if (needsDownload && metered &&
+            !meteredConsent)
+            gates += "metered-data consent not given"
+        if (modelInstalled && !modelSha256Verified)
+            gates += "installed model checksum not " +
+                "verified — treated as absent"
+        val ready = enginePackInstalled &&
+            modelInstalled && modelSha256Verified
+        return when {
+            ready -> "READY_PHONE_UNPROVEN" to gates
+            gates.isNotEmpty() -> "BLOCKED" to gates
+            else -> "DOWNLOAD_PLAN_READY" to gates
+        }
+    }
+
+    fun fallbackHonesty(
+        claimedRoute: String, actualRoute: String,
+        engineReady: Boolean, modelInstalled: Boolean
+    ): Pair<Boolean, String> {
+        val claim = claimedRoute.lowercase()
+        val claimsLocal = listOf(
+            "on-device", "on device", "private",
+            "local model", "never left"
+        ).any { it in claim }
+        val reallyLocal = actualRoute == "on-device" &&
+            engineReady && modelInstalled
+        if (claimsLocal && !reallyLocal) {
+            val label = when (actualRoute) {
+                "t0-own-key" -> "Answered via your " +
+                    "zero-retention own-key route " +
+                    "(not on-device)."
+                "escalated-consented" -> "Sent to a " +
+                    "public route after you approved " +
+                    "the exact text (not private, " +
+                    "not on-device)."
+                "held-on-phone" -> "Kept on this " +
+                    "phone; nothing was sent and no " +
+                    "local model answered."
+                else -> "Not answered on-device; " +
+                    "route was $actualRoute."
+            }
+            return false to label
+        }
+        return true to claimedRoute
+    }
+
+    val PROOF_STEPS = listOf(
+        "pack_checksum", "model_checksum",
+        "airplane_answer", "route_label",
+        "held_when_removed", "delete_clean",
+        "ram_headroom")
+
+    fun proofChecklist(
+        observations: Map<String, Boolean>
+    ): Pair<Int, Boolean> {
+        val passed = PROOF_STEPS.count {
+            observations[it] == true }
+        return passed to (passed == PROOF_STEPS.size)
+    }
+
     fun statusLine(ramGb: Int, freeBytes: Long): String {
         val names = offered(ramGb, freeBytes)
             .joinToString(", ") {

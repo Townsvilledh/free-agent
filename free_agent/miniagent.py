@@ -463,3 +463,210 @@ def engine_pack_delete_plan(abi, installed_files):
                     "no unknown files present")
                  + ". Models are separate downloads "
                    "and are not touched.")}
+
+
+# --- Phone proof path (1.0.80) -----------------------
+# Make the on-device private-mode path provable on the
+# phone verdict: preflight from device facts, a
+# download-on-first-use plan (nothing bundled, nothing
+# downloaded without consent), deterministic fallback
+# honesty (never claim private/on-device when routing
+# elsewhere), and a proof checklist whose steps pass
+# only on observed evidence.
+
+def preflight(ram_gb, free_bytes, device_abis=(),
+              metered=False, download_consent=False,
+              metered_consent=False,
+              engine_pack_installed=False,
+              model_installed_id="",
+              model_sha256_verified=False):
+    """Model-fit preflight from device facts alone.
+    Verdicts: READY_ON_DEVICE only when engine pack +
+    checksum-verified model are installed (still
+    phone-unproven until the checklist passes);
+    DOWNLOAD_PLAN when a model fits and gates pass;
+    BLOCKED naming every missing gate. Never claims
+    a local answer."""
+    pack = engine_pack_for(device_abis)
+    fits = offered(ram_gb, free_bytes)
+    chosen = fits[0] if fits else None
+    gates = []
+    if pack is None:
+        gates.append("no engine pack for this phone's ABI")
+    if not chosen:
+        gates.append(
+            f"no catalogue model fits {ram_gb} GB RAM / "
+            f"{free_bytes // (1024*1024)} MB free")
+    total = 0
+    if pack and not engine_pack_installed:
+        total += pack["bytes"]
+    if chosen and model_installed_id != chosen["id"]:
+        total += chosen["bytes"]
+    if total and not download_consent:
+        gates.append("download consent not given "
+                     f"({total // (1024*1024)} MB total, "
+                     "optional and deletable)")
+    if total and metered and not metered_consent:
+        gates.append("metered connection: metered-data "
+                     "consent not given")
+    if model_installed_id and not model_sha256_verified:
+        gates.append("installed model checksum not "
+                     "verified — treated as absent")
+    ready = bool(engine_pack_installed
+                 and model_installed_id
+                 and model_sha256_verified)
+    if ready:
+        verdict = "READY_PHONE_UNPROVEN"
+    elif gates:
+        verdict = "BLOCKED"
+    else:
+        verdict = "DOWNLOAD_PLAN_READY"
+    return {
+        "verdict": verdict,
+        "engine_pack": pack["abi"] if pack else None,
+        "engine_pack_installed": engine_pack_installed,
+        "model": chosen["id"] if chosen else None,
+        "model_label": chosen["label"] if chosen else None,
+        "download_bytes": total,
+        "download_mb": total // (1024 * 1024),
+        "metered": bool(metered),
+        "gates_missing": gates,
+        "bundled_in_apk": False,
+        "claim": ("no local model answer is claimed "
+                  "until the phone proof checklist "
+                  "passes on the device"),
+    }
+
+
+def download_on_first_use_plan(ram_gb, free_bytes,
+                               device_abis=(),
+                               metered=False):
+    """Ordered first-use plan: consent -> engine pack
+    (checksum) -> model (checksum) -> proof checklist.
+    Each step names its size and its refusal state;
+    nothing downloads in the background, ever."""
+    pf = preflight(ram_gb, free_bytes, device_abis,
+                   metered=metered)
+    pack = engine_pack_for(device_abis)
+    model = next((m for m in MODELS
+                  if m["id"] == pf["model"]), None)
+    steps = []
+    if pack:
+        steps.append({
+            "step": "engine_pack", "abi": pack["abi"],
+            "bytes": pack["bytes"],
+            "sha256_pinned": len(pack["sha256"]) == 64,
+            "gate": "explicit consent + space"
+                    + (" + metered consent"
+                       if metered else ""),
+            "on_refusal": "stay on held/T0 routing, "
+                          "named plainly"})
+    if model:
+        steps.append({
+            "step": "model", "id": model["id"],
+            "bytes": model["bytes"],
+            "sha256_pinned": len(model["sha256"]) == 64,
+            "gate": "explicit consent + space"
+                    + (" + metered consent"
+                       if metered else ""),
+            "on_refusal": "no model installed; private "
+                          "content held or T0 only"})
+    steps.append({
+        "step": "proof_checklist", "bytes": 0,
+        "gate": "run on the phone, evidence observed",
+        "on_refusal": "on-device claim stays unproven"})
+    return {"steps": steps,
+            "total_bytes": sum(s["bytes"] for s in steps),
+            "background_download": False,
+            "bundled_in_apk": False}
+
+
+def fallback_honesty(claimed_route, actual_route,
+                     engine_ready=False,
+                     model_installed=False):
+    """Deterministic claim check: 'private'/'on-device'
+    wording is honest only when the answer really ran
+    on-device with engine+model present. Anything else
+    returns the corrected label to show instead."""
+    claim = str(claimed_route or "").lower()
+    actual = str(actual_route or "").lower()
+    claims_local = any(w in claim for w in
+                       ("on-device", "on device", "private",
+                        "local model", "never left"))
+    really_local = (actual == "on-device"
+                    and engine_ready and model_installed)
+    if claims_local and not really_local:
+        label = {
+            "t0-own-key": "Answered via your "
+                          "zero-retention own-key route "
+                          "(not on-device).",
+            "escalated-consented": "Sent to a public "
+                                   "route after you "
+                                   "approved the exact "
+                                   "text (not private, "
+                                   "not on-device).",
+            "held-on-phone": "Kept on this phone; "
+                             "nothing was sent and no "
+                             "local model answered.",
+        }.get(actual,
+              "Not answered on-device; route was "
+              + (actual or "unknown") + ".")
+        return {"honest": False, "corrected_label": label,
+                "reason": "claimed local/private but "
+                          f"actual route={actual or '?'} "
+                          f"engine_ready={engine_ready} "
+                          f"model_installed={model_installed}"}
+    return {"honest": True,
+            "corrected_label": claimed_route,
+            "reason": "claim matches the actual route"}
+
+
+PROOF_STEPS = (
+    ("pack_checksum", "engine pack SHA-256 verified "
+     "before install", "install receipt names the ABI"),
+    ("model_checksum", "model SHA-256 verified before "
+     "install", "model id + verified flag"),
+    ("airplane_answer", "airplane mode on: a private "
+     "question is answered with no network",
+     "answer + route label 'on-device'"),
+    ("route_label", "the answer is labelled on-device "
+     "and nothing left the phone",
+     "label screenshot / record"),
+    ("held_when_removed", "delete model: the same "
+     "private question is held on phone or T0-only, "
+     "never silently public",
+     "held/T0 label, no public route"),
+    ("delete_clean", "delete engine pack + model: "
+     "storage reclaimed, app still answers ordinary "
+     "chat", "free-space delta + normal reply"),
+    ("ram_headroom", "answering does not kill the app "
+     "on the 4 GB phone", "completed answer, no OOM"),
+)
+
+
+def proof_checklist(observations=None):
+    """The phone-verdict checklist. observations:
+    {step_id: True/False} as observed on the device.
+    Unobserved = not_run, never pass. The on-device
+    claim is proven only when every step passes."""
+    obs = observations or {}
+    rows = []
+    for step_id, what, evidence in PROOF_STEPS:
+        state = ("pass" if obs.get(step_id) is True
+                 else "fail" if obs.get(step_id) is False
+                 else "not_run")
+        rows.append({"step": step_id, "check": what,
+                     "evidence_needed": evidence,
+                     "state": state})
+    passed = sum(1 for r in rows if r["state"] == "pass")
+    return {
+        "steps": rows, "passed": passed,
+        "total": len(rows),
+        "proven": passed == len(rows),
+        "claim": ("on-device private mode proven on "
+                  "this phone" if passed == len(rows)
+                  else "on-device private mode NOT "
+                       "proven yet — "
+                       f"{passed}/{len(rows)} steps "
+                       "observed passing"),
+    }

@@ -29,6 +29,24 @@ class GoogleConnector(context: Context) {
                 "client JSON into the secure box, then " +
                 "approve Google's consent (read-only " +
                 "scopes). Nothing was read or sent."
+
+        // 1.0.80 scope surface, mirrors
+        // google_connector.py TOOL_SCOPES.
+        val TOOL_SCOPES = mapOf(
+            "gmail_search" to "gmail.readonly",
+            "gmail_read" to "gmail.readonly",
+            "gmail_send" to "gmail.send",
+            "gmail_delete" to "gmail.modify",
+            "calendar_list" to "calendar.readonly",
+            "calendar_get" to "calendar.readonly",
+            "calendar_create" to "calendar.events",
+            "calendar_delete" to "calendar.events")
+
+        fun scopeVerdict(
+            tool: String, granted: Set<String>
+        ): String =
+            if (TOOL_SCOPES[tool] in granted) "READY"
+            else "SCOPE_NOT_GRANTED"
     }
 
     fun hasClientSecrets(): Boolean =
@@ -63,4 +81,16 @@ class GoogleConnector(context: Context) {
 
     fun isConnected(): Boolean =
         GmailConnection.isConnected(appContext)
+
+
+    /** 1.0.80 live probe verdict: NOT_CONNECTED
+     *  without probing when off/tokenless; DEGRADED
+     *  on failure; CONNECTED only on a real answer. */
+    fun probeVerdict(probeStatus: String?):
+        Pair<String, Boolean> = Connectors.probeVerdict(
+            Connectors.GOOGLE, store.state("google"),
+            listOf("client_secrets"),
+            if (hasClientSecrets())
+                setOf("client_secrets") else emptySet(),
+            probeStatus)
 }
