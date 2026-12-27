@@ -500,7 +500,13 @@ def listen(path):
     tempo = _tempo(ot, oenv, hop_s)
     # chord segments: one bar if tempo known, else 2s windows
     if tempo["bpm"]:
-        bar = 4 * 60.0 / tempo["bpm"]
+        # Half-time tempo readings (<70) double the bar
+        # and average two chords into one segment — the
+        # progression disappears from the report. Chord
+        # segments use the doubled tempo there.
+        eff_bpm = tempo["bpm"] * 2 if tempo["bpm"] < 70 \
+            else tempo["bpm"]
+        bar = 4 * 60.0 / eff_bpm
         bounds = [(a, min(a + bar, dur))
                   for a in np.arange(0, dur, bar)]
     else:
@@ -656,6 +662,85 @@ def compare(ref, own):
             "own_path": o.get("path"),
             "method": "Layer 0 measured diffs only; severity "
                       "thresholds per dimension in code"}
+
+
+# ------------------------------------------------ producer gate
+# Rebuilt 27 Dec after v1/v2/v3 all graded trash by
+# Ethuram while the old gate passed them. Calibration is
+# measured, not vibes: the three rejected tracks vs his
+# own human productions (Fire instrumental, Townsville
+# Treep) through this same listen():
+#   rejected: LRA 0.6/1.9/1.8, RMS p90-p10 spread
+#     2.6/4.0/3.4 dB, 2-4 detected chords, 2 sections,
+#     mid band 2.0/9.1/9.1%
+#   human:    LRA 17.4/6.2, spread 26.3/9.5 dB,
+#     4-6 chords, arrangement movement
+# Spectral balance alone does NOT discriminate (Fire is
+# sub-heavier than v3) — dynamics, harmonic movement and
+# arrangement do. A track that fails any hard line is
+# not presented, whatever its loudness numbers say.
+def producer_gate(report):
+    """Hard reject lines for presenting a produced track.
+    Returns {pass, problems, measured}. Blind: judged on
+    the ears report alone, never on who made it."""
+    r = _as_report(report)
+    problems = []
+    loud = r.get("loudness") or {}
+    lra = loud.get("loudness_range_lu")
+    dyn = (r.get("dynamics") or {}).get(
+        "rms_curve_db_p10_p50_p90") or [0, 0, 0]
+    spread = dyn[2] - dyn[0]
+    chords = r.get("chords") or []
+    distinct = sorted({c.get("chord") for c in chords
+                       if c.get("chord")})
+    changes = sum(1 for a, b in zip(chords, chords[1:])
+                  if a.get("chord") != b.get("chord"))
+    sections = len(r.get("structure") or [])
+    mid = ((r.get("bands") or {}).get("mid") or {}
+           ).get("energy_pct", 0)
+    dur = r.get("duration_s") or 0
+    if r.get("silent"):
+        problems.append("silent output")
+    if (r.get("clipped_samples") or 0) > 100:
+        problems.append("clipping samples present")
+    if lra is not None and lra < 3.0:
+        problems.append(
+            f"flat dynamics: loudness range {lra} LU "
+            f"(<3) — one level start to finish, the "
+            f"v1/v2/v3 fault; arrangement must breathe "
+            f"(dropouts, section contrast, builds)")
+    if spread < 6.0:
+        problems.append(
+            f"no arrangement contrast: RMS spread "
+            f"p90-p10 {spread:.1f} dB (<6) — sections "
+            f"must differ in energy, not just in name")
+    if dur > 60 and len(distinct) < 4:
+        problems.append(
+            f"no chord progression heard: only "
+            f"{len(distinct)} distinct chords detected "
+            f"({', '.join(distinct) or 'none'}) — a "
+            f"progression must move through at least 4 "
+            f"chords audibly")
+    if dur > 60 and changes < 6:
+        problems.append(
+            f"harmony does not move: {changes} chord "
+            f"changes heard (<6) — looped two-chord "
+            f"stasis, not a progression")
+    if sections < 3 and spread < 8.0:
+        problems.append(
+            f"one-block structure: {sections} section(s) "
+            f"heard with {spread:.1f} dB spread — intro/"
+            f"verse/hook must be audible as different "
+            f"places")
+    return {"pass": not problems, "problems": problems,
+            "measured": {
+                "lra": lra, "rms_spread_db": round(spread, 1),
+                "distinct_chords": distinct,
+                "chord_changes": changes,
+                "sections": sections, "mid_pct": mid},
+            "method": "ears producer gate, calibrated on "
+                      "rejected v1/v2/v3 vs human "
+                      "reference productions, blind"}
 
 
 # ---------------------------------------------------------------- iterate

@@ -183,9 +183,12 @@ def _place(buf, sound, start, gain=1.0, pan=0.0):
 DEFAULT_PLAN = {
     "title": "boom-bap-by-lille-v2", "bpm": 91, "key": "D minor",
     "swing": 0.58, "seed": 27,
-    "chords": [[62, 65, 69, 72], [58, 62, 65, 69],
-               [60, 64, 67, 71], [57, 61, 64, 67]],
-    "bass_roots": [38, 34, 36, 33],
+    # Dm9-Gm9-Bbmaj7-A7b9 turnaround (deep-scout
+    # progression B): rootless voicings, bass carries
+    # roots D-G-Bb-A, voice-led in the record render.
+    "chords": [[65, 69, 72, 76], [58, 62, 65, 69],
+               [62, 65, 69, 72], [61, 64, 67, 70]],
+    "bass_roots": [38, 43, 46, 45],
     "kick_steps": [0, 7, 10], "snare_steps": [4, 12],
     "ghost_steps": [14, 15], "chop_steps": list(range(16)),
     "sections": [
@@ -292,33 +295,68 @@ def validate_plan(plan):
     return p
 
 
+def _voice_lead(prev, chord):
+    """Keep common tones, move each voice the shortest
+    distance (scout law: moves <=2 semitones where the
+    harmony allows, top note sings a line)."""
+    if not prev:
+        return list(chord)
+    out = []
+    used = set()
+    for note in chord:
+        best = min(prev, key=lambda q: abs(q - note)
+                   + (12 if q in used else 0))
+        cand = note
+        while cand - best > 6:
+            cand -= 12
+        while best - cand > 6:
+            cand += 12
+        out.append(cand)
+        used.add(best)
+    return sorted(out)
+
+
 def _render_record(p, rng, step):
-    """Lille's own 2-bar record: piano-string stabs, Rhodes,
-    top line. Sliced and rearranged by the chop stage."""
+    """Lille's own record: the FULL progression, one bar
+    per chord, voice-led, with a melody line over the
+    changes. Sliced per bar by the chop stage so
+    rearrangement never scrambles harmony."""
     bar = step * 16
-    rec = np.zeros((int(bar * 2 * SR), 2))
-    stab_steps = [0, 3, 6, 8, 11, 14]
-    for b in range(2):
-        chord = p["chords"][b % len(p["chords"])]
-        for si, st in enumerate(stab_steps):
+    chords = p["chords"]
+    rec = np.zeros((int(bar * len(chords) * SR), 2))
+    stab_patterns = ([0, 6, 10], [0, 3, 8, 11],
+                     [0, 6, 11, 14], [0, 8, 14])
+    prev = None
+    for b, chord in enumerate(chords):
+        voicing = _voice_lead(prev, chord)
+        prev = voicing
+        stabs = stab_patterns[b % len(stab_patterns)]
+        for st in stabs:
             when = b * bar + st * step
-            for vi, note in enumerate(chord):
-                pan = -0.4 + 0.8 * vi / max(1, len(chord) - 1)
-                _place(rec, _ks_string(_mf(note), step * 5, rng),
-                       when + vi * 0.006, gain=0.30, pan=pan)
-                _place(rec, _rhodes(_mf(note - 12), step * 6),
-                       when, gain=0.20, pan=-pan * 0.6)
-        top = [chord[-1] + 12, chord[-2] + 12, chord[-1] + 15, chord[-1] + 12]
-        for k, st in enumerate((2, 6, 10, 13)):
-            _place(rec, _ks_string(_mf(top[k]), step * 4, rng, bright=0.8),
-                   b * bar + st * step, gain=0.22, pan=0.3)
-    # Dust: bandpass + saturation + wow/flutter.
+            for vi, note in enumerate(voicing):
+                pan = -0.4 + 0.8 * vi / max(1, len(voicing) - 1)
+                _place(rec, _ks_string(_mf(note), step * 6, rng),
+                       when + vi * 0.006, gain=0.34, pan=pan)
+                _place(rec, _rhodes(_mf(note - 12), step * 7),
+                       when, gain=0.22, pan=-pan * 0.6)
+        # Melody: chord-tone line with contour — top
+        # voice extended, rests, a passing tone into the
+        # next bar. Not a fixed arp.
+        top = voicing[-1] + 12
+        line = [(2, top), (5, voicing[-2] + 12),
+                (8, top + (3 if b % 2 else -2)),
+                (11, voicing[-1] + 12),
+                (14, voicing[0] + 19)]
+        for st, note in line:
+            _place(rec, _ks_string(_mf(note), step * 5, rng,
+                                   bright=0.85),
+                   b * bar + st * step, gain=0.26, pan=0.25)
     for c in range(2):
         x = _hp(rec[:, c], 130)
         x = _lp(x, 6800)
         rec[:, c] = np.tanh(x * 1.6) / 1.6
-    t = np.arange(len(rec)) / SR
-    warp = t + 0.0012 * np.sin(2 * np.pi * 0.6 * t)
+    tt = np.arange(len(rec)) / SR
+    warp = tt + 0.0012 * np.sin(2 * np.pi * 0.6 * tt)
     for c in range(2):
         rec[:, c] = np.interp(warp * SR, np.arange(len(rec)), rec[:, c])
     return rec
@@ -430,12 +468,19 @@ def render(plan, out_wav):
 
     record = _render_record(p, rng, step)
     chop_len = int(step * SR)
-    chops = []
-    for i in range(16):
-        seg = record[i * chop_len:(i + 2) * chop_len].copy()
-        seg = np.stack([_resample(seg[:, 0], 2 ** (-2 / 12)),
-                        _resample(seg[:, 1], 2 ** (-2 / 12))], axis=1)
-        chops.append(seg)
+    # Per-bar chop sets: rearrangement stays inside the
+    # bar's own chord, so the progression is heard bar
+    # by bar exactly as the bass walks it.
+    chops_by_bar = []
+    for b in range(len(p["chords"])):
+        bar_chops = []
+        for i in range(16):
+            start = (b * 16 + i) * chop_len
+            seg = record[start:start + 2 * chop_len].copy()
+            if len(seg) < 2 * chop_len:
+                seg = np.pad(seg, ((0, 2 * chop_len - len(seg)), (0, 0)))
+            bar_chops.append(seg)
+        chops_by_bar.append(bar_chops)
 
     hat_vels = []
     bar = 0
@@ -454,15 +499,20 @@ def render(plan, out_wav):
             last_bar = sb == int(sec["bars"]) - 1
             fill = last_bar and sec.get("drums") and sec["name"] != "outro"
             pattern = _CHOP_PATTERNS[(bar // 2) % len(_CHOP_PATTERNS)]
+            sec_gain = {"intro": 0.55, "verse": 0.85,
+                        "verse2": 0.9, "hook": 1.05,
+                        "hook2": 1.1, "chorus": 1.05,
+                        "breakdown": 0.45,
+                        "outro": 0.6}.get(sec["name"], 0.9)
             if sec.get("loop"):
-                gain = 0.95 if sec["name"] != "intro" else 0.75
+                gain = 0.95 * sec_gain
                 prev_end = None
                 for st in range(16):
                     if fill and st >= 12:
                         continue  # drop before the fill/next section
                     when = (t0 + st * step + (swing_delay if st % 2 else 0)
                             + _human(rng, "chop"))
-                    seg = chops[pattern[st]] * gain
+                    seg = chops_by_bar[ci][pattern[st]] * gain
                     i = max(0, int(when * SR))
                     if i >= n:
                         continue
@@ -479,13 +529,16 @@ def render(plan, out_wav):
                 notes = [(p["kick_steps"][0], 0)]
                 for st in p["kick_steps"][1:]:
                     notes.append((st, 0))
-                notes.append((14, 7 if bar % 2 else 12))
+                nxt = p["bass_roots"][(ci + 1) % len(p["chords"])]
+                approach = ((nxt - root + 6) % 12) - 6
+                notes.append((14, approach if approach
+                              else (7 if bar % 2 else 12)))
                 for st, semis in notes:
                     if st in p["snare_steps"]:
                         continue
                     when = t0 + st * step + kick_jitter.get(st, 0)
                     _place(music, _bass_note(_mf(root + semis), step * 3.2),
-                           when, gain=0.34)
+                           when, gain=0.27 * sec_gain)
             if sec.get("drums"):
                 for st in p["kick_steps"]:
                     if st in p["snare_steps"]:
@@ -496,8 +549,8 @@ def render(plan, out_wav):
                     ksnd = _kit_pick(rng, kit, "kick", kvel)
                     _place(drums, ksnd if ksnd is not None
                            else pick(kicks), when,
-                           gain=0.82 * kvel if ksnd is None
-                           else 1.15 * kvel)
+                           gain=sec_gain * (0.82 * kvel
+                           if ksnd is None else 1.15 * kvel))
                     i = int(when * SR)
                     m = min(n, i + int(0.22 * SR))
                     kick_env[i:m] = np.maximum(
@@ -515,8 +568,8 @@ def render(plan, out_wav):
                            else pick(snares),
                            t0 + st * step + 0.008
                            + _human(rng, "snare"),
-                           gain=1.05 * svel if ssnd is None
-                           else 1.5 * svel)
+                           gain=sec_gain * (1.05 * svel
+                           if ssnd is None else 1.5 * svel))
                 for st in p["ghost_steps"]:
                     gsnd = _kit_pick(rng, kit, "snare", 0.18)
                     _place(drums, gsnd if gsnd is not None
@@ -616,7 +669,7 @@ def render(plan, out_wav):
                     "kit + " if kit else "layered synth drums + ")
                    + "structured humanisation (per-voice jitter, "
                    "phrase drift, velocity accents), Lille's own "
-                   "2-bar record chopped and rearranged with choke "
+                   "full-progression record chopped per bar and "
                    "groups, kick-locked bass; music synthesised from "
                    "scratch, drums CC0 kit or synth pools as named, "
                    "no third-party generation"),
@@ -742,7 +795,14 @@ def produce(task_dir, args):
             "key": (heard.get("key") or {}).get("key"),
             "lufs": (heard.get("loudness") or {}).get("integrated_lufs"),
             "clipped_samples": heard.get("clipped_samples")}
-        problems = []
+        # Discriminating producer gate (27 Dec rebuild):
+        # dynamics/harmonic-movement/arrangement lines
+        # calibrated blind on rejected v1/v2/v3 vs human
+        # references. Failing = not presented.
+        pgate = _ears.producer_gate(heard)
+        prov["producer_gate"] = pgate
+        problems = ["ears gate: " + pr
+                    for pr in pgate["problems"]]
         if heard.get("silent"):
             problems.append("ears: output is silent")
         if (heard.get("clipped_samples") or 0) > 0:

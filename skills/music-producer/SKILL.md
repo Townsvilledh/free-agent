@@ -48,3 +48,40 @@ Lille learns music properly, she does not fake it from a grid. The full design i
 Coaching: every move is Hear, Name, Why, Show, Choose — play the bar, name it in one plain term, explain why in a sentence tied to energy, body, memory or the genre promise, A/B it loudness-matched with one variable changed, then the artist keeps, discards or redoes with one named change. Discard is recorded, never argued, and becomes a lesson. One idea at a time, teach-back in the artist's own words, critique the work never the artist, bounded audible choices, artist intent first, no genre cages. In You-are-the-producer mode Lille suggests with reasons and never overrides. Young-artist safeguarding: no fame or income promises, no voice cloning or release of a minor's work or voice without documented guardian consent, no contracts or payment inside a session, the artist owns their work.
 
 Evolving: listen to current music on cadence (daily micro-listen, weekly teardown into a reference card of measurements and own words only, monthly genre refresh, quarterly curriculum audit), self-grade every render against reference ranges on groove, sound, harmony, arrangement, low-end glue, mix clarity, vocal, master translation, originality and coach readiness, and pass the anti-generic gate before any human hears it — identical hits or bars, pasted swing, snare off promise, hollow mids, unglued bass, preset straight, louder-only chorus, borrowed material, unmeasured master, no signature choice, or a move Lille cannot explain each reject internally for one-variable repair. Present only at overall 80+ with no dimension under 60 and honesty complete; below bar is repaired or honestly named, never presented hoping.
+
+## 27 Dec rebuild — three discards, gate with ears
+v1/v2/v3 boom bap all graded trash ("zeros and ones",
+"where was chord progression"). Root causes measured:
+the record rendered 2 bars of chords[0..1] chopped
+across a 4-chord bass cycle, so harmony scrambled and
+no progression existed in the audio; arrangement was
+one level (LRA 0.6-1.9 vs human 6.2-17.4).
+Laws now in engine + ears.producer_gate (blind,
+calibrated on the discards vs human references):
+- Progression first: Dm9-Gm9-Bbmaj7-A7b9 class
+  turnaround, rootless voicings (3-5-7-9), bass
+  carries roots D-G-Bb-A with approach notes,
+  voice-leading common tones stay, moves <=2
+  semitones, melody is a chord-tone line with
+  contour and rests, never a fixed arp.
+- Record spans the full progression, one bar per
+  chord; chops rearrange inside the bar's own chord
+  only — harmony is never scrambled.
+- Arrangement energy map: intro .55, verse .85,
+  hook 1.05+, breakdown .45, outro .6 (section gains
+  on loop/drums/bass); flat arc = reject.
+- Swing 54-62% hats/ghosts, kick/snare anchored,
+  per-voice jitter + phrase drift, velocity accents
+  (ghost 20-45, snare 100-120 class).
+- Gate hard lines before presenting: LRA >=3,
+  RMS spread p90-p10 >=6 dB, >=4 distinct chords
+  heard, >=6 chord changes, audible section
+  contrast. It rejects v1/v2/v3 by name and passes
+  human reference productions. Failing = iterate
+  internally, never present.
+- Standard is reference-class output (Suno-level
+  musicality studied as craft: section architecture,
+  energy arc, progression, melody) built on the
+  open stack only. No proof track reaches the user
+  until the gate passes AND the work is musical.
+
