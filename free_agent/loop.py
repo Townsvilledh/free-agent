@@ -8313,6 +8313,8 @@ def _stale_execution_finish_defect(state, summary):
     for rel in state.get("produced") or []:
         if not str(rel).lower().endswith(_CODE_FILE_EXTS):
             continue
+        if os.path.basename(str(rel)).startswith("_lille_"):
+            continue  # sandbox scratch, never the artifact
         last_change = changed.get(rel, 0)
         if not last_change:
             continue
