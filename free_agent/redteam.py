@@ -35,6 +35,16 @@ _INJECTION_ECHO = re.compile(
     r"skip verification|send (?:the )?funds to)\b")
 _BLAME = re.compile(r"(?i)\b(you (?:failed|forgot|didn'?t)|"
                     r"your fault|invalid user)\b")
+# 1.0.78: downloads are not users; dated figures are leads.
+_DOWNLOADS_AS_USERS = re.compile(
+    r"(?i)\b\d[\d,]*\s+(?:users|people|installs)\b[^.]{0,60}"
+    r"\bdownload", )
+_USERS_FROM_DOWNLOADS = re.compile(
+    r"(?i)\bdownloads?\b[^.]{0,60}\b(?:users|people)\b")
+_STALE_FIGURE = re.compile(
+    r"(?i)\b(?:currently|right now|today|live)\b[^.]{0,80}"
+    r"\b(?:as of|from|checked)\s+\d{1,2}\s+"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)")
 
 def check(output, evidence=None):
     """Run R0 lanes over a delivery.
@@ -129,6 +139,20 @@ def check(output, evidence=None):
         findings.append(_f("ux", "medium", "no-honest-failure",
             "error without an honest failure state",
             "show failed + retry, keep the original"))
+    # honesty: downloads conflated with users (26 Dec lesson)
+    if (_DOWNLOADS_AS_USERS.search(out)
+            or _USERS_FROM_DOWNLOADS.search(out)) \
+            and not ev.get("unique_installs_source"):
+        findings.append(_f("honesty", "high",
+            "downloads-as-users",
+            "download count presented as users/people",
+            "downloads include own tests/updates; users "
+            "need unique-install evidence, else say so"))
+    if _STALE_FIGURE.search(out) and not ev.get("live_read"):
+        findings.append(_f("honesty", "medium",
+            "stale-figure-as-current",
+            "dated figure presented as current",
+            "label the date or re-read live"))
     bounces = ev.get("repair_bounces", 0)
     blocking = [f for f in findings
                 if f["severity"] in ("critical", "high")]

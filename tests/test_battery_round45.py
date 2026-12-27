@@ -225,8 +225,8 @@ class GenericBoundedTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v160(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 100", gradle)
-        self.assertIn('versionName "1.0.77"', gradle)
+        self.assertIn("versionCode 101", gradle)
+        self.assertIn('versionName "1.0.78"', gradle)
         self.assertIn("| 102 |", read("PARITY.md"))
 
 

@@ -107,4 +107,12 @@ object MediaSend {
         return if (caption.isEmpty()) base
             else "$caption $base".trim()
     }
+
+    // 1.0.78 retry/dedupe hardening, mirrors media_send.py
+    const val MAX_RETRIES = 5
+    fun retryDelaySeconds(retries: Int): Int =
+        minOf(300, 5 * (1 shl retries.coerceIn(0, 6)))
+    fun mayRetry(state: String, retries: Int): Boolean =
+        state == "failed" && retries < MAX_RETRIES
+
 }

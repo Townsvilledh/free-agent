@@ -103,3 +103,43 @@ def display_text(caption, items):
     names = ", ".join(it.get("name", "attachment") for it in items)
     base = f"[attachment: {names}]" if items else ""
     return f"{caption} {base}".strip() if caption else base
+
+# --- 1.0.78: retry/dedupe hardening (instant-send law) ---
+MAX_RETRIES = 5
+
+def dedupe_batch(items, seen_hashes=()):
+    """Same content twice in one batch (or already stored)
+    is kept once and named; caption/send never blocks."""
+    seen, kept, notes = set(seen_hashes), [], []
+    for it in items:
+        h = it.get("content_hash")
+        if h and h in seen:
+            notes.append(f"{it.get('name','item')} is already "
+                         "in this chat — not added twice.")
+            continue
+        if h:
+            seen.add(h)
+        kept.append(it)
+    return kept, notes
+
+def retry_plan(item):
+    """Failed item: bounded exponential backoff, media kept.
+    Returns (retry: bool, delay_seconds, label). Never
+    retries a ready item; never drops the item."""
+    if item.get("state") != "failed":
+        return False, 0, item_label(item)
+    n = int(item.get("retries", 0))
+    if n >= MAX_RETRIES:
+        return False, 0, ("Couldn't save this one after "
+            f"{MAX_RETRIES} tries — it stays in the chat; "
+            "tap to retry by hand.")
+    return True, min(300, 5 * (2 ** n)), (
+        f"Retrying in the background (try {n + 1} of "
+        f"{MAX_RETRIES}) — the item stays sent meanwhile.")
+
+def apply_retry(item):
+    ok, delay, label = retry_plan(item)
+    if ok:
+        item["retries"] = int(item.get("retries", 0)) + 1
+        transition(item, "queued")
+    return ok, delay, label

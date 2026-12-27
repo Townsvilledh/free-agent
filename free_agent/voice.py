@@ -139,3 +139,29 @@ def turn_content(transcript, seconds=0):
                 transcript.strip())
     return ("[voice note, not yet transcribed — do not "
             "claim to have heard it]")
+
+# --- 1.0.78: transcription retry queue (instant-send) ---
+MAX_TRANSCRIBE_RETRIES = 5
+
+def transcribe_retry_plan(note):
+    """note: {state, retries}. A failed transcription
+    retries in background with bounded backoff; the note
+    itself stays sent and saved. Acting on the note waits
+    for a real transcript — never invented."""
+    if note.get("state") != "failed":
+        return False, 0, note_label(note.get("state", "sent"),
+                                    note.get("seconds", 0))
+    n = int(note.get("retries", 0))
+    if n >= MAX_TRANSCRIBE_RETRIES:
+        return False, 0, ("Transcription failed after "
+            f"{MAX_TRANSCRIBE_RETRIES} tries — the note is "
+            "saved; tap to retry by hand.")
+    return True, min(300, 10 * (2 ** n)), (
+        "Transcription retrying in the background "
+        f"(try {n + 1} of {MAX_TRANSCRIBE_RETRIES}); "
+        "the note stays sent meanwhile.")
+
+def may_act_on(note):
+    """Brain acts only on a real transcript."""
+    return (note.get("state") == "transcribed"
+            and bool((note.get("transcript") or "").strip()))

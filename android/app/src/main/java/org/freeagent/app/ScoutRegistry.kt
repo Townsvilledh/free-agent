@@ -136,4 +136,12 @@ object ScoutRegistry {
                 .ifEmpty { "no proposable routes" }
         ) to reasons
     }
+
+    // 1.0.78 evidence staleness, mirrors scout.py:
+    // dated limits are leads; stale routes demote until
+    // re-verified live. Video: own diffusion only.
+    const val STALE_AFTER_DAYS = 30
+    fun evidenceStale(ageDays: Int?): Boolean =
+        ageDays == null || ageDays > STALE_AFTER_DAYS || ageDays < 0
+
 }

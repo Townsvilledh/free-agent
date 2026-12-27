@@ -15,7 +15,7 @@ kill switch or stale registry keeps the bundled floor.
 import re
 
 CAPABILITIES = ("text", "search", "image", "voice_stt",
-                "voice_tts", "vision")
+                "voice_tts", "vision", "video")
 ADAPTERS = {
     "text": ("openai-compat", "pollinations-text", "ai-horde"),
     "search": ("duckduckgo", "wikipedia", "openlibrary"),
@@ -23,6 +23,7 @@ ADAPTERS = {
     "voice_stt": ("android-ondevice",),
     "voice_tts": ("android-ondevice",),
     "vision": (),
+    "video": (),  # own diffusion only; no scouted route
 }
 AUTH_MODES = ("none", "public-anonymous-key", "own-key")
 _ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
@@ -165,5 +166,45 @@ def bundled_floor():
                   "https://image.pollinations.ai", 10),
         ],
         "gaps": {"vision": "no verified keyless vision "
-                           "route — labelled gap"},
+                           "route — labelled gap",
+                 "video": "own diffusion only (GPU compute); "
+                          "no third-party video route scouted"},
     }
+
+
+# --- 1.0.78: evidence staleness (verify-figures law) ---
+STALE_AFTER_DAYS = 30
+
+def evidence_age_days(route, today):
+    """Days since last_verified_at (ISO date), or None."""
+    import datetime
+    raw = ((route.get("evidence") or {})
+           .get("last_verified_at") or "")
+    try:
+        verified = datetime.date.fromisoformat(str(raw)[:10])
+        now = datetime.date.fromisoformat(str(today)[:10])
+    except ValueError:
+        return None
+    return (now - verified).days
+
+def demote_stale(routes, today):
+    """Routes whose limits evidence is stale (or undated)
+    are demoted out of proposals until re-verified live —
+    a dated tally is a lead, never current fact.
+    Returns (fresh, demoted_with_reasons)."""
+    fresh, demoted = [], []
+    for r in routes:
+        age = evidence_age_days(r, today)
+        if age is None:
+            demoted.append((r, "evidence undated — "
+                               "re-verify before proposing"))
+        elif age > STALE_AFTER_DAYS:
+            demoted.append((r, f"evidence {age} days old "
+                               f"(> {STALE_AFTER_DAYS}) — "
+                               "re-verify limits live"))
+        elif age < 0:
+            demoted.append((r, "evidence dated in the "
+                               "future — not trusted"))
+        else:
+            fresh.append(r)
+    return fresh, demoted

@@ -119,4 +119,14 @@ object VoiceNotes {
         else
             "[voice note, not yet transcribed — do not " +
             "claim to have heard it]"
+
+    // 1.0.78 transcription retry, mirrors voice.py
+    const val MAX_TRANSCRIBE_RETRIES = 5
+    fun transcribeRetryDelaySeconds(retries: Int): Int =
+        minOf(300, 10 * (1 shl retries.coerceIn(0, 5)))
+    fun mayRetryTranscription(state: String, retries: Int): Boolean =
+        state == "failed" && retries < MAX_TRANSCRIBE_RETRIES
+    fun mayActOn(state: String, transcript: String): Boolean =
+        state == "transcribed" && transcript.isNotBlank()
+
 }
