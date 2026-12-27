@@ -5580,18 +5580,33 @@ def _described_deliverable(state, summary, outputs):
     # deliverable (the post's own words, the plan's own
     # sentences, the rewritten sentence itself). A colon
     # introduction's tail is its own segment.
+    # (1.0.77 battery-r2 planning-b) A steps/plan/list
+    # deliverable is carried as list units, not as prose
+    # about it: "7 ordered steps (a → b → …) with
+    # explicit dependencies, done-criteria per step"
+    # described a plan the finish never carried, and the
+    # arrow-chain tail read as substance. Structured
+    # nouns skip the substance stand-down below; the
+    # bounce names the missing list itself.
+    structured = bool(set(nouns) & {"steps", "plan"}) \
+        and (len(re.findall(r"\u2192|->", text)) >= 2
+             or re.search(
+                 r"\b(delivered|in the reply|"
+                 r"done-criteria|explicit dependencies)\b",
+                 text, re.I))
     segments = []
-    for part in re.split(r"(?<=[.!?])\s+|\n+", text):
-        part = part.strip()
-        if not part:
-            continue
-        if ":" in part:
-            head, _, tail = part.partition(":")
-            if _meta_sentence(head + ":", nouns) \
-                    and len(tail.split()) >= 3:
-                segments.append(tail)
+    if not structured:
+        for part in re.split(r"(?<=[.!?])\s+|\n+", text):
+            part = part.strip()
+            if not part:
                 continue
-        segments.append(part)
+            if ":" in part:
+                head, _, tail = part.partition(":")
+                if _meta_sentence(head + ":", nouns) \
+                        and len(tail.split()) >= 3:
+                    segments.append(tail)
+                    continue
+            segments.append(part)
     for seg in segments:
         if len(seg.split()) >= 3 \
                 and not _meta_sentence(seg, nouns) \

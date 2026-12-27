@@ -13,7 +13,8 @@ import unittest
 
 from free_agent import sandbox
 from free_agent.loop import (
-    _assertion_segments, _failure_signature,
+    _assertion_segments, _described_deliverable,
+    _failure_signature,
     _format_claim_defect, _repeat_failure,
     _report_body_grounding_defect,
     _summary_table_grounding_defect,
@@ -351,6 +352,35 @@ class PairResultBeatsCapMentionTest(unittest.TestCase):
                    "$40: charge = $0.80")
         self.assertIsNotNone(
             number_contradiction(summary, state))
+
+
+class DescribedStepsNeedUnitsTest(unittest.TestCase):
+    """1.0.77 battery-r2 planning-b: an arrow chain in
+    prose describes steps; the list itself must land."""
+
+    def _state(self):
+        return {"task_text": "Break the onboarding "
+                "revamp into ordered steps; mark which "
+                "steps depend on which.",
+                "messages": [], "steps": [],
+                "produced": [], "baseline": {}}
+
+    def test_arrow_chain_description_bounces(self):
+        summary = ("Delivered the revamp plan in the "
+                   "reply: 5 ordered steps (audit -> "
+                   "design -> build -> pilot -> ship) "
+                   "with dependencies and done-criteria "
+                   "per step.")
+        self.assertIsNotNone(_described_deliverable(
+            self._state(), summary, []))
+
+    def test_numbered_steps_pass(self):
+        summary = ("1. Audit current flow (depends "
+                   "on: nothing)\n2. Design new flow "
+                   "(depends on: 1)\n3. Build it "
+                   "(depends on: 2)")
+        self.assertIsNone(_described_deliverable(
+            self._state(), summary, []))
 
 
 if __name__ == "__main__":
