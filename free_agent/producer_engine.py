@@ -703,6 +703,11 @@ def render(plan, out_wav):
         "master": "drum-bus saturation/compression, sidechain duck, "
                   "room send, soft ceiling -1 dBFS",
         "gate": gate,
+        # render() is internal: a file existing is not a
+        # presentable track. Only produce() may present,
+        # after every gate; presentable mirrors the
+        # quality gate here and is finalised there.
+        "presentable": bool(gate["pass"]),
         "wav": os.path.basename(out_wav),
     }
 
@@ -787,7 +792,43 @@ def verify_format(path):
     return "unknown"
 
 
+def _gate_fail(task_dir, out_wav, payload):
+    """Presentation bar, enforced: a gate-failed take is
+    not presentable, so produce() returns no file path
+    AND leaves no presentable artefact behind -- the
+    rendered WAV, its MP3 sibling and any stale
+    PROVENANCE.json (which would claim a take that no
+    longer stands) are removed. Internal diagnosis keeps
+    the named problems and measurements, never a path a
+    caller could hand to a listener."""
+    for path in (out_wav,
+                 os.path.splitext(out_wav)[0] + ".mp3",
+                 os.path.join(task_dir, "PROVENANCE.json")):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    clean = {k: v for k, v in payload.items()
+             if k not in ("wav", "mp3", "path", "file")}
+    clean["pass"] = False
+    clean["presentable"] = False
+    clean["file"] = None
+    return "PRODUCE_GATE_FAIL " + json.dumps(clean)
+
+
 def produce(task_dir, args):
+    """Render + every gate, or nothing presentable.
+
+    Presentation bar (27 Dec, Ethuram graded v1/v2/v3
+    trash; no proof until musical at Suno/reference
+    standard -- dimensions in ears.REFERENCE_DIMENSIONS):
+    blind calibration still rejects v1/v2/v3, quality
+    gate passes, ears listen to the actual file and the
+    producer gate passes blind, format bytes match the
+    name. Any failure -- including the ears being
+    unavailable -- returns PRODUCE_GATE_FAIL with named
+    problems, no file path, and no artefact left behind.
+    Fail closed, always: unmeasured is unpresentable."""
     plan = args.get("plan") or {}
     if isinstance(plan, str):
         plan = json.loads(plan) if plan.strip().startswith("{") else {}
@@ -813,14 +854,38 @@ def produce(task_dir, args):
         return ("error: out must end .wav or .mp3, "
                 f"got {ext!r}")
     out_wav = os.path.join(task_dir, stem + ".wav")
+    # Gate self-check before any take exists: if blind
+    # calibration no longer rejects v1/v2/v3 (or rejects
+    # the human references), the gate cannot be trusted
+    # to judge this take either -- present nothing, and
+    # clear any stale artefact at the target path.
+    try:
+        from . import ears as _ears
+        calibration = _ears.blind_calibration()
+    except Exception as e:
+        return _gate_fail(task_dir, out_wav, {
+            "problems": ["blind calibration unavailable: "
+                         + type(e).__name__
+                         + " — gate unproven, nothing "
+                           "presented"]})
+    if not calibration["pass"]:
+        return _gate_fail(task_dir, out_wav, {
+            "problems": ["blind calibration failed: gate "
+                         "no longer rejects v1/v2/v3 / "
+                         "passes human references — "
+                         "nothing presented until the "
+                         "gate is repaired"],
+            "blind_calibration": calibration})
     prov = render(plan, out_wav)
     if not prov["gate"]["pass"]:
-        return "PRODUCE_GATE_FAIL " + json.dumps(prov["gate"])
+        return _gate_fail(task_dir, out_wav, {
+            "problems": prov["gate"]["problems"],
+            "gate": prov["gate"],
+            "blind_calibration": calibration})
     # Ears gate: she listens to her own output before
     # presenting. Silent/clipping/wrong-tempo takes
     # fail named, never presented on numbers alone.
     try:
-        from . import ears as _ears
         heard = _ears.listen(out_wav)
         prov["ears"] = {
             "silent": heard.get("silent"),
@@ -848,11 +913,21 @@ def produce(task_dir, args):
                 f"ears: heard tempo {tb} vs plan "
                 f"{prov['bpm']}")
         if problems:
-            return ("PRODUCE_GATE_FAIL " + json.dumps(
-                {"pass": False, "problems": problems,
-                 "ears": prov["ears"]}))
+            return _gate_fail(task_dir, out_wav, {
+                "problems": problems,
+                "ears": prov["ears"],
+                "producer_gate": pgate,
+                "blind_calibration": calibration})
     except Exception as e:
-        prov["ears"] = {"unavailable": type(e).__name__}
+        # Fail closed: ears unavailable used to fall
+        # through to PRODUCE_OK -- an unlistened take
+        # presented on plan numbers alone. Never again.
+        return _gate_fail(task_dir, out_wav, {
+            "problems": ["ears unavailable: "
+                         + type(e).__name__
+                         + " — take unlistened, not "
+                           "presentable"],
+            "blind_calibration": calibration})
     ffmpeg = subprocess.run(["which", "ffmpeg"], capture_output=True,
                             text=True).stdout.strip()
     if ffmpeg:
@@ -868,17 +943,26 @@ def produce(task_dir, args):
     # magic bytes, or nothing is presented.
     fmt = verify_format(out_wav)
     if fmt != "wav":
-        return (f"PRODUCE_GATE_FAIL format: master "
-                f"named .wav but reads {fmt!r}")
+        return _gate_fail(task_dir, out_wav, {
+            "problems": [f"format: master named .wav "
+                         f"but reads {fmt!r}"],
+            "blind_calibration": calibration})
     prov["wav"] = os.path.basename(out_wav)
     prov["format_verified"] = {"wav": fmt}
     if prov.get("mp3"):
         mfmt = verify_format(
             os.path.join(task_dir, prov["mp3"]))
         if mfmt != "mp3":
-            return (f"PRODUCE_GATE_FAIL format: mp3 "
-                    f"named .mp3 but reads {mfmt!r}")
+            return _gate_fail(task_dir, out_wav, {
+                "problems": [f"format: mp3 named .mp3 "
+                             f"but reads {mfmt!r}"],
+                "blind_calibration": calibration})
         prov["format_verified"]["mp3"] = mfmt
+    # Every gate passed: only now is a file path
+    # presentable, with the calibration evidence that
+    # the gate judging it still rejects v1/v2/v3.
+    prov["presentable"] = True
+    prov["blind_calibration"] = calibration
     with open(os.path.join(task_dir, "PROVENANCE.json"), "w") as fh:
         json.dump(prov, fh, indent=2)
     return "PRODUCE_OK " + json.dumps(prov)

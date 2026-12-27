@@ -664,6 +664,177 @@ def compare(ref, own):
                       "thresholds per dimension in code"}
 
 
+# --------------------------------------- reference dimensions
+# The presentation bar (27 Dec, Ethuram): boom-bap proofs
+# v1/v2/v3 graded trash; no proof reaches him until it is
+# musical at Suno/reference standard. "Reference standard"
+# is a musical bar measured dimension by dimension against
+# human reference productions -- never copying a reference
+# track, never third-party AI output claimed as Lille's.
+# Every dimension any gate or comparison judges is listed
+# here with its source and what failing it means. A good
+# compare() score alone never presents a track: the hard
+# lines in producer_gate() and producer_engine.quality_gate
+# must also pass, blind, and blind_calibration() must still
+# reject v1/v2/v3 (produce() checks before presenting).
+REFERENCE_DIMENSIONS = (
+    # compare(): own vs a named human reference, severity
+    # ok/notice/fix per dimension; score is distance, lower
+    # is closer. Tolerances live in compare().
+    {"dimension": "band:sub", "source": "compare",
+     "unit": "dB rel. total (20-60 Hz)",
+     "means": "sub weight vs reference; spectral balance "
+              "alone does not discriminate musical from "
+              "trash (Fire is sub-heavier than v3)"},
+    {"dimension": "band:bass", "source": "compare",
+     "unit": "dB rel. total (60-250 Hz)",
+     "means": "kick/bass body vs reference"},
+    {"dimension": "band:low_mid", "source": "compare",
+     "unit": "dB rel. total (250-500 Hz)",
+     "means": "mud/warmth vs reference"},
+    {"dimension": "band:mid", "source": "compare",
+     "unit": "dB rel. total (500 Hz-2 kHz)",
+     "means": "vocal/hook body vs reference; v1 hollow "
+              "at 2.0%, but sparse sub-led human work "
+              "(Fire 0.76%) passes -- never a hard line"},
+    {"dimension": "band:high_mid", "source": "compare",
+     "unit": "dB rel. total (2-6 kHz)",
+     "means": "presence/crack vs reference"},
+    {"dimension": "band:air", "source": "compare",
+     "unit": "dB rel. total (6-20 kHz)",
+     "means": "air/hat sheen vs reference"},
+    {"dimension": "loudness_lufs", "source": "compare",
+     "unit": "LUFS integrated (BS.1770)",
+     "means": "master loudness vs reference; matched at "
+              "mastering, never by crushing crest"},
+    {"dimension": "crest_db", "source": "compare",
+     "unit": "dB peak-to-RMS",
+     "means": "transient life vs reference; far off = "
+              "bus compression/limiter wrong"},
+    {"dimension": "centroid_hz", "source": "compare",
+     "unit": "octaves of spectral centroid",
+     "means": "overall brightness vs reference"},
+    {"dimension": "stereo_width_pct", "source": "compare",
+     "unit": "side-energy percentage points",
+     "means": "width vs reference, mono compat watched"},
+    {"dimension": "tempo_bpm", "source": "compare",
+     "unit": "BPM (half/double-time kept visible)",
+     "means": "groove tempo vs reference/plan"},
+    {"dimension": "key", "source": "compare",
+     "unit": "match/mismatch",
+     "means": "heard key vs reference; mismatch = wrong "
+              "root or intentional transpose, named"},
+    # producer_gate(): hard reject lines, blind on the
+    # ears report. Any failure = not presentable.
+    {"dimension": "loudness_range_lu",
+     "source": "producer_gate", "unit": "LU (LRA)",
+     "means": "hard line >=3; v1/v2/v3 0.6/1.9/1.8, "
+              "human 6.2/17.4. Unmeasured fails closed"},
+    {"dimension": "rms_spread_db", "source": "producer_gate",
+     "unit": "dB, RMS p90-p10",
+     "means": "hard line >=6; arrangement contrast. "
+              "v1/v2/v3 2.6/4.0/3.4, human 9.5/26.3"},
+    {"dimension": "distinct_chords",
+     "source": "producer_gate", "unit": "chords heard",
+     "means": "hard line >=4 on any presentable-length "
+              "take; a progression must be audible"},
+    {"dimension": "chord_changes", "source": "producer_gate",
+     "unit": "changes heard",
+     "means": "hard line >=6; harmony must move, not "
+              "loop in two-chord stasis"},
+    {"dimension": "sections", "source": "producer_gate",
+     "unit": "structure segments heard",
+     "means": "hard line: <3 sections only with >=8 dB "
+              "spread; intro/verse/hook as places"},
+    {"dimension": "silent/clipped", "source": "producer_gate",
+     "unit": "boolean / sample count",
+     "means": "silence or clipping is never presentable"},
+    # producer_engine.quality_gate(): plan + render lines.
+    {"dimension": "groove_grid", "source": "quality_gate",
+     "unit": "steps/BPM/swing %",
+     "means": "snare on beats 2+4, kick anchors downbeat "
+              "without colliding, 84-98 BPM, 54-65% swing"},
+    {"dimension": "bands_pct", "source": "quality_gate",
+     "unit": "% energy per band",
+     "means": "sub_kick <=58, mids >=6, presence >=4; "
+              "v1 low-end swamp/hollow mids fault"},
+    {"dimension": "bar_corr_mean", "source": "quality_gate",
+     "unit": "mean bar-to-bar correlation",
+     "means": "hard line <=0.82; near-identical bars = "
+              "loop monotony"},
+    {"dimension": "hat_velocity_cv", "source": "quality_gate",
+     "unit": "coefficient of variation",
+     "means": "hard line >=0.15; flat hats = machine-gun "
+              "groove, zeros-and-ones fault"},
+    {"dimension": "peak_ceiling", "source": "quality_gate",
+     "unit": "dBFS",
+     "means": "hard line <=-0.8 dBFS whole-file peak"},
+)
+
+
+def _calibration_report(lra, spread, chords, changes,
+                        sections=2, mid=9.0, dur=116):
+    """Measured shape of a calibration track as an ears
+    report. Carries no label, title or maker: the gate
+    judges it blind, exactly as it judges a fresh take."""
+    seq = [{"chord": chords[i % len(chords)]}
+           for i in range(max(changes + 1, len(chords)))]
+    return {"duration_s": dur, "silent": False,
+            "clipped_samples": 0,
+            "loudness": {"loudness_range_lu": lra},
+            "dynamics": {"rms_curve_db_p10_p50_p90":
+                         [-18, -15, -18 + spread]},
+            "chords": seq,
+            "structure": [{}] * sections,
+            "bands": {"mid": {"energy_pct": mid}}}
+
+
+# Blind calibration set: Ethuram's three trash-graded
+# proofs (must reject) vs his human productions measured
+# through this same listen() (must pass). Labels live
+# outside the reports and are attached only after judging.
+CALIBRATION_FIXTURES = (
+    ("rejected-v1", False, _calibration_report(
+        0.6, 2.6, ["Am7", "Dm7"], 32, mid=2.04)),
+    ("rejected-v2", False, _calibration_report(
+        1.9, 4.0, ["C7", "Cm7", "Dm7", "Gm7"], 20,
+        mid=9.1)),
+    ("rejected-v3", False, _calibration_report(
+        1.8, 3.4, ["A#maj7", "C7", "Cm7", "D#maj7"], 28,
+        mid=9.1)),
+    ("reference-townsville-treep", True,
+     _calibration_report(
+         6.2, 9.5,
+         ["A#maj7", "C#maj7", "D7", "Dm7", "Fm7"], 40,
+         mid=21.7)),
+    ("reference-fire-instrumental", True,
+     _calibration_report(
+         17.4, 26.3, ["Am", "C7", "Dm7", "F"], 36,
+         sections=8, mid=0.76)),
+)
+
+
+def blind_calibration():
+    """Gate self-check: producer_gate, blind, must reject
+    v1/v2/v3 and pass the human references. If this ever
+    fails the gate itself is untrustworthy and produce()
+    presents nothing."""
+    verdicts = []
+    for label, should_pass, report in CALIBRATION_FIXTURES:
+        gate = producer_gate(report)
+        verdicts.append({
+            "fixture": label, "expected_pass": should_pass,
+            "gate_pass": gate["pass"],
+            "correct": gate["pass"] == should_pass,
+            "problems": gate["problems"]})
+    return {"pass": all(v["correct"] for v in verdicts),
+            "verdicts": verdicts,
+            "method": "blind: labels withheld from "
+                      "producer_gate, attached after "
+                      "judging; v1/v2/v3 must reject, "
+                      "human references must pass"}
+
+
 # ------------------------------------------------ producer gate
 # Rebuilt 27 Dec after v1/v2/v3 all graded trash by
 # Ethuram while the old gate passed them. Calibration is
@@ -703,7 +874,25 @@ def producer_gate(report):
         problems.append("silent output")
     if (r.get("clipped_samples") or 0) > 100:
         problems.append("clipping samples present")
-    if lra is not None and lra < 3.0:
+    # Fail closed on unmeasured dimensions: a take whose
+    # dynamics were never measured is unproven, and
+    # unproven is not presentable (the old gate skipped
+    # the LRA line entirely when ffmpeg metering failed).
+    if not dur:
+        problems.append(
+            "duration unmeasured — cannot judge a take "
+            "the ears could not measure")
+    elif dur <= 20:
+        problems.append(
+            f"too short to present as a musical proof: "
+            f"{dur}s (<=20) — progression, arrangement "
+            f"and dynamics cannot be heard in a stub")
+    if lra is None:
+        problems.append(
+            "loudness range unmeasured (ffmpeg ebur128 "
+            "unavailable) — dynamics unproven, not "
+            "presentable")
+    elif lra < 3.0:
         problems.append(
             f"flat dynamics: loudness range {lra} LU "
             f"(<3) — one level start to finish, the "
@@ -714,14 +903,18 @@ def producer_gate(report):
             f"no arrangement contrast: RMS spread "
             f"p90-p10 {spread:.1f} dB (<6) — sections "
             f"must differ in energy, not just in name")
-    if dur > 60 and len(distinct) < 4:
+    # Progression lines apply to every presentable-length
+    # take, not only >60s: a 45s loop is still a proof
+    # reaching a listener, and 11+ bars is room enough
+    # for four chords to move.
+    if dur > 20 and len(distinct) < 4:
         problems.append(
             f"no chord progression heard: only "
             f"{len(distinct)} distinct chords detected "
             f"({', '.join(distinct) or 'none'}) — a "
             f"progression must move through at least 4 "
             f"chords audibly")
-    if dur > 60 and changes < 6:
+    if dur > 30 and changes < 6:
         problems.append(
             f"harmony does not move: {changes} chord "
             f"changes heard (<6) — looped two-chord "
@@ -732,8 +925,11 @@ def producer_gate(report):
             f"heard with {spread:.1f} dB spread — intro/"
             f"verse/hook must be audible as different "
             f"places")
-    return {"pass": not problems, "problems": problems,
+    return {"pass": not problems,
+            "presentable": not problems,
+            "problems": problems,
             "measured": {
+                "duration_s": dur,
                 "lra": lra, "rms_spread_db": round(spread, 1),
                 "distinct_chords": distinct,
                 "chord_changes": changes,

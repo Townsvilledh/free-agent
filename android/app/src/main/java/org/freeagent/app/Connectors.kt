@@ -335,28 +335,56 @@ object Connectors {
      *  health(): deterministic from state + declared
      *  credential presence (names only, never values).
      *  Off or missing credential = NOT_CONNECTED in
-     *  plain words with the exact next step. */
+     *  plain words with the exact next step. Slice C:
+     *  a FRESH probe verdict governs — auth-rejected
+     *  is NOT_CONNECTED and degraded is DEGRADED,
+     *  never READY; disabled names re-enable (not
+     *  install); a future-dated probe is stale. */
     fun healthVerdict(
         m: Manifest, state: State,
         declaredCredentials: List<String>,
         presentCredentials: Set<String>,
         quarantined: Boolean = false,
-        probeAgeS: Long? = null
+        probeAgeS: Long? = null,
+        probeVerdict: String? = null
     ): Pair<String, String> {
         val missing = declaredCredentials.filter {
             it !in presentCredentials }
+        val freshProbe = probeVerdict != null &&
+            probeAgeS != null && probeAgeS >= -300 &&
+            probeAgeS <= 24 * 3600
         return when {
-            state == State.AVAILABLE ||
-                state == State.DISABLED ->
+            state == State.AVAILABLE ->
                 "NOT_CONNECTED" to
                 ("install and enable it in Settings " +
                     "→ Connectors; nothing was sent " +
                     "and no browser substitute is used")
+            state == State.DISABLED ->
+                "NOT_CONNECTED" to
+                ("re-enable it in Settings → " +
+                    "Connectors (it is installed but " +
+                    "disabled)" +
+                    (if (missing.isNotEmpty())
+                        "; its credential is also " +
+                            "missing — add it through " +
+                            "the secure box, never " +
+                            "in chat: " +
+                            missing.joinToString(", ")
+                    else "") +
+                    "; nothing was sent and no " +
+                    "browser substitute is used")
             state == State.INSTALLED ->
                 "INSTALLED_NOT_ENABLED" to
                 ("enable it in Settings → " +
                     "Connectors; install alone " +
-                    "connects nothing")
+                    "connects nothing" +
+                    (if (missing.isNotEmpty())
+                        "; its credential is also " +
+                            "missing — add it through " +
+                            "the secure box, never " +
+                            "in chat: " +
+                            missing.joinToString(", ")
+                    else ""))
             missing.isNotEmpty() ->
                 "CREDENTIAL_MISSING" to
                 ("add the missing credential in " +
@@ -368,11 +396,32 @@ object Connectors {
                 ("manifest changed since consent; " +
                     "re-consent in Settings → " +
                     "Connectors before any tool runs")
-            probeAgeS != null && probeAgeS > 24 * 3600 ->
+            freshProbe &&
+                probeVerdict == "NOT_CONNECTED" ->
+                "NOT_CONNECTED" to
+                ("the provider rejected the " +
+                    "credential on the last probe — " +
+                    "reconnect through the secure " +
+                    "box in Settings → Connectors " +
+                    "(or re-probe if the provider " +
+                    "has restored access); nothing " +
+                    "was sent and no browser " +
+                    "substitute is used")
+            freshProbe && probeVerdict == "DEGRADED" ->
+                "DEGRADED" to
+                ("enabled, but the last live probe " +
+                    "did not answer cleanly; retry / " +
+                    "re-probe later — no success is " +
+                    "claimed and no browser " +
+                    "substitute is used")
+            probeAgeS != null &&
+                (probeAgeS > 24 * 3600 ||
+                    probeAgeS < -300) ->
                 "STALE_PROBE" to
-                ("last probe is over 24h old; " +
-                    "re-probe before quoting this " +
-                    "connector as connected")
+                ("last probe is over 24h old (or " +
+                    "future-dated); re-probe before " +
+                    "quoting this connector as " +
+                    "connected")
             state == State.ENABLED ->
                 "READY_READ" to
                 ("read tools may run; write is a " +
@@ -408,7 +457,8 @@ object Connectors {
         if (quarantined) return "QUARANTINED" to false
         return when (probeStatus?.lowercase()) {
             "ok" -> if (probeAgeS != null &&
-                probeAgeS > 24 * 3600)
+                (probeAgeS > 24 * 3600 ||
+                    probeAgeS < -300))
                 "STALE_PROBE" to true
             else "CONNECTED" to true
             "auth_error" -> "NOT_CONNECTED" to true

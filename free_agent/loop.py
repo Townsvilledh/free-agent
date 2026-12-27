@@ -9294,6 +9294,189 @@ def _wall_pivot_suffix(state):
             "as unverified.")
 
 
+def _output_directed(text, name):
+    """True when `name` is the deliverable a write verb
+    directs work INTO, not an input the task reads:
+    "write audit-report.md", "save it as brief.txt",
+    "put the findings in digest.md" — while "write a
+    summary of notes.md" names an input and directs
+    nothing into it."""
+    low = (text or "").lower()
+    needle = (name or "").lower()
+    verbs = (r"write|create|produce|save|deliver|prepare|"
+             r"compose|draft|generate|compile|update|"
+             r"rewrite|record|put")
+    start = 0
+    while True:
+        idx = low.find(needle, start)
+        if idx < 0:
+            return False
+        before = low[max(0, idx - 160):idx]
+        if re.search(r"\b(?:" + verbs + r")\s+"
+                     r"(?:the\s+|a\s+|an\s+|your\s+)?$",
+                     before):
+            return True
+        if re.search(r"\b(?:in|into|as|to|called|named|"
+                     r"titled)\s*$", before):
+            sentence = re.split(r"(?:\.\s|;|\n)", before)[-1]
+            if re.search(r"\b(?:" + verbs + r")\b",
+                         sentence):
+                return True
+        start = idx + len(needle)
+
+
+def _demanded_deliverables(state):
+    """Prose files the task (or a recorded plan item)
+    directs the deliverable into. A named input file is
+    not demanded output; a file this run produced that
+    the task names is demanded whatever the phrasing.
+    Code/JSON deliverables keep their own verified
+    closes and are not judged here."""
+    task = state.get("task_text") or ""
+    produced = [r for r in (state.get("produced") or [])
+                if not os.path.basename(str(r))
+                .startswith("_lille_")]
+    by_base = {os.path.basename(str(r)).lower(): r
+               for r in produced}
+    out = []
+
+    def add(name):
+        if not str(name).lower().endswith(
+                (".md", ".markdown", ".txt")):
+            return
+        if os.path.basename(str(name)).startswith("_lille_"):
+            return
+        rel = by_base.get(
+            os.path.basename(str(name)).lower(), name)
+        if rel not in out:
+            out.append(rel)
+
+    for name in planstate.named_artifacts(task):
+        if os.path.basename(name).lower() in by_base \
+                or _output_directed(task, name):
+            add(name)
+    for item in state.get("plan") or []:
+        text = item.get("text") or ""
+        for name in planstate.named_artifacts(text):
+            if _output_directed(text, name):
+                add(name)
+    return out
+
+
+def _resume_deliverable_audit(state):
+    """The deterministic resume judgement (planstate.
+    resume_audit) over this task's demanded prose
+    deliverable(s), or None when the task demands none.
+    A demanded file standing unchanged from the run-start
+    snapshot with no write step in the trace is not work
+    this run did — it is a named gap, and its pre-existing
+    content evidences no plan item."""
+    demanded = _demanded_deliverables(state)
+    if not demanded:
+        return None
+    task_dir = state.get("task_dir") or ""
+    baseline = state.get("baseline") or {}
+    try:
+        current = TaskLoop._snapshot(task_dir)
+    except Exception:
+        current = {}
+    produced = {r for r in (state.get("produced") or [])}
+    produced |= {rel for rel, fp in current.items()
+                 if baseline.get(rel) != fp}
+    written = set()
+    steps = state.get("steps") or []
+    for s in steps:
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        kind = s.kind if hasattr(s, "kind") else s.get("kind")
+        args = (s.args_summary if hasattr(s, "args_summary")
+                else s.get("args_summary")) or ""
+        summ = (s.result_summary
+                if hasattr(s, "result_summary")
+                else s.get("result_summary")) or ""
+        if kind == "tool" and tool == "write_file" \
+                and summ.startswith("wrote "):
+            m = re.search(r"path='([^']+)'", args)
+            if m:
+                written.add(os.path.basename(m.group(1))
+                            .lower())
+    deliverables = {}
+    unchanged = []
+    for rel in demanded:
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            with open(path, "r", errors="replace") as f:
+                text = f.read(200000)
+        except Exception:
+            deliverables[rel] = None
+            continue
+        base = os.path.basename(str(rel)).lower()
+        if rel in baseline \
+                and current.get(rel) == baseline.get(rel) \
+                and rel not in produced \
+                and base not in written:
+            unchanged.append(rel)
+            deliverables[rel] = None
+        else:
+            deliverables[rel] = text
+    last_plan = -1
+    for i, s in enumerate(steps):
+        tool = s.tool if hasattr(s, "tool") else s.get("tool")
+        if tool == "plan_note":
+            last_plan = i
+    verified = any(
+        (s.tool if hasattr(s, "tool") else s.get("tool"))
+        in ("run_python", "run", "run_command")
+        for s in steps[last_plan + 1:])
+    evidence = (list(produced) + list(current.keys())
+                + sorted(written))
+    audit = planstate.resume_audit(
+        state.get("task_text") or "",
+        state.get("plan") or [], deliverables,
+        evidence=evidence, verified_after_plan=verified)
+    if unchanged:
+        gaps = []
+        for rel in unchanged:
+            gaps.append(
+                f"demanded deliverable {rel} stands "
+                "unchanged from the run-start snapshot and "
+                "no write step in the trace produced it — "
+                "the demanded write has not landed")
+        gaps += [g for g in audit["gaps"]
+                 if not any(
+                     g.startswith(
+                         f"demanded deliverable {rel} does "
+                         "not exist")
+                     for rel in unchanged)]
+        audit["gaps"] = gaps
+    audit["demanded"] = demanded
+    audit["deliverables"] = deliverables
+    return audit
+
+
+def _resume_deliverable_candidate(state, audit):
+    """(summary, outputs) closing on the audited
+    deliverable itself — its own text is the final
+    report delivered — or None while any gap stands.
+    Judged by the full finish gates like every
+    deterministic candidate."""
+    if not audit or audit.get("gaps"):
+        return None
+    rels = list(audit.get("demanded") or [])
+    texts = [audit["deliverables"].get(r) or ""
+             for r in rels]
+    if len(rels) == 1 and len(texts[0].strip()) <= 24000:
+        return texts[0].strip(), rels
+    bits = []
+    for rel, text in zip(rels, texts):
+        heads = [t for t, _b in
+                 planstate.deliverable_sections(text) if t]
+        bits.append(
+            f"Delivered {rel}"
+            + (" with sections: " + ", ".join(heads[:12])
+               if heads else ""))
+    return ". ".join(bits) + ".", rels
+
+
 def _verified_code_candidate(state):
     """(summary, outputs) closing on the verified code
     artifact at a stop path (fix 1): the summary states
@@ -12886,6 +13069,20 @@ class TaskLoop:
             "changed_step": state.get("changed_step", {}),
             "pending_finish": state.get("pending_finish"),
             "resume_steered": state.get("resume_steered", False),
+            # Resume deliverable audit: whether this task
+            # demands a prose deliverable a resume must
+            # judge from state, and the exact gaps last
+            # named — a second resume re-names the same
+            # gaps, never re-browses evidenced work.
+            "resume_deliverable": state.get(
+                "resume_deliverable", False),
+            "resume_gaps": list(state.get("resume_gaps")
+                                or []),
+            "resume_bounces": state.get("resume_bounces", 0),
+            "resume_audit_rejection": state.get(
+                "resume_audit_rejection"),
+            "resume_gap_steered_for": state.get(
+                "resume_gap_steered_for"),
             # v1.0.16: the consistency bounce ledger (class
             # 1) and the malformed-call repair ledger
             # (class 2) ride the checkpoint — a resumed run
@@ -13100,6 +13297,8 @@ class TaskLoop:
             "baseline": baseline, "baseline_late": False,
             "produced": [], "changed_step": {},
             "pending_finish": None, "resume_steered": False,
+            "resume_deliverable": False, "resume_gaps": [],
+            "resume_bounces": 0,
             # v1.0.16 ledgers (classes 1 + 2).
             "consistency_bounces": 0,
             "consistency_bounce_sigs": [],
@@ -13203,6 +13402,15 @@ class TaskLoop:
             "changed_step": dict(snap.get("changed_step", {}) or {}),
             "pending_finish": snap.get("pending_finish"),
             "resume_steered": snap.get("resume_steered", False),
+            "resume_deliverable": snap.get(
+                "resume_deliverable", False),
+            "resume_gaps": list(snap.get("resume_gaps")
+                                or []),
+            "resume_bounces": snap.get("resume_bounces", 0),
+            "resume_audit_rejection": snap.get(
+                "resume_audit_rejection"),
+            "resume_gap_steered_for": snap.get(
+                "resume_gap_steered_for"),
             # v1.0.16 ledgers; pre-1.0.16 checkpoints simply
             # start them empty.
             "consistency_bounces": snap.get(
@@ -13303,6 +13511,13 @@ class TaskLoop:
             state["baseline"] = self._snapshot(state["task_dir"])
         state["_last_fp"] = self._snapshot(state["task_dir"])
         self._derive_browser_domains(state)
+        # A demanded prose deliverable puts this resume
+        # under the deliverable audit (below) before any
+        # close is attempted — a pending finish must not
+        # land over gaps the audit names.
+        self._refresh_produced(state, len(state["steps"]))
+        if _resume_deliverable_audit(state) is not None:
+            state["resume_deliverable"] = True
         # ROUTE RECOVERY RESUMES TO FINISH (v1.0.14): if the
         # interrupted segment had already stated completion in
         # her own words with work products on disk, the resume
@@ -13317,6 +13532,59 @@ class TaskLoop:
             # gone, guard or grounding refuses): clear it and
             # let the loop work — never close on stale words.
             state["pending_finish"] = None
+        # RESUME DELIVERABLE AUDIT: the false-completion
+        # probe's report stood written and honest with no
+        # pending finish riding the checkpoint, and the
+        # resumed run browsed past its own deliverable
+        # into the 600s wall, repeatedly. A resume now
+        # judges the demanded deliverable from state
+        # BEFORE any model call: file present, required
+        # sections evidenced, plan items evidenced — zero
+        # gaps closes deterministically with no
+        # re-browsing; gaps are named exactly and the
+        # resumed run fills only those.
+        self._refresh_produced(state, len(state["steps"]))
+        audit = _resume_deliverable_audit(state)
+        if audit is not None:
+            state["resume_deliverable"] = True
+            gaps = list(audit["gaps"])
+            if not gaps:
+                done = self._try_deterministic_finish(state)
+                if done is not None:
+                    self._persist_trace(done)
+                    return done
+                # The deliverable stands evidenced but a
+                # finish gate refuses the close (grounding,
+                # format): that refusal is the one exact
+                # gap to fill — never a reason to re-browse
+                # the evidenced sections.
+                gaps = [state.get("resume_audit_rejection")
+                        or "the demanded deliverable stands "
+                        "evidenced but the finish gates "
+                        "refuse the deterministic close"]
+            state["resume_gaps"] = gaps
+            steer = (
+                "This run was interrupted and has now "
+                "resumed. The demanded deliverable was "
+                "audited from state before any new work; "
+                "this gap list replaces any earlier one. "
+                "Exact gap(s) still standing: "
+                + "; ".join(gaps)
+                + ". Fill ONLY these gap(s): do not "
+                "re-browse, re-search or rewrite sections "
+                "and plan items already evidenced in the "
+                "deliverable, and browse only for a named "
+                "gap that needs a source. When the gap(s) "
+                "are filled in the file, mark the plan "
+                "items done and finish with the full "
+                "report — the close is judged from the "
+                "file, not from new browsing.")
+            if not any(
+                    (m.get("content") or "") == steer
+                    for m in state["messages"]):
+                state["messages"].append(
+                    {"role": "user", "content": steer})
+            state["resume_steered"] = True
         try:
             result = self._execute(state)
         except (WaitingRouteError, WaitingNetworkError) as e:
@@ -13573,6 +13841,36 @@ class TaskLoop:
                     "items, or park honestly naming what "
                     "remains.",
                     None, None)
+        # RESUME DELIVERABLE GATE: in a resumed run under
+        # the deliverable audit, no finish lands while an
+        # exact audit gap stands — the bounce names the
+        # gaps whole so only those are filled, never the
+        # evidenced sections re-browsed. Two bounces, then
+        # park honest with the gaps on the record. The
+        # deterministic close never spends the ledger.
+        if state.get("resume_deliverable"):
+            audit = _resume_deliverable_audit(state)
+            if audit is not None and audit["gaps"]:
+                detail = "; ".join(audit["gaps"])
+                state["resume_gaps"] = list(audit["gaps"])
+                if count_offence and state.get(
+                        "resume_bounces", 0) >= 2:
+                    return None, None, (
+                        "the finish still claims "
+                        "completion over standing "
+                        "deliverable gap(s): " + detail)
+                if count_offence:
+                    state["resume_bounces"] = state.get(
+                        "resume_bounces", 0) + 1
+                return ("this finish claims completion, "
+                        "but the demanded deliverable "
+                        "audit names exact gap(s): "
+                        + detail + ". Fill ONLY these "
+                        "gap(s) in the file — do not "
+                        "re-browse, re-search or rewrite "
+                        "evidenced sections or plan items "
+                        "— then finish with the full "
+                        "report.", None, None)
         # (v1.0.54, round-39 research-a) DEADLINE-FREE
         # FINISH BOUNCE: a date-demanded finish claiming
         # no deadline shown, while listing sources its
@@ -13828,6 +14126,17 @@ class TaskLoop:
         # with no browser step at all.
         demand_files = _file_demand(state["task_text"],
                                     state.get("baseline"))
+        if state.get("resume_deliverable"):
+            # A demanded deliverable that pre-existed in
+            # the baseline is output, not an input to
+            # read: the resume audit already judged it
+            # from disk (gaps block above), and the close
+            # carries its own verbatim text. Input files
+            # the task names keep the read gate whole.
+            demanded_out = set(
+                _demanded_deliverables(state))
+            demand_files = [r for r in demand_files
+                            if r not in demanded_out]
         fetch_demanded = _fetch_demanded(state)
         tool_steps = [s for s in state["steps"] if s.kind == "tool"]
         # (v1.0.18, class 4) NO SUCCESSFUL OPEN: a task
@@ -14292,6 +14601,27 @@ class TaskLoop:
         # ARTIFACT: a produced file that passes the task's
         # own format validator whole is a finish candidate
         # in its own right — no model statement needed.
+        # RESUME DELIVERABLE AUDIT: a resumed task with a
+        # demanded prose deliverable closes on the audited
+        # file itself — mid-run too, the moment a named
+        # gap is filled, so the run never browses past a
+        # completed deliverable again. While any exact
+        # gap stands, NO deterministic candidate closes
+        # over it; the gap list is the work, whole.
+        resume_audit = None
+        if state.get("resume_deliverable"):
+            resume_audit = _resume_deliverable_audit(state)
+            if resume_audit is not None:
+                state["resume_gaps"] = list(
+                    resume_audit["gaps"])
+                if resume_audit["gaps"]:
+                    return None
+                cand = _resume_deliverable_candidate(
+                    state, resume_audit)
+                if cand is not None:
+                    candidates.append(
+                        (cand[0], cand[1],
+                         "the resumed demanded deliverable"))
         artifact = _verified_artifact_candidate(state)
         if artifact is not None:
             candidates.append((artifact[0], artifact[1],
@@ -14316,6 +14646,7 @@ class TaskLoop:
             candidates = [c for c in candidates
                           if c[2] in ("the verified produced artifact",
                                       "the verified criteria",
+                                      "the resumed demanded deliverable",
                                       "the keyless public-API evidence")]
             # (v1.0.34, round-19 fix 3) An EARNED honest
             # research finish closes mid-run too — the
@@ -14571,6 +14902,24 @@ class TaskLoop:
             if self.finish_guard is not None \
                     and self.finish_guard(state["steps"], args):
                 continue
+            # The audited deliverable evidences its plan
+            # items itself: mark exactly those done for
+            # the close (reverted if a finish gate still
+            # refuses), and a standing produced deliverable
+            # supersedes an earlier failed report write.
+            marked = []
+            saved_write_failed = state.get(
+                "report_write_failed", False)
+            if source == "the resumed demanded deliverable" \
+                    and resume_audit is not None:
+                evidenced = set(
+                    resume_audit.get("evidenced_plan") or [])
+                for item in state.get("plan") or []:
+                    if item.get("status") == planstate.OPEN \
+                            and item.get("text") in evidenced:
+                        item["status"] = planstate.DONE
+                        marked.append(item)
+                state["report_write_failed"] = False
             rejection, corrected, _park = self._check_finish(
                 state, args, deterministic=True,
                 count_offence=False)
@@ -14587,6 +14936,38 @@ class TaskLoop:
                     if not rejection and not _park:
                         break
             if rejection or _park:
+                for item in marked:
+                    item["status"] = planstate.OPEN
+                if marked or source == \
+                        "the resumed demanded deliverable":
+                    state["report_write_failed"] = \
+                        saved_write_failed
+                if source == \
+                        "the resumed demanded deliverable":
+                    # The gate refusal is the one exact
+                    # gap; name it to the run once so the
+                    # repair fills only that, instead of
+                    # re-browsing evidenced sections.
+                    state["resume_audit_rejection"] = (
+                        rejection or _park)
+                    state["resume_gaps"] = [
+                        rejection or _park]
+                    steer = (
+                        "The demanded deliverable stands "
+                        "evidenced, but the finish gates "
+                        "refuse the close: "
+                        + (rejection or _park)
+                        + " Fill ONLY that defect in the "
+                        "file; do not re-browse or rewrite "
+                        "evidenced sections.")
+                    if state.get(
+                            "resume_gap_steered_for") \
+                            != steer:
+                        state["resume_gap_steered_for"] = \
+                            steer
+                        state["messages"].append(
+                            {"role": "user",
+                             "content": steer})
                 state.setdefault(
                     "det_rejections", []).append(
                     f"{source}: "
@@ -14603,6 +14984,8 @@ class TaskLoop:
                            f"{source} — the finish is "
                            "a state write, not a model call")))
             state["pending_finish"] = None
+            if source == "the resumed demanded deliverable":
+                state["resume_gaps"] = []
             self._checkpoint(state)
             return TaskResult("done", summary, task_dir,
                               state["task_id"], steps,

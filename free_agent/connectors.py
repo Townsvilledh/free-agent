@@ -16,6 +16,7 @@ no runtime remote code — declared tools only.
 """
 import hashlib
 import json
+import math
 import re
 import time
 
@@ -30,21 +31,32 @@ PER_ACTION_ALWAYS = ("send", "delete", "money")
 # STALE_PROBE — re-probe, never quote yesterday's
 # answer as today's connection.
 PROBE_FRESH_S = 24 * 3600
+# Clock-skew tolerance for a stored probe timestamp.
+# Beyond this a future-dated probe is not evidence:
+# it would otherwise stay "fresh" for as long as the
+# forgery/clock error points ahead.
+PROBE_SKEW_S = 300
 
 
 def probe_freshness(last_probe, now=None):
     """(verdict, age_s|None) for a stored probe.
     No probe / no timestamp = never probed, named
-    as such; a stale CONNECTED demotes."""
+    as such; a stale CONNECTED demotes. A future-
+    dated probe (beyond skew) demotes to STALE_PROBE
+    and a NaN/inf/boolean timestamp to NEVER_PROBED
+    — neither is fresh CONNECTED evidence."""
     if not last_probe or not last_probe.get("probed"):
         return "NEVER_PROBED", None
     at = last_probe.get("probed_at")
-    if not isinstance(at, (int, float)):
+    if isinstance(at, bool) or \
+            not isinstance(at, (int, float)) or \
+            not math.isfinite(at):
         return "NEVER_PROBED", None
-    age = max(0.0, (now or time.time()) - at)
-    if age > PROBE_FRESH_S:
+    age = (now if now is not None else time.time()) - at
+    if age < -PROBE_SKEW_S or age > PROBE_FRESH_S:
         return "STALE_PROBE", age
-    return last_probe.get("verdict", "DEGRADED"), age
+    return last_probe.get("verdict", "DEGRADED"), \
+        max(0.0, age)
 
 # Hard exclusions: unofficial-client / ban-risk lanes
 # are never in the catalogue and the scout must not
@@ -401,6 +413,7 @@ class ConnectorRuntime:
         self.consented_version = self.manifest["version"]
         self.consented_hash = manifest_hash(self.manifest)
         self.quarantined = False
+        self.last_probe = None
         return self.state
 
     def enable(self):
@@ -423,6 +436,10 @@ class ConnectorRuntime:
     def disable(self):
         self.queue.cancel_connector(self.manifest["id"])
         self.state = "disabled"
+        # A CONNECTED probe from before the disable is
+        # not evidence after re-enable: the connection
+        # was off in between. Re-probe, never revive.
+        self.last_probe = None
         return self.state
 
     def remove(self):
@@ -460,14 +477,21 @@ class ConnectorRuntime:
         self.consented_version = new_manifest["version"]
         self.consented_hash = manifest_hash(new_manifest)
         self.quarantined = False
+        # The old probe answered for the old manifest;
+        # it does not carry over to the new one.
+        self.last_probe = None
         return growth
 
     # -- credentials (namespace-scoped) --
     def store_credential(self, name, value):
         """Rotation replaces atomically; the old value
-        is wiped, not versioned. Returns receipt only."""
+        is wiped, not versioned. Returns receipt only.
+        A probe that answered for the OLD credential
+        is void for the new one — CONNECTED must be
+        re-earned by a fresh probe, never inherited."""
         self.vault.set(
             vault_key(self.manifest["id"], name), value)
+        self.last_probe = None
         return (f"{self.manifest['name']} credential "
                 "saved — stored securely.")
 
@@ -479,6 +503,13 @@ class ConnectorRuntime:
 
     def has_credential(self, name):
         return self.credential(name) is not None
+
+    def setup_suffix(self):
+        """The manifest's own named setup step (e.g.
+        BotFather), appended to NOT_CONNECTED steps
+        so the exact action is never genericised."""
+        setup = self.manifest["auth"].get("setup")
+        return f" Setup: {setup}" if setup else ""
 
     # -- sandbox / declared-only --
     def check_host(self, host):
@@ -591,22 +622,49 @@ class ConnectorRuntime:
             if e["connector"] == cid:
                 decisions[e["decision"]] = \
                     decisions.get(e["decision"], 0) + 1
-        if self.state in ("available", "disabled"):
+        fresh = probe_freshness(self.last_probe)[0]
+        if self.state == "available":
             verdict = "NOT_CONNECTED"
             step = ("install and enable it in Settings "
                     "→ Connectors; nothing was sent "
                     "and no browser substitute is used")
+        elif self.state == "disabled":
+            # Already installed: naming "install" as
+            # the setup step sends the user to the
+            # wrong action. The exact step is re-enable
+            # (plus credential if that is also gone).
+            verdict = "NOT_CONNECTED"
+            step = ("re-enable it in Settings → "
+                    "Connectors (it is installed but "
+                    "disabled)"
+                    + ("; its credential is also "
+                       "missing — add it through the "
+                       "secure box, never in chat: "
+                       + ", ".join(missing)
+                       if missing else "")
+                    + "; nothing was sent and no "
+                      "browser substitute is used"
+                    + (self.setup_suffix()
+                       if missing else ""))
         elif self.state == "installed":
             verdict = "INSTALLED_NOT_ENABLED"
             step = ("enable it in Settings → "
                     "Connectors; install alone "
-                    "connects nothing")
+                    "connects nothing"
+                    + ("; its credential is also "
+                       "missing — add it through the "
+                       "secure box, never in chat: "
+                       + ", ".join(missing)
+                       if missing else "")
+                    + (self.setup_suffix()
+                       if missing else ""))
         elif missing:
             verdict = "CREDENTIAL_MISSING"
             step = ("add the missing credential in "
                     "Settings → Connectors through "
                     "the secure box — never in chat: "
-                    + ", ".join(missing))
+                    + ", ".join(missing)
+                    + self.setup_suffix())
         elif self.quarantined or (
                 self.consented_hash is not None and
                 self.consented_hash !=
@@ -617,12 +675,32 @@ class ConnectorRuntime:
             step = ("manifest changed since consent; "
                     "re-consent in Settings → Connectors "
                     "before any tool runs")
-        elif probe_freshness(self.last_probe)[0] == \
-                "STALE_PROBE":
+        elif fresh == "NOT_CONNECTED":
+            # A fresh auth rejection governs: READY
+            # must never dress a credential the
+            # provider just refused.
+            verdict = "NOT_CONNECTED"
+            step = ("the provider rejected the "
+                    "credential on the last probe — "
+                    "reconnect through the secure box "
+                    "in Settings → Connectors (or "
+                    "re-probe if the provider has "
+                    "restored access); nothing was "
+                    "sent and no browser substitute "
+                    "is used" + self.setup_suffix())
+        elif fresh == "DEGRADED":
+            verdict = "DEGRADED"
+            step = ("enabled, but the last live probe "
+                    "did not answer cleanly; retry / "
+                    "re-probe later — no success is "
+                    "claimed and no browser "
+                    "substitute is used")
+        elif fresh == "STALE_PROBE":
             verdict = "STALE_PROBE"
-            step = ("last probe is over 24h old; "
-                    "re-probe before quoting this "
-                    "connector as connected")
+            step = ("last probe is over 24h old (or "
+                    "future-dated); re-probe before "
+                    "quoting this connector as "
+                    "connected")
         elif self.state == "enabled":
             verdict = "READY_READ"
             step = ("read tools may run; write is a "
@@ -710,9 +788,14 @@ class ConnectorRuntime:
         fragments are stripped before it is stored."""
         cid = self.manifest["id"]
         base = self.health()
-        if base["verdict"] in (
-                "NOT_CONNECTED", "INSTALLED_NOT_ENABLED",
-                "CREDENTIAL_MISSING"):
+        # Short-circuit on SETUP state only, never on
+        # the health verdict alone: a fresh probe
+        # NOT_CONNECTED (auth rejected) / DEGRADED /
+        # STALE_PROBE health verdict must still allow
+        # the re-probe that can clear it.
+        if self.state in ("available", "installed",
+                          "disabled") or \
+                base["credentials_missing"]:
             result = {"verdict": "NOT_CONNECTED",
                       "state": self.state,
                       "next_step": base["next_step"],
@@ -789,23 +872,36 @@ class ConnectorRuntime:
 
 
 def route_decision(service, runtimes):
-    """Connector-first routing (spec 4): enabled
+    """Connector-first routing (spec 4): a usable
     connector wins; a connector that exists but is
-    off names its setup step — never a silent browser
-    scrape dressed as equivalent; no connector =
-    browser fallback, said plainly."""
+    off / missing its credential / auth-rejected /
+    quarantined names its exact setup step — never a
+    silent browser scrape dressed as equivalent, and
+    never "use the connector" for a connection the
+    last probe just refused. Stale/degraded still
+    routes to the connector, named as re-probe-first,
+    not quoted as connected. No connector = browser
+    fallback, said plainly."""
     for rt in runtimes:
         if rt.manifest["id"] == service:
-            if rt.state in ("enabled", "write_enabled"):
+            h = rt.health()
+            if h["verdict"] in ("READY_READ",
+                                "READY_WRITE_GATED"):
                 return ("connector",
                         f"use the {rt.manifest['name']} "
                         "connector")
+            if h["verdict"] in ("STALE_PROBE",
+                                "DEGRADED"):
+                return ("connector",
+                        f"use the {rt.manifest['name']} "
+                        f"connector, but {h['next_step']}")
             return ("setup",
                     f"{rt.manifest['name']} connector "
-                    "exists but is not enabled — the "
-                    "one setup step is Settings → "
-                    "Connectors. Not scraping the "
-                    "service in the browser instead.")
+                    f"exists but is {h['verdict']} — "
+                    f"the setup step is: "
+                    f"{h['next_step']}. Not scraping "
+                    "the service in the browser "
+                    "instead.")
     return ("browser",
             "no connector covers this — browser lanes "
             "are the fallback, named as such")

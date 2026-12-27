@@ -648,7 +648,11 @@ PROOF_STEPS = (
 # observed over 30 days ago (or undated when a
 # timestamp was supplied) is stale evidence, not
 # current proof — same dated-figure law as scout.
+# A future-dated (beyond clock skew) or NaN/inf
+# timestamp is not evidence either: it would stay
+# "fresh" for as long as it points ahead.
 PROOF_FRESH_S = 30 * 24 * 3600
+PROOF_SKEW_S = 300
 
 
 def proof_checklist(observations=None, now=None,
@@ -664,11 +668,16 @@ def proof_checklist(observations=None, now=None,
                  else "fail" if obs.get(step_id) is False
                  else "not_run")
         if state == "pass" and observed_at is not None:
+            import math as _math
             import time as _time
             at = observed_at.get(step_id)
-            if not isinstance(at, (int, float)) or \
-                    (now or _time.time()) - at \
-                    > PROOF_FRESH_S:
+            age = ((now if now is not None
+                    else _time.time()) - at
+                   if isinstance(at, (int, float))
+                   and not isinstance(at, bool)
+                   and _math.isfinite(at) else None)
+            if age is None or age > PROOF_FRESH_S or \
+                    age < -PROOF_SKEW_S:
                 state = "stale"
         rows.append({"step": step_id, "check": what,
                      "evidence_needed": evidence,

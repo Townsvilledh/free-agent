@@ -240,7 +240,9 @@ object PrivateMode {
     }
 
     /** 1.0.85 mirror: a pass observed over 30 days
-     *  ago (or undated) is stale, not current proof. */
+     *  ago (or undated) is stale, not current proof.
+     *  Slice C: future-dated beyond clock skew is
+     *  stale too — it must not stay fresh forever. */
     fun proofChecklistFresh(
         observations: Map<String, Boolean>,
         observedAtS: Map<String, Long>,
@@ -249,7 +251,7 @@ object PrivateMode {
         val passed = PROOF_STEPS.count {
             observations[it] == true &&
                 observedAtS[it]?.let { at ->
-                    nowS - at <= 30L * 24 * 3600
+                    nowS - at in -300..30L * 24 * 3600
                 } == true }
         return passed to (passed == PROOF_STEPS.size)
     }

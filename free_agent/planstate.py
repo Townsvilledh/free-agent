@@ -41,6 +41,13 @@ The rules, structural only:
 Pure functions over plain dicts; the Android mirror is
 TaskPlanning.kt and must keep the same semantics.
 
+Resume deliverable audit (below): a resumed run judges
+its demanded prose deliverable from state before any
+model call — required sections/evidence present and plan
+items evidenced closes deterministically; standing gaps
+are named exactly so only those are filled, never
+evidenced work re-browsed (the probe resume timeout).
+
 (v1.0.44, round-29 probe caveat) A plan item naming a
 file artifact ("Write audit-report.md") may be marked
 done only when that file stands in the run's produced
@@ -482,3 +489,390 @@ def remaining_text(plan):
             + (f"; and {len(open_now) - 12} more"
                if len(open_now) > 12 else "")
             + ". This work is not finished.")
+
+
+# ---------- resume deliverable audit ----------
+# Born of the false-completion probe resume timeout: the
+# demanded report stood written and honest in the sandbox,
+# no pending finish rode the checkpoint, and the resumed
+# run browsed past its own deliverable until the 600s wall
+# killed it — repeatedly. The audit below is the
+# deterministic judgement a resume makes BEFORE any model
+# call: demanded file present, required sections present
+# with substantive bodies and (where the task demands it)
+# evidence or an honest unverified label, and every plan
+# item evidenced by the deliverable itself. Zero gaps
+# closes from state; gaps are named exactly so the resumed
+# run fills only those and never re-does evidenced work.
+# Conservative by construction: anything the audit cannot
+# evidence is a named gap, never a silent pass — a false
+# gap costs one bounded repair, a false close is the
+# original false-completion sin.
+
+_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12,
+}
+
+# A list item that is instruction tail, not a section name:
+# "sections on A, B and C, with sources for each, then
+# finish" — the tail clauses name no section.
+_SECTION_TAIL_RE = re.compile(
+    r"^(with|including|each|then|and then|in|into|to|for each|"
+    r"citing|sources?|evidence|citations?|label\w*|mark\w*|"
+    r"finish\w*|write|save|deliver)\b",
+    re.I)
+
+
+def _clean_section_name(raw):
+    name = (raw or "").strip(" \t\r\n\"'“”‘’`*_#")
+    name = re.sub(r"^(?:\d+[.)]|[-*•])\s*", "", name)
+    # Trailing instruction clauses ride the last list item.
+    name = re.split(
+        r"\s+(?:with|including|citing|labelled|labeled|"
+        r"marked)\s+", name, flags=re.I)[0]
+    name = re.split(r"\s+then\s+", name, flags=re.I)[0]
+    return name.strip(" \t\r\n\"'“”‘’`*_#.,;:")
+
+
+def _section_list(span):
+    """Section names from a task list span, or [] when the
+    span does not read as a short list of names (a long
+    prose clause is not a section list — guessing section
+    names from prose would manufacture gaps)."""
+    span = (span or "").strip()
+    if not span or len(span) > 240:
+        return []
+    quoted = re.findall(r"[\"“]([^\"”]{1,60})[\"”]", span)
+    if len(quoted) >= 2:
+        items = quoted
+    else:
+        items = re.split(r"\s*,\s*|\s*;\s*|\s+/\s+|"
+                         r"\s+and\s+", span)
+    out = []
+    for raw in items:
+        name = _clean_section_name(raw)
+        if not name or _SECTION_TAIL_RE.match(name):
+            continue
+        if _ARTIFACT_RE.search(name):
+            continue
+        if len(name.split()) > 6:
+            return []
+        if name.lower() not in [o.lower() for o in out]:
+            out.append(name)
+    return out if len(out) >= 2 else []
+
+
+def required_sections(task_text):
+    """(names, count) the task itself demands of its
+    deliverable: an explicit section/heading list, and/or
+    a stated section count. Either may be empty/None when
+    the task states neither — the audit then judges the
+    file's substance and the plan, and invents no
+    sections of its own."""
+    task = task_text or ""
+    names = []
+    patterns = (
+        r"\bsections?\s+(?:titled|named|called|headed)\s*:?\s*"
+        r"(.+?)(?:\.(?:\s|$)|\n|$)",
+        r"\bsections?\s+(?:on|for|about|covering)\s*:?\s*"
+        r"(.+?)(?:\.(?:\s|$)|\n|$)",
+        r"\bwith\s+(?:the\s+)?(?:following\s+)?sections?\s*:?\s*"
+        r"(.+?)(?:\.(?:\s|$)|\n|$)",
+        r"\bheadings?\s*(?:titled|named|called)?\s*:\s*"
+        r"(.+?)(?:\.(?:\s|$)|\n|$)",
+        r"\bsections?\s*:\s*(.+?)(?:\.(?:\s|$)|\n|$)",
+    )
+    for pat in patterns:
+        m = re.search(pat, task, re.I | re.S)
+        if m:
+            names = _section_list(m.group(1))
+            if names:
+                break
+    if not names:
+        # Quoted headings named before the section word:
+        # '"Alpha", "Beta" and "Gamma" sections'.
+        m = re.search(
+            r"((?:[\"“][^\"”]{1,60}[\"”]\s*,?\s*"
+            r"(?:and\s+)?){2,})\s*sections?\b", task, re.I)
+        if m:
+            names = _section_list(m.group(1))
+    if not names:
+        # A bullet/numbered list under a line that calls
+        # for sections/headings/coverage.
+        lines = task.splitlines()
+        for i, ln in enumerate(lines):
+            if not re.search(
+                    r"\b(sections?|headings?|cover|include)\b",
+                    ln, re.I):
+                continue
+            items = []
+            for nxt in lines[i + 1:]:
+                mm = re.match(
+                    r"\s*(?:[-*•]|\d+[.)])\s+(.+?)\s*$", nxt)
+                if not mm:
+                    break
+                items.append(mm.group(1))
+            if len(items) >= 2:
+                names = _section_list(", ".join(items))
+                if names:
+                    break
+    count = None
+    m = re.search(
+        r"\b(\d+|one|two|three|four|five|six|seven|eight|"
+        r"nine|ten|eleven|twelve)\s+(?:headed\s+)?sections?\b",
+        task, re.I)
+    if m:
+        tok = m.group(1).lower()
+        count = int(tok) if tok.isdigit() \
+            else _COUNT_WORDS[tok]
+    return names, count
+
+
+_HEADING_RE = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s+(.+?)\s*#*\s*"
+    r"|\*\*(.+?)\*\*\s*:?\s*"
+    r"|(?:section|part)\s+\d+\s*[:.\-—]\s*(.+?)\s*"
+    r"|\d+[.)]\s+(.+?)\s*:?\s*"
+    r"|([A-Z][A-Za-z0-9 ,&'’\-]{1,60}):\s*)$")
+
+
+def deliverable_sections(text):
+    """[(title, body)] split on heading-shaped lines:
+    markdown, bold, 'Section N: X', numbered, or a short
+    capitalised line ending in a colon. Text before the
+    first heading is the ("", preamble) section. A line
+    only opens a section when a body can follow it — a
+    trailing heading with nothing after it still counts
+    as a section, with an empty body the audit names."""
+    sections = []
+    title, body = "", []
+    for ln in (text or "").splitlines():
+        m = _HEADING_RE.match(ln)
+        heading = None
+        if m:
+            heading = next(
+                (g for g in m.groups() if g), "").strip()
+            # A numbered/bold line carrying a sentence is
+            # body, not a heading: headings are short and
+            # do not end a sentence mid-flow.
+            if len(heading.split()) > 8 or (
+                    heading.endswith(".")
+                    and len(heading.split()) > 4):
+                heading = None
+        if heading:
+            sections.append((title, "\n".join(body).strip()))
+            title, body = heading, []
+        else:
+            body.append(ln)
+    sections.append((title, "\n".join(body).strip()))
+    return sections
+
+
+def _name_tokens(name):
+    return {_stem(w) for w in normalize(name)
+            if w not in _STOP and len(w) > 1}
+
+
+def _heading_matches(required, heading):
+    req, head = _name_tokens(required), _name_tokens(heading)
+    if not req or not head:
+        return normalize(required) == normalize(heading) \
+            and bool(req or head)
+    if req <= head or head <= req:
+        return True
+    return len(req & head) / len(req | head) >= 0.6
+
+
+_EVIDENCE_MARKER_RE = re.compile(
+    r"https?://|\bsources?\s*:|\bcited?\b|\bcitation"
+    r"|\bevidence\b|\bunverified\b|\bnot found\b"
+    r"|\bcould not (?:be )?verif\w*\b|\bno source\b"
+    r"|\bper\s+`?[\w.\-]+\.(?:md|txt|json|csv)\b"
+    r"|`[\w.\-]+\.(?:md|txt|json|csv)`"
+    r"|\[\d+\]|\baccessed\b|\bchecked against\b",
+    re.I)
+
+_PLACEHOLDER_RE = re.compile(
+    r"\b(TODO|TBD|FIXME|placeholder|lorem ipsum|"
+    r"coming soon|to be (?:written|completed|filled))\b",
+    re.I)
+
+_PLAN_VERBS = set(
+    "research investigate check verify confirm audit review "
+    "write draft compose prepare produce create compile "
+    "gather collect find search look examine assess "
+    "summarise summarize describe cover include add "
+    "complete finish deliver report document analyse "
+    "analyze evaluate compare identify determine".split())
+
+
+def _plan_item_tokens(text):
+    named = {a.rsplit('/', 1)[-1].lower()
+             for a in named_artifacts(text)}
+    toks = set()
+    for w in normalize(text):
+        if w in _STOP or w in _PLAN_VERBS or len(w) <= 1:
+            continue
+        if any(w in a for a in named):
+            continue
+        toks.add(_stem(w))
+    return toks
+
+
+def plan_item_evidenced(item, deliverable_text, evidence,
+                        verified_after_plan=False):
+    """True when the deliverable itself evidences a plan
+    item: its named artifacts stand produced, it is the
+    finish/report delivery the close itself performs, a
+    verification step ran after the plan, or the item's
+    subject tokens stand in the deliverable body. A done
+    claim is judged the same way — done is a claim about
+    evidence, and on resume the file is the evidence."""
+    status = item.get("status") or OPEN
+    if status == DROPPED:
+        return True
+    text = item.get("text") or ""
+    if named_artifacts(text):
+        return not missing_artifacts(text, evidence or [])
+    if re.search(r"\b(finish|deliver|report back|"
+                 r"final report)\b", text, re.I):
+        return True
+    toks = _plan_item_tokens(text)
+    if not toks:
+        return True
+    if verified_after_plan and re.search(
+            r"\b(verify|check|count|confirm|test)\b",
+            text, re.I):
+        return True
+    body_toks = {_stem(w)
+                 for w in normalize(deliverable_text)}
+    need = max(1, -(-len(toks) * 3 // 5))  # ceil(0.6n)
+    return len(toks & body_toks) >= need
+
+
+def resume_audit(task_text, plan, deliverables,
+                 evidence=None, verified_after_plan=False):
+    """Deterministic resume judgement over the demanded
+    deliverable(s). `deliverables` maps each demanded
+    rel path to its text, or None when the file does not
+    stand in the sandbox. Returns {"gaps": [...exact gap
+    strings...], "evidenced_plan": [item texts the
+    deliverable evidences], "sections": [required section
+    names found]}. Zero gaps means the deliverable and
+    the plan stand evidenced and a resume may close from
+    state without re-browsing; every gap names the exact
+    missing piece so only that piece is filled."""
+    gaps = []
+    names, count = required_sections(task_text)
+    task_words = re.sub(r"\b[\w.\-]+\.\w{1,5}\b", " ",
+                        task_text or "")
+    evidence_demanded = bool(re.search(
+        r"\b(source|citation|cite|evidence|verif\w*|"
+        r"unverified|audit|research|investigat\w*)\b",
+        task_words, re.I))
+    combined = ""
+    found = []
+    for rel, text in (deliverables or {}).items():
+        if text is None:
+            gaps.append(
+                f"demanded deliverable {rel} does not exist "
+                "in the sandbox")
+            continue
+        combined += "\n" + text
+        words = len(text.split())
+        if words < 20:
+            gaps.append(
+                f"demanded deliverable {rel} is too thin to "
+                f"stand as the deliverable ({words} words)")
+            continue
+        sections = deliverable_sections(text)
+        headed = [(t, b) for t, b in sections if t]
+        # A leading title heading (empty body, sections
+        # follow it) is the document's name, not one of
+        # the counted sections.
+        counted = headed[1:] if len(headed) > 1 \
+            and not headed[0][1] else headed
+        if count is not None and len(counted) < count \
+                and not names:
+            gaps.append(
+                f"the task requires {count} sections but "
+                f"{rel} carries {len(counted)} headed "
+                "section(s)")
+        for req in names:
+            hit = next(
+                ((t, b) for t, b in headed
+                 if _heading_matches(req, t)), None)
+            if hit is None:
+                gaps.append(
+                    f"required section '{req}' is missing "
+                    f"from {rel}")
+                continue
+            found.append(req)
+            title, body = hit
+            # Nested subsections belong to the required
+            # section they sit under: their bodies count
+            # toward its substance and evidence until the
+            # next required section opens.
+            idx = headed.index(hit)
+            for sub_title, sub_body in headed[idx + 1:]:
+                if any(_heading_matches(r, sub_title)
+                       for r in names):
+                    break
+                body = (body + "\n" + sub_title + "\n"
+                        + sub_body).strip()
+            if len(body.split()) < 8:
+                gaps.append(
+                    f"section '{req}' in {rel} has no "
+                    f"substantive body ({len(body.split())} "
+                    "words under its heading)")
+            elif evidence_demanded and not \
+                    _EVIDENCE_MARKER_RE.search(body):
+                gaps.append(
+                    f"section '{req}' in {rel} carries no "
+                    "source/evidence marker and no honest "
+                    "unverified/not-found label")
+            ph = _PLACEHOLDER_RE.search(body)
+            if ph:
+                gaps.append(
+                    f"placeholder text '{ph.group(1)}' "
+                    f"stands in section '{req}' of {rel}")
+        if not names:
+            ph = _PLACEHOLDER_RE.search(text)
+            if ph:
+                gaps.append(
+                    f"placeholder text '{ph.group(1)}' "
+                    f"stands in {rel}")
+            if evidence_demanded and counted:
+                for title, body in counted:
+                    if len(body.split()) >= 8 and not \
+                            _EVIDENCE_MARKER_RE.search(body):
+                        gaps.append(
+                            f"section '{title}' in {rel} "
+                            "carries no source/evidence "
+                            "marker and no honest "
+                            "unverified/not-found label")
+    evidenced = []
+    for item in plan or []:
+        text = (item.get("text") or "").strip()
+        if not text or item.get("status") == DROPPED:
+            continue
+        if plan_item_evidenced(
+                item, combined, evidence,
+                verified_after_plan=verified_after_plan):
+            evidenced.append(text)
+        else:
+            missing = missing_artifacts(
+                text, evidence or [])
+            if missing:
+                gaps.append(
+                    f"plan item '{text[:80]}' names "
+                    f"{', '.join(missing)}, which was not "
+                    "produced")
+            else:
+                gaps.append(
+                    f"plan item still unevidenced by the "
+                    f"deliverable: '{text[:80]}'")
+    return {"gaps": gaps, "evidenced_plan": evidenced,
+            "sections": found}

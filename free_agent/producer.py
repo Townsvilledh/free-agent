@@ -226,11 +226,48 @@ def provenance_label(source_material, lille_did,
     return label
 
 
+# ---------- presentation bar (27 Dec 2026) ----------
+# Ethuram graded boom-bap v1/v2/v3 trash. Locked: no
+# proof reaches him (or any listener) until it is musical
+# at Suno/reference standard, judged blind dimension by
+# dimension (ears.REFERENCE_DIMENSIONS) against human
+# reference productions -- never a copied reference,
+# never third-party AI output claimed as Lille's.
+# Enforced in code, not by intention: produce() runs
+# blind calibration (v1/v2/v3 must still reject, human
+# references must pass), the quality gate, and the ears
+# producer gate on the actual file; any failure --
+# including unmeasured/unavailable ears -- returns
+# PRODUCE_GATE_FAIL with named problems, no presentable
+# file path, and no artefact left behind. Internal
+# iteration stays internal until every gate passes.
+PRESENTATION_BAR = {
+    "standard": "musical at Suno/reference standard, "
+                "measured blind against human reference "
+                "productions, dimension by dimension",
+    "dimensions": "ears.REFERENCE_DIMENSIONS (compare + "
+                  "producer_gate + quality_gate lines)",
+    "calibration": "ears.blind_calibration(): rejected "
+                   "v1/v2/v3 must fail, Townsville Treep "
+                   "and Fire references must pass, "
+                   "labels withheld from the gate",
+    "on_fail": "PRODUCE_GATE_FAIL, presentable=False, "
+               "file=None, rendered WAV/MP3/provenance "
+               "removed; repair internally, never "
+               "present a failed take",
+    "fail_closed": "unmeasured dynamics, unavailable "
+                   "ears, or broken calibration present "
+                   "nothing",
+}
+
 # ---------- producer engine v2 (27 Dec 2026) ----------
 # Landed from the boom-bap proof after Ethuram's discard
 # of v1. Render/gate implementation lives in
 # producer_engine.py; re-exported here so the plan API
 # and the engine share one module surface.
+from .ears import (  # noqa: E402,F401
+    REFERENCE_DIMENSIONS, blind_calibration,
+    producer_gate)
 from .producer_engine import (  # noqa: E402,F401
     DEFAULT_PLAN, produce, quality_gate, render,
     validate_plan)
