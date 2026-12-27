@@ -10877,19 +10877,6 @@ def _held_evidence_candidate(state, earned_only=False):
     # field earns nothing.
     held_lines = [ln for _h, lines in per_url.values()
                   for ln in lines]
-    # 1.0.84 browser-b: page carries no main heading
-    # (example.com dropped its h1); Title is not the
-    # heading. Honest close names the absence + title.
-    if field == "heading" and not earned_only and held_lines and not any(
-            ln.startswith("HEADING:") for ln in held_lines):
-        for host, lines in per_url.values():
-            for ln in lines:
-                if ln.startswith("Title:"):
-                    return (f"{host} shows no main heading "
-                            f"on the page opened; its page "
-                            f"title is \"{ln[6:].strip()}\". "
-                            "The title is not claimed as a "
-                            "heading.", [])
     field_complete = False
     # (v1.0.59, round-44 multitask-c) QUOTE/FIGURE
     # page-fact: "one population figure, quoting the
@@ -10927,6 +10914,19 @@ def _held_evidence_candidate(state, earned_only=False):
             for ln in held_lines)
         field_complete = has_figure and (
             has_year or not wants_year)
+    # 1.0.84 browser-b: page carries no main heading
+    # (example.com dropped its h1); Title is not the
+    # heading. Honest close names the absence + title.
+    if field == "heading" and field_complete and held_lines and not any(
+            ln.startswith("HEADING:") for ln in held_lines):
+        for host, lines in per_url.values():
+            for ln in lines:
+                if ln.startswith("Title:"):
+                    return (f"{host} shows no main heading "
+                            f"on the page opened; its page "
+                            f"title is \"{ln[6:].strip()}\". "
+                            "The title is not claimed as a "
+                            "heading.", [])
     total_lines = sum(len(v[1]) for v in per_url.values())
     strong = any(
         re.search(r"\b(?:licen[cs]e|permission is hereby "
