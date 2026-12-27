@@ -539,6 +539,8 @@ def quality_gate(buf, p, hat_vels, bar_dur):
     problems = []
     if not {4, 12} <= set(p["snare_steps"]):
         problems.append("snare must land on beats 2 and 4 (steps 4,12)")
+    if 0 not in p["kick_steps"]:
+        problems.append("kick must anchor the downbeat (step 0)")
     if set(p["kick_steps"]) & set(p["snare_steps"]):
         problems.append("kick collides with snare")
     if not (84 <= float(p["bpm"]) <= 98):
