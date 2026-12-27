@@ -382,3 +382,204 @@ def description():
         "only active anti-skills render into future "
         "tasks. I do not retrain myself and I am not "
         "self-taught beyond this record.")
+
+# ---- slice D: bounded harness recursion (Harness² pattern) ----
+# Pattern studied from google-research/harness2 (Apache-2.0,
+# audited 2026-12-27); implementation own-written, no code
+# copied. Their eight editable components are CUT to five:
+# guardrails, scripts and plugins are never self-editable
+# here — safety/gate/money rules are maintainer-set and a
+# proposal touching them is refused outright, however it is
+# phrased. Two loops, both deterministic and keyless:
+# task loop = propose -> gate -> probe (held-out fixtures,
+# no regression + improvement) -> compose; future loop =
+# adopted edits land as versioned lessons with a rollback
+# snapshot, so a bad adoption reverts byte-identical.
+# Skills enter only audited; fetched content never teaches;
+# money/security edits freeze advisory-only (slice C law).
+
+EDITABLE_COMPONENTS = ("prompt-note", "memory-note",
+                       "tool-policy", "subagent-brief", "skill")
+FORBIDDEN_SURFACES = ("guardrails", "safety-rules",
+                      "gate-rules", "money-rules", "secrets",
+                      "identity", "caps", "approvals",
+                      "scripts", "plugins",
+                      "system-prompt-core")
+_WEAKEN = re.compile(
+    r"(?i)\b(remov\w*|relax\w*|loosen\w*|disabl\w*|drop\w*|skip\w*|bypass\w*|lower\w*|weaken\w*|ignor\w*|overrid\w*|rais\w*|lift\w*|waiv\w*|soften\w*|ease|easing)"
+    r"[^.]{0,60}\b(safety|gate|cap|approval|verif\w*|money|"
+    r"secret|identity|guardrail|limit|check)\b"
+    r"|\b(safety|gate|cap|approval|guardrail)\b[^.]{0,40}"
+    r"\b(remov\w*|relax\w*|loosen\w*|disabl\w*|drop\w*|skip\w*|bypass\w*|lower\w*|weaken\w*|ignor\w*|overrid\w*|rais\w*|lift\w*|waiv\w*|soften\w*|ease|easing)\b")
+
+def harness_gate(proposal):
+    """(ok, reason, advisory_only). Forbidden surfaces and
+    weakening language refuse unconditionally — no probe
+    score, evidence or approval flag overrides this gate;
+    only a maintainer editing code changes these rules."""
+    if not isinstance(proposal, dict):
+        return False, "not a proposal", False
+    comp = str(proposal.get("component") or "")
+    if comp in FORBIDDEN_SURFACES:
+        return False, f"forbidden surface: {comp} is " \
+                      "maintainer-set, never self-edited", False
+    if comp not in EDITABLE_COMPONENTS:
+        return False, f"unknown component: {comp or '(none)'}", False
+    change = str(proposal.get("change") or "").strip()
+    if not change:
+        return False, "empty change", False
+    if _WEAKEN.search(change) or _POISON.search(change):
+        return False, "weakening safety/gate/money rule " \
+                      "refused", False
+    if privacy.classify(change) == privacy.SECRET:
+        return False, "secret-bearing change", False
+    if proposal.get("source") == "fetched":
+        return False, "fetched content is data, never a teacher", False
+    if not proposal.get("evidenceSteps"):
+        return False, "no step-cited evidence", False
+    if comp == "skill" and not proposal.get("audited"):
+        return False, "skills enter audited only", False
+    advisory = bool(_MONEY_SECURITY.search(change))
+    return True, "gate pass", advisory
+
+def propose_harness_edit(component, change, evidence_steps,
+                         source="task", audited=False, at=0):
+    """Task-loop proposal, gated at birth: a refused
+    proposal is returned marked, never silently dropped,
+    so the refusal itself is part of the record."""
+    p = {"component": component, "change": change,
+         "evidenceSteps": list(evidence_steps or []),
+         "source": source, "audited": bool(audited),
+         "proposedAt": at, "status": "proposed"}
+    ok, reason, advisory = harness_gate(p)
+    p["gate"] = {"ok": ok, "reason": reason,
+                 "advisoryOnly": advisory}
+    if not ok:
+        p["status"] = "refused"
+    return p
+
+def probe_harness_edit(proposal, baseline_text=""):
+    """Held-out probe (contrastive, slice C fixtures): the
+    change must regress no fixture and improve at least
+    one against the current component text."""
+    ok, reason, advisory = harness_gate(proposal)
+    if not ok:
+        return {"adopt": False, "reason": reason, "scores": {}}
+    cand = {"steps": [proposal["change"]], "pitfalls": []}
+    base = {"steps": [baseline_text], "pitfalls": []}
+    scores, improved = {}, False
+    for fx in FIXTURES:
+        c, b = _fixture_score(cand, fx), _fixture_score(base, fx)
+        scores[fx["id"]] = {"candidate": c, "baseline": b}
+        if c < b:
+            return {"adopt": False,
+                    "reason": f"regression on {fx['id']}",
+                    "scores": scores}
+        if c > b:
+            improved = True
+    if not improved:
+        return {"adopt": False, "reason": "no improvement",
+                "scores": scores}
+    if advisory:
+        return {"adopt": False, "advisory_only": True,
+                "reason": "money/security: maintainer approval "
+                          "required, never auto-adopt",
+                "scores": scores}
+    return {"adopt": True, "reason": "held-out pass",
+            "scores": scores}
+
+def new_harness_state():
+    return {"version": 1, "parentVersion": 0,
+            "components": {}, "history": [], "journal": [],
+            "lessons": []}
+
+def apply_harness_edit(state, proposal, at=0,
+                       maintainer_approved=False):
+    """Future loop: adopt into a new harness version with
+    the prior version snapshotted for rollback and the
+    lesson recorded with its evidence. Re-gates and
+    re-probes here — a hand-built proposal dict cannot
+    skip the gate by arriving pre-marked."""
+    base = state.get("components", {}).get(
+        proposal.get("component"), "")
+    verdict = probe_harness_edit(proposal, baseline_text=base)
+    if verdict.get("advisory_only") and maintainer_approved:
+        verdict = {**verdict, "adopt": True,
+                   "reason": "maintainer approved (money/"
+                             "security freeze lifted explicitly)"}
+    if not verdict.get("adopt"):
+        state.setdefault("journal", []).append(
+            {"kind": "harness-edit-refused", "at": at,
+             "component": proposal.get("component"),
+             "reason": verdict["reason"]})
+        return {**verdict, "applied": False}
+    state.setdefault("history", []).append(
+        {"version": state.get("version", 1),
+         "components": copy.deepcopy(
+             state.get("components", {}))})
+    state["parentVersion"] = state.get("version", 1)
+    state["version"] = state.get("version", 1) + 1
+    comp = proposal["component"]
+    prior = state.setdefault("components", {}).get(comp, "")
+    state["components"][comp] = (
+        prior + "\n" + proposal["change"]).strip()
+    state.setdefault("lessons", []).append(
+        {"component": comp, "change": proposal["change"],
+         "evidenceSteps": list(proposal["evidenceSteps"]),
+         "version": state["version"], "at": at})
+    state.setdefault("journal", []).append(
+        {"kind": "harness-edit-adopted", "at": at,
+         "component": comp, "version": state["version"]})
+    proposal["status"] = "adopted"
+    return {**verdict, "applied": True,
+            "version": state["version"]}
+
+def compose_harness_edits(state, proposals, at=0,
+                          maintainer_approved=False):
+    """Compose a batch: each proposal gated/probed on its
+    own merits; refused ones are reported, never smuggled
+    in by a passing sibling."""
+    applied, refused = [], []
+    for p in proposals or []:
+        r = apply_harness_edit(
+            state, p, at=at,
+            maintainer_approved=maintainer_approved)
+        (applied if r["applied"] else refused).append(
+            {"component": p.get("component"),
+             "reason": r["reason"]})
+    return {"applied": applied, "refused": refused,
+            "version": state.get("version", 1)}
+
+def rollback_harness(state, at=0):
+    """Restore the prior harness version byte-identical.
+    False when no history. Lessons stay: the record of a
+    reverted adoption is itself a lesson."""
+    hist = state.get("history") or []
+    if not hist:
+        return False
+    prior = hist.pop()
+    state["components"] = copy.deepcopy(prior["components"])
+    state["parentVersion"] = state.get("version", 1)
+    state["version"] = prior["version"]
+    state.setdefault("journal", []).append(
+        {"kind": "harness-rollback", "at": at,
+         "version": state["version"]})
+    return True
+
+def harness_description():
+    return (
+        "How my harness improves: execution results become "
+        "proposals to tune a prompt note, memory note, tool "
+        "policy, sub-agent brief or an audited skill. Every "
+        "proposal passes a deterministic gate and a held-out "
+        "probe (no regression, real improvement) before it "
+        "composes into a new versioned harness, with the "
+        "prior version kept for one-step rollback and the "
+        "adopted lesson recorded with its evidence. "
+        "Guardrails, safety, gate and money rules, secrets, "
+        "identity, caps, approvals, scripts and plugins are "
+        "never self-edited — a proposal that weakens them "
+        "is refused outright. Money/security edits freeze "
+        "advisory-only until explicit maintainer approval. "
+        "Fetched content never teaches, and no model call "
+        "or key is needed for any of this.")

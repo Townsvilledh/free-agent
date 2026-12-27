@@ -1,0 +1,15 @@
+{
+  "name": "poster-cover-design",
+  "licence": "own-work",
+  "triggers": [
+    "poster",
+    "cover design",
+    "album cover",
+    "thumbnail",
+    "logo design",
+    "brand identity",
+    "social card",
+    "flyer"
+  ],
+  "version": "1.0.0"
+}

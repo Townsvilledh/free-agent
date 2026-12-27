@@ -170,8 +170,8 @@ class MultitaskHeldPageTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v159(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 108", gradle)
-        self.assertIn('versionName "1.0.85"', gradle)
+        self.assertIn("versionCode 109", gradle)
+        self.assertIn('versionName "1.0.86"', gradle)
         self.assertIn("| 101 |", read("PARITY.md"))
 
 
@@ -197,7 +197,7 @@ class AllRoundLawTest(unittest.TestCase):
                        "surface-only/generic = failed"):
             self.assertIn(phrase, loop.SYSTEM_PROMPT)
         self.assertLessEqual(len(loop.SYSTEM_PROMPT),
-                             6750)
+                             7300)
 
     def test_android_mirrors_all_round(self):
         main = read("android", "app", "src", "main",

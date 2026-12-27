@@ -1,0 +1,15 @@
+{
+  "name": "diagram-data-viz",
+  "licence": "own-work",
+  "triggers": [
+    "diagram",
+    "infographic",
+    "data viz",
+    "data visualization",
+    "chart",
+    "flowchart",
+    "architecture diagram",
+    "explainer graphic"
+  ],
+  "version": "1.0.0"
+}

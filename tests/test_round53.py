@@ -22,7 +22,7 @@ class ProducerEngine(unittest.TestCase):
             prov = producer_engine.render(plan, out)
             self.assertTrue(os.path.getsize(out) > 1000)
             self.assertLessEqual(prov["peak_dbfs"], -0.9)
-            self.assertIn("no samples", prov["sounds"])
+            self.assertIn("CC0", prov["sounds"])
             self.assertEqual(prov["bpm"], plan["bpm"])
 
     def test_produce_refuses_escape(self):

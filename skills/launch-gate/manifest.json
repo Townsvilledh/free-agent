@@ -8,7 +8,17 @@
     "go live",
     "release check",
     "repo security",
-    "branch protection"
+    "branch protection",
+    "cookie consent",
+    "favicon",
+    "broken links",
+    "alt text",
+    "contrast",
+    "form validation",
+    "spam protection",
+    "og image",
+    "404",
+    "goes live"
   ],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

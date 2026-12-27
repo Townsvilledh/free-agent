@@ -7,7 +7,13 @@
     "qa",
     "check",
     "prove",
-    "audit"
+    "audit",
+    "pinned revision",
+    "reproducible",
+    "hash manifest",
+    "file hashes",
+    "evidence discipline",
+    "disclosure"
   ],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

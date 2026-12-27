@@ -6,7 +6,11 @@
     "bounty",
     "vulnerability report",
     "security audit",
-    "pentest"
+    "pentest",
+    "coordinated disclosure",
+    "proof of concept",
+    "security advisory",
+    "safe harbour"
   ],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

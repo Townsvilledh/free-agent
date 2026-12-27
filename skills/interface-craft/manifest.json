@@ -1,0 +1,16 @@
+{
+  "name": "interface-craft",
+  "licence": "own-work",
+  "triggers": [
+    "interface craft",
+    "typography",
+    "accessibility",
+    "color palette",
+    "colour palette",
+    "layout grid",
+    "design tokens",
+    "ui polish",
+    "contrast"
+  ],
+  "version": "1.0.0"
+}

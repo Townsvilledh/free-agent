@@ -1,0 +1,17 @@
+{
+  "name": "ui-motion-physics",
+  "licence": "own-work",
+  "triggers": [
+    "micro-interaction",
+    "micro interaction",
+    "spring animation",
+    "gesture",
+    "60fps",
+    "reduced motion",
+    "transition",
+    "number animation",
+    "toast",
+    "drawer"
+  ],
+  "version": "1.0.0"
+}

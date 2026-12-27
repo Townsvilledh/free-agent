@@ -108,8 +108,8 @@ class MirrorsAndVersion(unittest.TestCase):
 
     def test_version_pin(self):
         gradle = (ROOT / "android/app/build.gradle").read_text()
-        self.assertIn('versionName "1.0.85"', gradle)
-        self.assertIn("versionCode 108", gradle)
+        self.assertIn('versionName "1.0.86"', gradle)
+        self.assertIn("versionCode 109", gradle)
 
 
 if __name__ == "__main__":

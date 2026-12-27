@@ -76,7 +76,7 @@ class ProducerTest(unittest.TestCase):
     def test_pack_discovered_and_selected(self):
         packs, refused = skills.discover(["skills"])
         self.assertEqual(refused, [])
-        self.assertEqual(len(packs), 31)
+        self.assertEqual(len(packs), 46)
         picked = skills.select_skills(
             "produce a track for me, mixing and "
             "mastering, you are my music producer",

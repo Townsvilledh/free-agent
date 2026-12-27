@@ -1,6 +1,6 @@
 {
   "name": "self-improvement-loop",
   "licence": "own-work",
-  "triggers": ["self-improve", "learn from", "lesson", "failed attempt", "improve yourself", "skill draft"],
-  "version": "1.0.0"
+  "triggers": ["self-improve", "learn from", "lesson", "failed attempt", "improve yourself", "skill draft", "harness edit", "propose probe compose", "tune tool policy"],
+  "version": "1.1.0"
 }

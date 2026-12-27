@@ -1,0 +1,16 @@
+{
+  "name": "document-proficiency",
+  "licence": "own-work",
+  "triggers": [
+    "document proficiency",
+    "ocr",
+    "classify document",
+    "tag document",
+    "document index",
+    "full-text search documents",
+    "scan receipt",
+    "file this document",
+    "paperless"
+  ],
+  "version": "1.0.0"
+}

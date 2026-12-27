@@ -268,7 +268,7 @@ class GenericLawTest(unittest.TestCase):
         # to stub denial/deliverable observations
         # (round6 unknown-tool + round9 summary-b
         # local failures, 2026-12-15). Keep headroom.
-        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 6750)
+        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 7300)
 
 
 class LongPressCopyTest(unittest.TestCase):
@@ -310,8 +310,8 @@ class BrowserMultitaskTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 108", gradle)
-        self.assertIn('versionName "1.0.85"', gradle)
+        self.assertIn("versionCode 109", gradle)
+        self.assertIn('versionName "1.0.86"', gradle)
         self.assertIn("| 100 |", read("PARITY.md"))
 
 
@@ -511,7 +511,7 @@ class SupporterBasketTest(unittest.TestCase):
         self.assertIn("Founding", android)
         self.assertIn("never offered", android)
         self.assertNotIn("unlimited", android)
-        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 6750)
+        self.assertLessEqual(len(loop.SYSTEM_PROMPT), 7300)
 
 if __name__ == "__main__":
     unittest.main()

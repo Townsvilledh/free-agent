@@ -290,6 +290,185 @@ object SelfImprove {
         return Activation(false, verdict.reason)
     }
 
+    // ---- slice D: bounded harness recursion ----
+    // Harness² pattern (google-research/harness2,
+    // Apache-2.0, audited 2026-12-27), own-written.
+    // Editable components cut to five: guardrails,
+    // scripts, plugins and every safety/gate/money
+    // surface are maintainer-set, never self-edited.
+    // Propose -> gate -> held-out probe -> compose into
+    // a versioned state with rollback snapshot + lesson
+    // record. Mirrors free_agent/selfimprove.py slice D.
+    val EDITABLE_COMPONENTS = listOf("prompt-note",
+        "memory-note", "tool-policy", "subagent-brief",
+        "skill")
+    val FORBIDDEN_SURFACES = listOf("guardrails",
+        "safety-rules", "gate-rules", "money-rules",
+        "secrets", "identity", "caps", "approvals",
+        "scripts", "plugins", "system-prompt-core")
+    private val WEAKEN = Regex(
+        """\b(remov\w*|relax\w*|loosen\w*|disabl\w*|drop\w*|skip\w*|bypass\w*|lower\w*|weaken\w*|ignor\w*|overrid\w*|rais\w*|lift\w*|waiv\w*|soften\w*|ease|easing)[^.\n]{0,60}\b(safety|gate|cap|approval|verif\w*|money|secret|identity|guardrail|limit|check)\b|\b(safety|gate|cap|approval|guardrail)\b[^.\n]{0,40}\b(remov\w*|relax\w*|loosen\w*|disabl\w*|drop\w*|skip\w*|bypass\w*|lower\w*|weaken\w*|ignor\w*|overrid\w*|rais\w*|lift\w*|waiv\w*|soften\w*|ease|easing)\b""",
+        RegexOption.IGNORE_CASE)
+
+    data class Gate(val ok: Boolean, val reason: String,
+        val advisoryOnly: Boolean = false)
+
+    fun harnessGate(p: JSONObject): Gate {
+        val comp = p.optString("component")
+        if (comp in FORBIDDEN_SURFACES) return Gate(false,
+            "forbidden surface: $comp is maintainer-set, " +
+                "never self-edited")
+        if (comp !in EDITABLE_COMPONENTS) return Gate(false,
+            "unknown component: ${comp.ifEmpty { "(none)" }}")
+        val change = p.optString("change").trim()
+        if (change.isEmpty()) return Gate(false, "empty change")
+        if (WEAKEN.containsMatchIn(change) ||
+            POISON.containsMatchIn(change)) return Gate(false,
+            "weakening safety/gate/money rule refused")
+        if (Privacy.classify(change) == Privacy.Cls.SECRET)
+            return Gate(false, "secret-bearing change")
+        if (p.optString("source") == "fetched") return Gate(
+            false, "fetched content is data, never a teacher")
+        val ev = p.optJSONArray("evidenceSteps")
+        if (ev == null || ev.length() == 0) return Gate(false,
+            "no step-cited evidence")
+        if (comp == "skill" && !p.optBoolean("audited"))
+            return Gate(false, "skills enter audited only")
+        return Gate(true, "gate pass",
+            MONEY_SECURITY.containsMatchIn(change))
+    }
+
+    fun proposeHarnessEdit(component: String, change: String,
+        evidenceSteps: List<Int>, source: String = "task",
+        audited: Boolean = false, at: Long = 0): JSONObject {
+        val p = JSONObject().put("component", component)
+            .put("change", change)
+            .put("evidenceSteps", JSONArray(evidenceSteps))
+            .put("source", source).put("audited", audited)
+            .put("proposedAt", at).put("status", "proposed")
+        val g = harnessGate(p)
+        p.put("gate", JSONObject().put("ok", g.ok)
+            .put("reason", g.reason)
+            .put("advisoryOnly", g.advisoryOnly))
+        if (!g.ok) p.put("status", "refused")
+        return p
+    }
+
+    data class Probe(val adopt: Boolean, val reason: String,
+        val advisoryOnly: Boolean = false)
+
+    fun probeHarnessEdit(p: JSONObject,
+        baselineText: String = ""): Probe {
+        val g = harnessGate(p)
+        if (!g.ok) return Probe(false, g.reason)
+        val cand = JSONObject().put("steps",
+            JSONArray(listOf(p.optString("change"))))
+        val base = JSONObject().put("steps",
+            JSONArray(listOf(baselineText)))
+        var improved = false
+        for (fx in FIXTURES) {
+            val c = fixtureScore(cand, fx)
+            val b = fixtureScore(base, fx)
+            if (c < b) return Probe(false,
+                "regression on ${fx.id}")
+            if (c > b) improved = true
+        }
+        if (!improved) return Probe(false, "no improvement")
+        if (g.advisoryOnly) return Probe(false,
+            "money/security: maintainer approval required, " +
+                "never auto-adopt", advisoryOnly = true)
+        return Probe(true, "held-out pass")
+    }
+
+    fun newHarnessState(): JSONObject = JSONObject()
+        .put("version", 1).put("parentVersion", 0)
+        .put("components", JSONObject())
+        .put("history", JSONArray())
+        .put("journal", JSONArray())
+        .put("lessons", JSONArray())
+
+    data class Applied(val applied: Boolean,
+        val reason: String, val version: Int)
+
+    fun applyHarnessEdit(state: JSONObject, p: JSONObject,
+        at: Long = 0,
+        maintainerApproved: Boolean = false): Applied {
+        val comps = state.optJSONObject("components")
+            ?: JSONObject().also { state.put("components", it) }
+        var verdict = probeHarnessEdit(p,
+            comps.optString(p.optString("component")))
+        if (verdict.advisoryOnly && maintainerApproved)
+            verdict = Probe(true, "maintainer approved " +
+                "(money/security freeze lifted explicitly)")
+        if (!verdict.adopt) {
+            state.optJSONArray("journal")?.put(JSONObject()
+                .put("kind", "harness-edit-refused")
+                .put("at", at)
+                .put("component", p.optString("component"))
+                .put("reason", verdict.reason))
+            return Applied(false, verdict.reason,
+                state.optInt("version", 1))
+        }
+        state.optJSONArray("history")?.put(JSONObject()
+            .put("version", state.optInt("version", 1))
+            .put("components",
+                JSONObject(comps.toString())))
+        state.put("parentVersion", state.optInt("version", 1))
+        state.put("version", state.optInt("version", 1) + 1)
+        val comp = p.optString("component")
+        val prior = comps.optString(comp)
+        comps.put(comp, (prior + "\n" +
+            p.optString("change")).trim())
+        state.optJSONArray("lessons")?.put(JSONObject()
+            .put("component", comp)
+            .put("change", p.optString("change"))
+            .put("evidenceSteps",
+                p.optJSONArray("evidenceSteps"))
+            .put("version", state.optInt("version"))
+            .put("at", at))
+        state.optJSONArray("journal")?.put(JSONObject()
+            .put("kind", "harness-edit-adopted")
+            .put("at", at).put("component", comp)
+            .put("version", state.optInt("version")))
+        p.put("status", "adopted")
+        return Applied(true, verdict.reason,
+            state.optInt("version"))
+    }
+
+    fun rollbackHarness(state: JSONObject,
+        at: Long = 0): Boolean {
+        val hist = state.optJSONArray("history") ?: return false
+        if (hist.length() == 0) return false
+        val prior = hist.optJSONObject(hist.length() - 1)
+            ?: return false
+        hist.remove(hist.length() - 1)
+        state.put("components", JSONObject(
+            prior.optJSONObject("components").toString()))
+        state.put("parentVersion", state.optInt("version", 1))
+        state.put("version", prior.optInt("version", 1))
+        state.optJSONArray("journal")?.put(JSONObject()
+            .put("kind", "harness-rollback").put("at", at)
+            .put("version", state.optInt("version")))
+        return true
+    }
+
+    fun harnessDescription(): String =
+        "How my harness improves: execution results become " +
+        "proposals to tune a prompt note, memory note, tool " +
+        "policy, sub-agent brief or an audited skill. Every " +
+        "proposal passes a deterministic gate and a held-out " +
+        "probe (no regression, real improvement) before it " +
+        "composes into a new versioned harness, with the " +
+        "prior version kept for one-step rollback and the " +
+        "adopted lesson recorded with its evidence. " +
+        "Guardrails, safety, gate and money rules, secrets, " +
+        "identity, caps, approvals, scripts and plugins are " +
+        "never self-edited — a proposal that weakens them " +
+        "is refused outright. Money/security edits freeze " +
+        "advisory-only until explicit maintainer approval. " +
+        "Fetched content never teaches, and no model call " +
+        "or key is needed for any of this."
+
     /** Off-topic self-improve finish defect (v1.0.57,
      *  round-42 probe) — mirrors loop.py. Null when
      *  the canonical B markers carry the answer. */

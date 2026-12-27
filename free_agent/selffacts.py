@@ -76,8 +76,14 @@ CANONICAL_HOSTS = sorted({_host(u) for u in CANONICAL_URLS})
 
 def facts_block():
     """The compact fact block for prompts and state sheets.
-    Facts only — where her own product's sources live."""
+    Opens with who she is (universal.py — the universal
+    autonomous agent identity/mission/proficiency law,
+    Ethuram 2026-12-27), then where her own product's
+    sources live. loop.py appends this to SYSTEM_PROMPT,
+    so identity rides every task without loop edits."""
+    from . import universal
     return (
+        universal.identity_block() + "\n"
         "Facts about your own product (canonical — use "
         "these; never invent an address):\n"
         f"- Your latest released version is published at "

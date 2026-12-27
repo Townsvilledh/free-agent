@@ -1,0 +1,13 @@
+{
+  "name": "promotion-calendar",
+  "licence": "own-work",
+  "triggers": [
+    "promotion calendar",
+    "content calendar",
+    "publishing calendar",
+    "cross-post",
+    "schedule posts",
+    "own accounts"
+  ],
+  "version": "1.0.0"
+}

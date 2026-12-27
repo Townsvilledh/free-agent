@@ -1,0 +1,14 @@
+{
+  "name": "scroll-story-web",
+  "licence": "own-work",
+  "triggers": [
+    "scroll story",
+    "scroll-driven",
+    "scroll driven",
+    "landing page motion",
+    "pinned section",
+    "parallax",
+    "scrollytelling"
+  ],
+  "version": "1.0.0"
+}

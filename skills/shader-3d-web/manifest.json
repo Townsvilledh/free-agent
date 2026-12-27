@@ -1,0 +1,15 @@
+{
+  "name": "shader-3d-web",
+  "licence": "own-work",
+  "triggers": [
+    "shader",
+    "webgl",
+    "three.js",
+    "threejs",
+    "3d scene",
+    "gpu effect",
+    "canvas effect",
+    "glsl"
+  ],
+  "version": "1.0.0"
+}

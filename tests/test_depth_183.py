@@ -131,7 +131,7 @@ class PackSelectionTest(unittest.TestCase):
     def test_new_packs_selected_and_clean(self):
         packs, refused = skills.discover(
             skills.default_roots())
-        self.assertEqual(len(packs), 31)
+        self.assertEqual(len(packs), 46)
         self.assertEqual(refused, [])
         expect = {
             "build my security curriculum, owasp first":
