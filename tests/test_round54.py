@@ -126,6 +126,29 @@ class ProofExpiry(unittest.TestCase):
         self.assertFalse(r["proven"])
 
 
+class Mp3Naming(unittest.TestCase):
+    def test_wav_named_mp3_corrected(self):
+        from free_agent import producer_engine as pe
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "x.mp3")
+            with open(fake, "wb") as f:
+                f.write(b"RIFF" + b"\0" * 4 + b"WAVE")
+            self.assertEqual(pe.verify_format(fake), "wav")
+            real = os.path.join(d, "y.mp3")
+            with open(real, "wb") as f:
+                f.write(b"ID3" + b"\0" * 9)
+            self.assertEqual(pe.verify_format(real), "mp3")
+            self.assertEqual(
+                pe.verify_format(os.path.join(d, "no")),
+                "unknown")
+
+    def test_bad_extension_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = tasktools.HANDLERS["produce_track"](
+                d, {"plan": {}, "out": "t.flac"})
+            self.assertIn("must end .wav or .mp3", out)
+
+
 class VersionPin(unittest.TestCase):
     def test_version(self):
         root = os.path.join(os.path.dirname(__file__),

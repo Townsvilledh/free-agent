@@ -334,6 +334,71 @@ _CHOP_PATTERNS = [
 ]
 
 
+# --- Humanisation (27 Dec v2 grade: zeros-and-ones).
+# Structured deviation, never white noise: per-voice
+# truncated-normal jitter, bar phrase drift shared by
+# the kit, velocity accents. Spec:
+# specs/2026-12-27-producer-humanisation.md
+_JITTER_MS = {"kick": 4, "snare": 5, "ghost": 7,
+              "hat": 5, "hat16": 7, "ohat": 6,
+              "shaker": 8, "chop": 6, "fill": 7}
+
+
+def _human(rng, voice):
+    sigma = _JITTER_MS.get(voice, 5) / 1000.0
+    return float(np.clip(rng.normal(0, sigma),
+                         -2.5 * sigma, 2.5 * sigma))
+
+
+_SAMPLE_KIT = os.path.expanduser(
+    "~/workspace/tra-ap/lille-sounds/drums/big-rusty")
+
+
+def _load_kit(rng):
+    """CC0 Big Rusty Drums velocity layers x round
+    robins, if the library is present. Returns
+    {voice: [(layer, [sounds])]} or {} — synth pools
+    remain the fallback, provenance names which."""
+    import glob
+    kit = {}
+    voices = {"kick": "kick/kick_vl*_rr*.wav",
+              "snare": "snare/snare_center_vl*_rr*.wav",
+              "hat": "hat-closed/hat_closed_vl*_rr*.wav",
+              "ohat": "hat-open/*.wav"}
+    for voice, pat in voices.items():
+        layers = {}
+        for path in sorted(glob.glob(
+                os.path.join(_SAMPLE_KIT, pat))):
+            import re as _re
+            m = _re.search(r"_vl(\d+)_", path)
+            layer = int(m.group(1)) if m else 5
+            try:
+                rate, data = wavfile.read(path)
+            except Exception:
+                continue
+            x = data.astype(float) / 32768.0
+            if x.ndim > 1:
+                x = x.mean(axis=1)
+            layers.setdefault(layer, []).append(x)
+        if layers:
+            kit[voice] = sorted(layers.items())
+    return kit
+
+
+def _kit_pick(rng, kit, voice, velocity):
+    """Velocity 0..1 -> nearest layer, random round
+    robin. Layer levels are as recorded; caller
+    gain-stages, never normalises layers flat."""
+    layers = kit.get(voice)
+    if not layers:
+        return None
+    top = layers[-1][0]
+    want = max(layers[0][0], velocity * top)
+    layer = min(layers, key=lambda kv: abs(kv[0] - want))
+    sounds = layer[1]
+    return sounds[int(rng.integers(0, len(sounds)))]
+
+
 def render(plan, out_wav):
     p = validate_plan(plan)
     seed = p["seed"]
@@ -360,6 +425,8 @@ def render(plan, out_wav):
     ohats = _pool(rng, _hat, open_hat=True)
     shakers = _pool(rng, _shaker)
     pick = lambda pool: pool[int(rng.integers(0, len(pool)))]
+    kit = _load_kit(rng) if p.get("use_samples", True) else {}
+    drift = 0.0  # phrase drift, seconds, kit-wide
 
     record = _render_record(p, rng, step)
     chop_len = int(step * SR)
@@ -376,8 +443,12 @@ def render(plan, out_wav):
     for sec in p["sections"]:
         section_map.append({"name": sec["name"], "start_bar": bar + 1,
                             "bars": int(sec["bars"])})
+        drift *= 0.5  # section boundary reset
         for sb in range(int(sec["bars"])):
-            t0 = bar * bar_dur
+            drift = float(np.clip(
+                drift + rng.normal(0, 0.0015),
+                -0.006, 0.006))
+            t0 = bar * bar_dur + drift
             ci = bar % len(p["chords"])
             chord = p["chords"][ci]
             last_bar = sb == int(sec["bars"]) - 1
@@ -389,15 +460,20 @@ def render(plan, out_wav):
                 for st in range(16):
                     if fill and st >= 12:
                         continue  # drop before the fill/next section
-                    when = t0 + st * step + (swing_delay if st % 2 else 0)
+                    when = (t0 + st * step + (swing_delay if st % 2 else 0)
+                            + _human(rng, "chop"))
                     seg = chops[pattern[st]] * gain
-                    i = int(when * SR)
+                    i = max(0, int(when * SR))
+                    if i >= n:
+                        continue
                     if prev_end is not None and i < prev_end:
                         fade = min(prev_end - i, int(0.012 * SR))
                         music[i - fade:i] *= np.linspace(1, 0, fade)[:, None]
                     j = min(n, i + len(seg))
                     music[i:j] += seg[:j - i]
                     prev_end = j
+            kick_jitter = {st: _human(rng, "kick")
+                           for st in p["kick_steps"]}
             if sec.get("bass"):
                 root = p["bass_roots"][ci]
                 notes = [(p["kick_steps"][0], 0)]
@@ -407,45 +483,78 @@ def render(plan, out_wav):
                 for st, semis in notes:
                     if st in p["snare_steps"]:
                         continue
-                    when = t0 + st * step
+                    when = t0 + st * step + kick_jitter.get(st, 0)
                     _place(music, _bass_note(_mf(root + semis), step * 3.2),
-                           when, gain=0.52)
+                           when, gain=0.34)
             if sec.get("drums"):
                 for st in p["kick_steps"]:
                     if st in p["snare_steps"]:
                         continue
-                    when = t0 + st * step + float(rng.uniform(-0.003, 0.003))
-                    _place(drums, pick(kicks), when, gain=0.82)
+                    when = t0 + st * step + kick_jitter.get(st, 0)
+                    kvel = float(np.clip(
+                        rng.normal(0.92, 0.07), 0.7, 1.0))
+                    ksnd = _kit_pick(rng, kit, "kick", kvel)
+                    _place(drums, ksnd if ksnd is not None
+                           else pick(kicks), when,
+                           gain=0.82 * kvel if ksnd is None
+                           else 1.15 * kvel)
                     i = int(when * SR)
                     m = min(n, i + int(0.22 * SR))
                     kick_env[i:m] = np.maximum(
                         kick_env[i:m],
                         np.exp(-np.arange(m - i) / (0.05 * SR)))
                 if sec["drums"] >= 2:
-                    _place(drums, pick(kicks), t0 + 14 * step, gain=0.75)
+                    _place(drums, pick(kicks),
+                           t0 + 14 * step + _human(rng, "kick"),
+                           gain=0.75)
                 for st in p["snare_steps"]:
-                    _place(drums, pick(snares),
-                           t0 + st * step + 0.006, gain=1.05)
+                    svel = float(np.clip(
+                        rng.normal(0.95, 0.06), 0.78, 1.0))
+                    ssnd = _kit_pick(rng, kit, "snare", svel)
+                    _place(drums, ssnd if ssnd is not None
+                           else pick(snares),
+                           t0 + st * step + 0.008
+                           + _human(rng, "snare"),
+                           gain=1.05 * svel if ssnd is None
+                           else 1.5 * svel)
                 for st in p["ghost_steps"]:
-                    _place(drums, pick(ghosts),
-                           t0 + st * step + swing_delay, gain=0.8)
+                    gsnd = _kit_pick(rng, kit, "snare", 0.18)
+                    _place(drums, gsnd if gsnd is not None
+                           else pick(ghosts),
+                           t0 + st * step + swing_delay
+                           + _human(rng, "ghost"),
+                           gain=0.8 if gsnd is None else 1.6)
                 for st in range(16):
-                    when = t0 + st * step + (swing_delay if st % 2 else 0)
+                    when = (t0 + st * step
+                            + (swing_delay if st % 2 else 0)
+                            + _human(rng, "hat16" if st % 2
+                                     else "hat"))
                     vel = (0.95 if st % 4 == 0 else
                            0.62 if st % 2 == 0 else 0.42)
                     vel *= float(rng.uniform(0.85, 1.1))
                     hat_vels.append(vel)
                     if sec["drums"] >= 2 and st in (2, 10):
-                        _place(drums, pick(ohats), when, gain=vel * 0.5, pan=0.25)
+                        osnd = _kit_pick(rng, kit, "ohat", vel)
+                        _place(drums, osnd if osnd is not None
+                               else pick(ohats), when,
+                               gain=vel * (0.5 if osnd is None
+                                           else 0.8), pan=0.25)
                     else:
-                        _place(drums, pick(hats), when, gain=vel * 0.55, pan=0.18)
+                        hsnd = _kit_pick(rng, kit, "hat", vel)
+                        _place(drums, hsnd if hsnd is not None
+                               else pick(hats), when,
+                               gain=vel * (0.55 if hsnd is None
+                                           else 0.9), pan=0.18)
                     if sec.get("extra"):
                         _place(drums, pick(shakers),
-                               when + step / 2, gain=0.22, pan=-0.25)
+                               when + step / 2
+                               + _human(rng, "shaker"),
+                               gain=0.22, pan=-0.25)
                 if fill:
                     for k, st in enumerate((12, 13, 14, 15)):
                         _place(drums, pick(ghosts),
-                               t0 + st * step + swing_delay,
+                               t0 + st * step + swing_delay
+                               + _human(rng, "fill"),
                                gain=0.5 + 0.18 * k)
             if sec.get("extra"):
                 for vi, note in enumerate(chord):
@@ -484,9 +593,9 @@ def render(plan, out_wav):
     buf[:intro_n] = buf[:intro_n] * mix + np.stack(sweep, axis=1) * (1 - mix)
     fade_n = int(2 * bar_dur * SR)
     buf[-fade_n:] *= np.linspace(1, 0, fade_n)[:, None]
-    # Master: RMS to about -13 dBFS, soft ceiling -1 dBFS.
+    # Master: RMS -18.6 dBFS (ears-measured ~-14 LUFS), ceiling -1.
     rms = float(np.sqrt(np.mean(buf ** 2))) or 1
-    buf *= (10 ** (-13 / 20)) / rms
+    buf *= (10 ** (-18.6 / 20)) / rms
     buf = np.tanh(buf * 1.12) / np.tanh(1.12)
     peak = float(np.max(np.abs(buf))) or 1
     if peak > 10 ** (-1 / 20):
@@ -503,10 +612,14 @@ def render(plan, out_wav):
         "peak_dbfs": round(20 * math.log10(peak), 2),
         "rms_dbfs": round(20 * math.log10(rms), 2),
         "sample_rate": SR, "channels": 2,
-        "sounds": ("layered drums with per-hit variation, Lille's own "
+        "sounds": (("CC0 Big Rusty Drums velocity-layer/round-robin "
+                    "kit + " if kit else "layered synth drums + ")
+                   + "structured humanisation (per-voice jitter, "
+                   "phrase drift, velocity accents), Lille's own "
                    "2-bar record chopped and rearranged with choke "
-                   "groups, kick-locked bass; all synthesised from "
-                   "scratch, no samples, no third-party generation"),
+                   "groups, kick-locked bass; music synthesised from "
+                   "scratch, drums CC0 kit or synth pools as named, "
+                   "no third-party generation"),
         "master": "drum-bus saturation/compression, sidechain duck, "
                   "room send, soft ceiling -1 dBFS",
         "gate": gate,
@@ -571,6 +684,23 @@ def quality_gate(buf, p, hat_vels, bar_dur):
             "hat_velocity_cv": round(hat_cv, 3)}
 
 
+def verify_format(path):
+    """Magic-byte format check: 'wav', 'mp3' or
+    'unknown'. Extension is a claim; bytes decide."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return "unknown"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "wav"
+    if head[:3] == b"ID3" or (
+            len(head) >= 2 and head[0] == 0xFF
+            and head[1] & 0xE0 == 0xE0):
+        return "mp3"
+    return "unknown"
+
+
 def produce(task_dir, args):
     plan = args.get("plan") or {}
     if isinstance(plan, str):
@@ -589,10 +719,47 @@ def produce(task_dir, args):
     out = args.get("out") or "boom-bap-by-lille-v2.wav"
     if os.path.isabs(out) or ".." in out:
         return "error: out must be a sandbox-relative path"
-    out_wav = os.path.join(task_dir, out)
+    # 1.0.85 MP3 naming fault: a WAV master named
+    # .mp3 is a lie in the filename. The master is
+    # always .wav; the MP3 is encoded beside it.
+    stem, ext = os.path.splitext(out)
+    if ext.lower() not in (".wav", ".mp3", ""):
+        return ("error: out must end .wav or .mp3, "
+                f"got {ext!r}")
+    out_wav = os.path.join(task_dir, stem + ".wav")
     prov = render(plan, out_wav)
     if not prov["gate"]["pass"]:
         return "PRODUCE_GATE_FAIL " + json.dumps(prov["gate"])
+    # Ears gate: she listens to her own output before
+    # presenting. Silent/clipping/wrong-tempo takes
+    # fail named, never presented on numbers alone.
+    try:
+        from . import ears as _ears
+        heard = _ears.listen(out_wav)
+        prov["ears"] = {
+            "silent": heard.get("silent"),
+            "tempo_bpm": (heard.get("tempo") or {}).get("bpm"),
+            "key": (heard.get("key") or {}).get("key"),
+            "lufs": (heard.get("loudness") or {}).get("integrated_lufs"),
+            "clipped_samples": heard.get("clipped_samples")}
+        problems = []
+        if heard.get("silent"):
+            problems.append("ears: output is silent")
+        if (heard.get("clipped_samples") or 0) > 0:
+            problems.append("ears: output clips")
+        tb = prov["ears"]["tempo_bpm"]
+        if tb and abs(tb - prov["bpm"]) > 6 and \
+                abs(tb * 2 - prov["bpm"]) > 6 and \
+                abs(tb / 2 - prov["bpm"]) > 6:
+            problems.append(
+                f"ears: heard tempo {tb} vs plan "
+                f"{prov['bpm']}")
+        if problems:
+            return ("PRODUCE_GATE_FAIL " + json.dumps(
+                {"pass": False, "problems": problems,
+                 "ears": prov["ears"]}))
+    except Exception as e:
+        prov["ears"] = {"unavailable": type(e).__name__}
     ffmpeg = subprocess.run(["which", "ffmpeg"], capture_output=True,
                             text=True).stdout.strip()
     if ffmpeg:
@@ -604,6 +771,21 @@ def produce(task_dir, args):
         if r.returncode == 0 and os.path.exists(mp3_path):
             prov["mp3"] = os.path.basename(mp3_path)
             prov["mp3_note"] = "ffmpeg encode of Lille's WAV master only"
+    # Format verification gate: extension must match
+    # magic bytes, or nothing is presented.
+    fmt = verify_format(out_wav)
+    if fmt != "wav":
+        return (f"PRODUCE_GATE_FAIL format: master "
+                f"named .wav but reads {fmt!r}")
+    prov["wav"] = os.path.basename(out_wav)
+    prov["format_verified"] = {"wav": fmt}
+    if prov.get("mp3"):
+        mfmt = verify_format(
+            os.path.join(task_dir, prov["mp3"]))
+        if mfmt != "mp3":
+            return (f"PRODUCE_GATE_FAIL format: mp3 "
+                    f"named .mp3 but reads {mfmt!r}")
+        prov["format_verified"]["mp3"] = mfmt
     with open(os.path.join(task_dir, "PROVENANCE.json"), "w") as fh:
         json.dump(prov, fh, indent=2)
     return "PRODUCE_OK " + json.dumps(prov)

@@ -1,14 +1,1 @@
-{
-  "name": "music-producer",
-  "licence": "own-work",
-  "triggers": [
-    "produce a track",
-    "mixing",
-    "mastering",
-    "music producer",
-    "arrangement",
-    "vocal engineering",
-    "tra-ap producer"
-  ],
-  "version": "1.0.0"
-}
+{"licence":"own-work","name":"music-producer","triggers":["produce a track","mixing","mastering","music producer","arrangement","vocal engineering","tra-ap producer","music curriculum","coach the artist","learn music production","reference listening","self-grade a track"],"version":"1.1.0"}

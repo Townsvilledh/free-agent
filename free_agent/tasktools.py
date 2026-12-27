@@ -18,7 +18,7 @@ by plain code here, never by asking the model to behave.
 """
 import json, os
 from . import (browsertools, gittools, mailtools,
-               producer_engine, sandbox, videotools)
+               ears, producer_engine, sandbox, videotools)
 from .tools import search_tool
 
 _RUNTIME_CONTEXT = {}
@@ -260,6 +260,13 @@ TOOL_SCHEMAS = [
             "plan_file": {"type": "string", "description": "Sandbox-relative JSON plan file"},
             "out": {"type": "string", "description": "Output WAV path in sandbox"}},
             "required": []}}},
+    {"type": "function", "function": {
+        "name": "listen_track",
+        "description": "Lille's listening ear: analyse an audio file in the sandbox (key, tempo candidates, chords per bar, structure, bands, stereo, LUFS/true-peak, clipping) and optionally compare against a reference file with per-dimension diffs and plain-language fixes. Listen to references and to your own output before presenting; numbers carry method/confidence, silence is named, never fake zeros.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "Audio path in sandbox"},
+            "compare": {"type": "string", "description": "Optional reference audio path in sandbox"}},
+            "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "browser_open",
         "description": "Open a URL in Lille's persistent browser (sessions survive between runs). Only domains the task/spec authorises (Browser domains) may be opened. Returns the page's visible text + an element list with refs for browser_click/browser_type. If the result starts with CHALLENGE, the page is a human-only wall (CAPTCHA/code/phone): STOP and finish, naming the wall — never try to solve or bypass it.",
@@ -887,6 +894,21 @@ def _h_produce_track(task_dir, args):
         # model repairs — never a crash, never a take.
         return f"PRODUCE_GATE_FAIL plan invalid: {e}"
 
+def _h_listen_track(task_dir, args):
+    import json as _json
+    from . import sandbox as _sb
+    try:
+        path = _sb.resolve_inside(task_dir, args["path"])
+        report = ears.listen(path)
+        out = {"listen": report}
+        if args.get("compare"):
+            ref = _sb.resolve_inside(
+                task_dir, args["compare"])
+            out["compare"] = ears.compare(ref, path)
+        return "LISTEN_OK " + _json.dumps(out)[:6000]
+    except Exception as e:
+        return f"LISTEN_FAIL {type(e).__name__}: {e}"
+
 def _h_browser_open(task_dir, args):
     return browsertools.h_browser_open(task_dir, args)
 
@@ -1246,6 +1268,7 @@ HANDLERS = {
     "assemble_video": _h_assemble_video,
     "verify_video": _h_verify_video,
     "produce_track": _h_produce_track,
+    "listen_track": _h_listen_track,
     "browser_open": _h_browser_open,
     "browser_read": _h_browser_read,
     "browser_click": _h_browser_click,
