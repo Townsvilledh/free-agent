@@ -25,6 +25,26 @@ AUTH_TYPES = ("bot_token", "oauth2", "api_key",
               "device_permission", "none")
 # Classes that can NEVER be standing-approved.
 PER_ACTION_ALWAYS = ("send", "delete", "money")
+# 1.0.85: a CONNECTED verdict is only as fresh as
+# its probe. Older than this, the honest verdict is
+# STALE_PROBE — re-probe, never quote yesterday's
+# answer as today's connection.
+PROBE_FRESH_S = 24 * 3600
+
+
+def probe_freshness(last_probe, now=None):
+    """(verdict, age_s|None) for a stored probe.
+    No probe / no timestamp = never probed, named
+    as such; a stale CONNECTED demotes."""
+    if not last_probe or not last_probe.get("probed"):
+        return "NEVER_PROBED", None
+    at = last_probe.get("probed_at")
+    if not isinstance(at, (int, float)):
+        return "NEVER_PROBED", None
+    age = max(0.0, (now or time.time()) - at)
+    if age > PROBE_FRESH_S:
+        return "STALE_PROBE", age
+    return last_probe.get("verdict", "DEGRADED"), age
 
 # Hard exclusions: unofficial-client / ban-risk lanes
 # are never in the catalogue and the scout must not
@@ -626,6 +646,8 @@ class ConnectorRuntime:
                 manifest_hash(self.manifest)),
             "quarantined": self.quarantined,
             "last_probe": self.last_probe,
+            "probe_freshness": probe_freshness(
+                self.last_probe)[0],
             "scope": scope_surface(self.manifest),
             "approval_inheritance":
                 approval_inheritance_proof(
@@ -728,7 +750,8 @@ class ConnectorRuntime:
                         "browser substitute is used",
         }[verdict]
         result = {"verdict": verdict, "state": self.state,
-                  "probed": True, "probe_status": status,
+                  "probed": True, "probed_at": time.time(),
+                  "probe_status": status,
                   "detail": detail, "next_step": step,
                   "scope": scope_surface(self.manifest)}
         self.audit.record(cid, "live_probe", "read",

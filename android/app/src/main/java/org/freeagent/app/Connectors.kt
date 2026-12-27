@@ -383,7 +383,8 @@ object Connectors {
         m: Manifest, state: State,
         declaredCredentials: List<String>,
         presentCredentials: Set<String>,
-        probeStatus: String?, quarantined: Boolean = false
+        probeStatus: String?, quarantined: Boolean = false,
+        probeAgeS: Long? = null
     ): Pair<String, Boolean> {
         val (health, _) = healthVerdict(
             m, state, declaredCredentials,
@@ -394,7 +395,10 @@ object Connectors {
             return "NOT_CONNECTED" to false
         if (quarantined) return "QUARANTINED" to false
         return when (probeStatus?.lowercase()) {
-            "ok" -> "CONNECTED" to true
+            "ok" -> if (probeAgeS != null &&
+                probeAgeS > 24 * 3600)
+                "STALE_PROBE" to true
+            else "CONNECTED" to true
             "auth_error" -> "NOT_CONNECTED" to true
             else -> "DEGRADED" to true
         }

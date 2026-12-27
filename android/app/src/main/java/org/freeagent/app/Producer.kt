@@ -111,6 +111,17 @@ object Producer {
         return problems
     }
 
+    /** 1.0.85 produce_track tool mirror: the tool
+     *  Lille calls on host/external compute; plan
+     *  validated on phone first, gate fail = repair
+     *  and re-render, never present a failed take. */
+    val PRODUCE_TOOL = "produce_track"
+    fun produceToolReady(
+        bpm: Int, swing: Double, sections: Int,
+        chords: Int
+    ): Boolean = validateEnginePlan(
+        bpm, swing, sections, chords).isEmpty()
+
     fun provenanceLabel(
         sourceMaterial: String, lilleDid: String
     ): String =

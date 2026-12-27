@@ -239,6 +239,21 @@ object PrivateMode {
         return passed to (passed == PROOF_STEPS.size)
     }
 
+    /** 1.0.85 mirror: a pass observed over 30 days
+     *  ago (or undated) is stale, not current proof. */
+    fun proofChecklistFresh(
+        observations: Map<String, Boolean>,
+        observedAtS: Map<String, Long>,
+        nowS: Long
+    ): Pair<Int, Boolean> {
+        val passed = PROOF_STEPS.count {
+            observations[it] == true &&
+                observedAtS[it]?.let { at ->
+                    nowS - at <= 30L * 24 * 3600
+                } == true }
+        return passed to (passed == PROOF_STEPS.size)
+    }
+
     fun statusLine(ramGb: Int, freeBytes: Long): String {
         val names = offered(ramGb, freeBytes)
             .joinToString(", ") {

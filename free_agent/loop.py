@@ -4756,9 +4756,31 @@ def carried_table(state):
         rows = [ln.rstrip() for ln in content.splitlines()
                 if ln.strip().startswith("|")
                 and ln.strip().endswith("|")]
-        if len(rows) >= 2:
+        if verified_table(rows):
             return "\n".join(rows)
     return ""
+
+
+def verified_table(rows):
+    """1.0.85 table-append verification: a carried
+    table must be a real markdown table — header,
+    dash separator, at least one data row, every
+    row the same column count. Pipe-decorated prose
+    or a header alone is never appended as a table."""
+    if len(rows) < 3:
+        return False
+    def cols(ln):
+        return [c.strip() for c in
+                ln.strip().strip("|").split("|")]
+    head = cols(rows[0])
+    if not head or any(not c for c in head):
+        return False
+    sep = cols(rows[1])
+    if len(sep) != len(head) or not all(
+            re.fullmatch(r":?-{3,}:?", c) for c in sep):
+        return False
+    return all(len(cols(r)) == len(head)
+               and any(cols(r)) for r in rows[2:])
 
 
 def _format_claim_defect(state, summary):
@@ -14079,7 +14101,7 @@ class TaskLoop:
         # table lives in the produced file — append the
         # file's exact table so the user receives it.
         tbl = carried_table(state)
-        if tbl and tbl.splitlines()[0] not in summary:
+        if tbl and tbl not in summary:
             return None, summary.rstrip() + "\n\n" + tbl, None
         return None, None, None
 

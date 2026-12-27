@@ -17,7 +17,8 @@ by plain code here, never by asking the model to behave.
   against sandbox state before accepting them.
 """
 import json, os
-from . import browsertools, gittools, mailtools, sandbox, videotools
+from . import (browsertools, gittools, mailtools,
+               producer_engine, sandbox, videotools)
 from .tools import search_tool
 
 _RUNTIME_CONTEXT = {}
@@ -251,6 +252,14 @@ TOOL_SCHEMAS = [
         "description": "Run ffprobe on an existing video file and return the VIDEO_OK/VIDEO_FAIL evidence line (duration, resolution, video/audio codecs, bytes).",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "produce_track",
+        "description": "Produce an instrumental track solely by Lille (Tra-ap producer mode): you choose the plan (bpm, key/chords, swing, sections, drum steps), her deterministic engine synthesises every sound from scratch — no samples, no other AI — mixes/masters to measured loudness and runs the producer judgement gate. Pass plan (object) or plan_file (JSON in sandbox); out is the WAV path (MP3 encoded beside it when ffmpeg exists). Returns PRODUCE_OK with provenance+measurements, or PRODUCE_GATE_FAIL with named problems — repair the plan and re-render, never present a failed take.",
+        "parameters": {"type": "object", "properties": {
+            "plan": {"type": "object", "description": "Plan: bpm, swing, seed, chords, sections, kick/snare/chop steps"},
+            "plan_file": {"type": "string", "description": "Sandbox-relative JSON plan file"},
+            "out": {"type": "string", "description": "Output WAV path in sandbox"}},
+            "required": []}}},
     {"type": "function", "function": {
         "name": "browser_open",
         "description": "Open a URL in Lille's persistent browser (sessions survive between runs). Only domains the task/spec authorises (Browser domains) may be opened. Returns the page's visible text + an element list with refs for browser_click/browser_type. If the result starts with CHALLENGE, the page is a human-only wall (CAPTCHA/code/phone): STOP and finish, naming the wall — never try to solve or bypass it.",
@@ -507,6 +516,11 @@ def args_summary(name, args):
     if name == "assemble_video":
         return (f"scenes={len(args.get('scenes', []) or [])} "
                 f"out={args.get('out')!r}")
+    if name == "produce_track":
+        plan = args.get("plan") or {}
+        return (f"out={args.get('out')!r} "
+                f"plan_file={args.get('plan_file')!r} "
+                f"plan_keys={sorted(plan) if isinstance(plan, dict) else 'str'}")
     if name == "render_card":
         return f"out={args.get('out')!r} title={str(args.get('title', ''))[:40]!r}"
     if name == "browser_type":
@@ -864,6 +878,14 @@ def _h_assemble_video(task_dir, args):
 
 def _h_verify_video(task_dir, args):
     return videotools.verify_video(task_dir, args)
+
+def _h_produce_track(task_dir, args):
+    try:
+        return producer_engine.produce(task_dir, args)
+    except (ValueError, KeyError, TypeError) as e:
+        # Invalid plan is a named gate failure the
+        # model repairs — never a crash, never a take.
+        return f"PRODUCE_GATE_FAIL plan invalid: {e}"
 
 def _h_browser_open(task_dir, args):
     return browsertools.h_browser_open(task_dir, args)
@@ -1223,6 +1245,7 @@ HANDLERS = {
     "narrate": _h_narrate,
     "assemble_video": _h_assemble_video,
     "verify_video": _h_verify_video,
+    "produce_track": _h_produce_track,
     "browser_open": _h_browser_open,
     "browser_read": _h_browser_read,
     "browser_click": _h_browser_click,

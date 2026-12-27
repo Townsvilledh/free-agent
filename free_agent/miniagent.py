@@ -644,7 +644,15 @@ PROOF_STEPS = (
 )
 
 
-def proof_checklist(observations=None):
+# 1.0.85: a phone observation expires. A pass
+# observed over 30 days ago (or undated when a
+# timestamp was supplied) is stale evidence, not
+# current proof — same dated-figure law as scout.
+PROOF_FRESH_S = 30 * 24 * 3600
+
+
+def proof_checklist(observations=None, now=None,
+                    observed_at=None):
     """The phone-verdict checklist. observations:
     {step_id: True/False} as observed on the device.
     Unobserved = not_run, never pass. The on-device
@@ -655,6 +663,13 @@ def proof_checklist(observations=None):
         state = ("pass" if obs.get(step_id) is True
                  else "fail" if obs.get(step_id) is False
                  else "not_run")
+        if state == "pass" and observed_at is not None:
+            import time as _time
+            at = observed_at.get(step_id)
+            if not isinstance(at, (int, float)) or \
+                    (now or _time.time()) - at \
+                    > PROOF_FRESH_S:
+                state = "stale"
         rows.append({"step": step_id, "check": what,
                      "evidence_needed": evidence,
                      "state": state})
