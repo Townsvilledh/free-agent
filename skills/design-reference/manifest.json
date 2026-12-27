@@ -1,0 +1,12 @@
+{
+  "name": "design-reference",
+  "licence": "own-work",
+  "triggers": [
+    "design reference",
+    "design.md",
+    "design spec",
+    "reference library",
+    "screenshot compare"
+  ],
+  "version": "1.0.0"
+}

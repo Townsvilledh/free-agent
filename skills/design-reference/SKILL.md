@@ -1,0 +1,5 @@
+# design-reference
+
+References are described, never bulk-imported. Each reference in the library is one design.md-style spec written in your own words: purpose, layout grid, type scale, colour roles, spacing rhythm, motion timings, component states, licence field, and source link. A reference without a licence field does not enter the library; paid or pro-gated material is reference-only and marked so, and web component libraries never ship inside the native Android app.
+
+Build from the spec, not from copied assets: native components on Android, plain web surfaces on host, real brand assets only. Before calling a screen done, run the screenshot-compare checklist on a small phone: first screen carries the whole offer, no horizontal scroll, tap targets reachable one-handed, text legible at arm's length, empty/loading/error states present, motion short and purposeful. Compare against the spec field by field and list every deviation plainly; a deviation is either fixed or recorded as a deliberate decision with its reason. Quality comes from the quality of examples studied — curate few strong references deeply rather than importing many weakly.

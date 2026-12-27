@@ -1,0 +1,12 @@
+{
+  "name": "solana-audit-patterns",
+  "licence": "own-work",
+  "triggers": [
+    "solana audit",
+    "anchor audit",
+    "solana program",
+    "pda",
+    "signer check"
+  ],
+  "version": "1.0.0"
+}

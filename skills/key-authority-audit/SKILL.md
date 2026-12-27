@@ -1,0 +1,5 @@
+# key-authority-audit
+
+Map who can do what before trusting any system that holds value. List every authority: upgrade, mint, freeze, pause, treasury, admin, oracle setter, fee collector. For each one record the controlling key or multisig, its threshold, where the key lives, and what a single compromised key could do alone. One hot key holding upgrade plus treasury authority is a critical finding on its own, however clean the code is.
+
+Defensive order of work: inventory from primary sources (program data, contract state, deployment records), never from marketing pages. Separate powers so no single key can both change the rules and move the funds. Prefer multisig with a threshold above one, timelocks on rule changes, and a public record of authority changes. Disclosure: a dangerous concentration found in someone else's system is disclosed privately to its owners first, with the map as evidence and a reasonable window, never announced for effect. For Lille's own wallet-adjacent work the same map is kept current, and any new authority added without a map entry fails review. Never ask for, hold or move another party's keys.

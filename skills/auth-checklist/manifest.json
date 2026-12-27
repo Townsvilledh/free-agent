@@ -1,0 +1,12 @@
+{
+  "name": "auth-checklist",
+  "licence": "own-work",
+  "triggers": [
+    "jwt",
+    "kid header",
+    "auth checklist",
+    "path encoding",
+    "token verification"
+  ],
+  "version": "1.0.0"
+}

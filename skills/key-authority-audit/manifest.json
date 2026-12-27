@@ -1,0 +1,12 @@
+{
+  "name": "key-authority-audit",
+  "licence": "own-work",
+  "triggers": [
+    "key authority",
+    "authority map",
+    "single key",
+    "upgrade authority",
+    "multisig audit"
+  ],
+  "version": "1.0.0"
+}

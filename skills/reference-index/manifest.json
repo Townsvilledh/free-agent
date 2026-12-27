@@ -1,0 +1,11 @@
+{
+  "name": "reference-index",
+  "licence": "own-work",
+  "triggers": [
+    "reference index",
+    "primary docs",
+    "cite sources",
+    "documentation index"
+  ],
+  "version": "1.0.0"
+}

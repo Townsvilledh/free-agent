@@ -1,0 +1,5 @@
+# reference-index
+
+Cite primary documents, never copies of copies. The index holds, per topic: the primary source (official docs, specification, audit report, source code), its publisher, the version or date read, the licence or terms, and one line in your own words on what it settles. Developer references belong here the same way: language books, chain documentation, opcode and ABI references, playgrounds for authorised experimentation.
+
+Rules: a claim about behaviour traces to the primary source that governs it — the specification or the code — not to a blog summary, a frontend string or memory. When sources disagree, the governing one wins and the disagreement is recorded. Figures carry their date and version; a stale figure is labelled stale, never presented as current. Links are checked when used, dead links are replaced from the publisher, and nothing is copied beyond short attributed quotation where the licence allows. The index is a finding aid: it tells the next reader exactly where the truth lives and how fresh the reading is.

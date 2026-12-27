@@ -1,0 +1,13 @@
+{
+  "name": "security-curriculum",
+  "licence": "own-work",
+  "triggers": [
+    "security curriculum",
+    "learn security",
+    "portswigger",
+    "owasp",
+    "gandalf",
+    "security study plan"
+  ],
+  "version": "1.0.0"
+}

@@ -1,4 +1,4 @@
-"""File-type classifier (1.0.76, inventory R15) — own-written
+"""File-type classifier (1.0.76, extended 1.0.83, inventory R15) — own-written
 magic-byte identification, mirroring FileTypeSense.kt.
 
 Never trust an extension: type comes from content. A mismatch
@@ -34,6 +34,10 @@ _MAGIC = [
     (b"fLaC", "flac", "audio"),
     (b"\x00\x00\x00", "mp4-family", "video"),  # ftyp refined below
     (b"SQLite format 3\x00", "sqlite", "database"),
+    (b"\x00asm", "wasm", "executable"),
+    (b"dex\n", "dex", "executable"),
+    (b"\xca\xfe\xba\xbe", "java-class", "executable"),
+    (b"\x28\xb5\x2f\xfd", "zstd", "archive"),
 ]
 _EXT_TYPE = {
     "png": "png", "jpg": "jpeg", "jpeg": "jpeg", "gif": "gif",
@@ -44,7 +48,10 @@ _EXT_TYPE = {
     "ogg": "ogg", "flac": "flac", "wav": "wav", "mp4": "mp4-family",
     "mov": "mp4-family", "m4a": "mp4-family", "db": "sqlite",
     "sqlite": "sqlite", "exe": "pe-executable", "dll": "pe-executable",
-    "so": "elf", "bin": "elf",
+    "so": "elf", "bin": "elf", "wasm": "wasm",
+    "dex": "dex", "class": "java-class", "zst": "zstd",
+    "tar": "tar", "avif": "avif", "heic": "heic",
+    "heif": "heic",
 }
 _TEXT_EXTS = {"txt", "md", "csv", "json", "xml", "yaml", "yml",
               "log", "py", "kt", "js", "html", "css", "sh"}
@@ -55,7 +62,14 @@ def sniff(data: bytes):
     if not data:
         return ("empty", "empty")
     if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"avif", b"avis"):
+            return ("avif", "image")
+        if brand in (b"heic", b"heix", b"mif1", b"msf1"):
+            return ("heic", "image")
         return ("mp4-family", "video")
+    if len(data) > 262 and data[257:262] == b"ustar":
+        return ("tar", "archive")
     if data[:4] == b"RIFF" and len(data) >= 12:
         tag = data[8:12]
         if tag == b"WEBP":
@@ -83,9 +97,16 @@ def classify(name: str, data: bytes) -> dict:
     claimed = _EXT_TYPE.get(ext, "text" if ext in _TEXT_EXTS else None)
     mismatch = bool(claimed and typ not in ("unknown", "empty")
                     and claimed != typ)
-    quarantine = mismatch or fam == "executable"
+    polyglot = (fam not in ("archive", "executable", "unknown",
+                            "empty")
+                and (b"PK\x03\x04" in data[8:]
+                     or b"\x7fELF" in data[8:]))
+    quarantine = mismatch or fam == "executable" or polyglot
     if fam == "executable":
         reason = f"content is an executable ({typ}); quarantined, never opened as {ext or 'a document'}"
+    elif polyglot:
+        reason = (f"content is {typ} with an embedded archive/"
+                  "executable signature (polyglot); quarantined")
     elif mismatch:
         reason = f"extension claims {claimed} but content is {typ}; quarantined"
     elif typ == "unknown":
@@ -94,6 +115,7 @@ def classify(name: str, data: bytes) -> dict:
         reason = f"content verified as {typ}"
     return {"name": name, "type": typ, "family": fam,
             "claimed": claimed, "mismatch": mismatch,
+            "polyglot": polyglot,
             "quarantine": quarantine, "reason": reason}
 
 def scan_archive(data: bytes) -> dict:
