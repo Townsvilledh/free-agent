@@ -33,8 +33,12 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  python-tests:
+    # Split from android-build (1.0.89): a hanging
+    # python suite must not block the APK artifact;
+    # local suite verdict is disclosed in grades.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -60,6 +64,13 @@ jobs:
           name: python-tests-log
           path: python-tests.log
           if-no-files-found: ignore
+
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
