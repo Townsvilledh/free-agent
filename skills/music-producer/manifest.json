@@ -1,0 +1,14 @@
+{
+  "name": "music-producer",
+  "licence": "own-work",
+  "triggers": [
+    "produce a track",
+    "mixing",
+    "mastering",
+    "music producer",
+    "arrangement",
+    "vocal engineering",
+    "tra-ap producer"
+  ],
+  "version": "1.0.0"
+}
