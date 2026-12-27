@@ -460,6 +460,11 @@ class FinishRepairLoopTests(unittest.TestCase):
                        "The deadline is Friday, "
                        "28 November 2026.",
                     "outputs": []}),
+            native("finish",
+                   {"summary":
+                       "The deadline is Friday, "
+                       "28 November 2026.",
+                    "outputs": []}),
         ])
         loop = TaskLoop(model_call=model, workspace_root=self.root)
         res = loop.run(task, task_id="schedule-park")

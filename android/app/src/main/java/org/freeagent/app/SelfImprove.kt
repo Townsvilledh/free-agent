@@ -452,6 +452,45 @@ object SelfImprove {
         return true
     }
 
+    /** Slice D loop wiring (1.0.88), mirrors
+     *  selfimprove.harness_cycle: a lesson a finished
+     *  task wrote becomes a prompt-note proposal, gated
+     *  + held-out probed before adoption; bounds
+     *  unchanged, advisory never auto-adopts. Returns
+     *  true when a proposal was judged. */
+    fun harnessCycle(state: JSONObject, lessonText: String,
+        evidenceSteps: List<Int>, at: Long = 0): Boolean {
+        val text = lessonText.trim()
+        if (text.isEmpty() || evidenceSteps.isEmpty())
+            return false
+        val comps = state.optJSONObject("components")
+        if (comps != null &&
+            text in comps.optString("prompt-note"))
+            return false
+        val p = proposeHarnessEdit("prompt-note", text,
+            evidenceSteps, at = at)
+        applyHarnessEdit(state, p, at = at)
+        return true
+    }
+
+    /** Adopted components for the prompt snapshot;
+     *  empty until an edit passes gate + probe. */
+    fun harnessBlock(state: JSONObject?): String {
+        val comps = state?.optJSONObject("components")
+            ?: return ""
+        val lines = mutableListOf<String>()
+        for (name in EDITABLE_COMPONENTS) {
+            val v = comps.optString(name)
+            if (v.isNotEmpty()) lines.add("- [$name] $v")
+        }
+        if (lines.isEmpty()) return ""
+        return "Harness notes adopted through your own " +
+            "gate + held-out probe (harness v" +
+            state.optInt("version", 1) + "; guardrails, " +
+            "safety, gate and money rules are never " +
+            "self-edited):\n" + lines.joinToString("\n")
+    }
+
     fun harnessDescription(): String =
         "How my harness improves: execution results become " +
         "proposals to tune a prompt note, memory note, tool " +

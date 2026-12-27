@@ -4162,6 +4162,18 @@ def _summary_table_grounding_defect(state, summary,
                     # negated-but-listed (mapped only).
                     if True:
                         for tok in _proper_tokens(cell):
+                            # 1.0.88 summary-b: a cell-initial
+                            # capitalised verb is sentence
+                            # case, not a name claim
+                            # ("Requires identity
+                            # verification (KYC)" vs source
+                            # "must complete identity
+                            # verification"). Judge it only
+                            # if it recurs capitalised
+                            # mid-cell.
+                            if cell.startswith(tok + " ") \
+                                    and cell.count(tok) == 1:
+                                continue
                             # A capitalised generic word
                             # whose lowercase form the
                             # source itself uses ("Server
@@ -4867,7 +4879,9 @@ def finish_consistency(state, summary):
             _step_result_full(st)
             for st in state.get("steps") or [])
         held = obs + "\n" + steps_obs
-        if "Title:" in held and "HEADING:" not in held:
+        if "Title:" in held and (
+                "HEADING:" not in held
+                or "HEADING: none" in held):
             return ("your summary claims a main heading, "
                     "but the page you opened showed no "
                     "HEADING line — only its Title. State "
@@ -12890,10 +12904,20 @@ class TaskLoop:
         if not self.lessons_path:
             return ""
         try:
-            return lessons_mod.LessonStore(
+            block = lessons_mod.LessonStore(
                 self.lessons_path).snapshot_block()
         except Exception:
-            return ""
+            block = ""
+        # Slice D wiring (1.0.88): adopted harness
+        # components ride the same frozen snapshot.
+        try:
+            from . import selfimprove
+            hblock = selfimprove.harness_block(
+                self.lessons_path)
+        except Exception:
+            hblock = ""
+        return "\n\n".join(
+            b for b in (block, hblock) if b)
 
     def _reflect_outcome(self, state, result, summary=""):
         """The post-task reflection pass: write a lesson per
@@ -12909,11 +12933,22 @@ class TaskLoop:
             else:
                 status, summary_text = result.status, result.summary
             store = lessons_mod.LessonStore(self.lessons_path)
-            lessons_mod.reflect(
+            outcome = lessons_mod.reflect(
                 store, state["task_id"], state["task_text"],
                 [vars(s) for s in state["steps"]], status,
                 summary_text,
                 route_events=list(state.get("route_events", [])))
+            # Slice D wiring (1.0.88): lessons this task
+            # wrote become harness proposals, gated +
+            # held-out probed before any adoption; a
+            # refusal journals, bounds never weaken.
+            written = set(outcome.get("written") or [])
+            if written:
+                from . import selfimprove
+                fresh = [l for l in store.active()
+                         if l.get("id") in written]
+                selfimprove.harness_cycle(
+                    self.lessons_path, fresh)
         except Exception:
             pass
 
@@ -14076,7 +14111,8 @@ class TaskLoop:
             sig = contra_msg[:160]
             sigs = state.setdefault(
                 "consistency_bounce_sigs", [])
-            if count_offence and sig in sigs:
+            if count_offence and sig in sigs and \
+                    state.get("consistency_bounces", 0) >= 2:
                 return None, None, (
                     "the finish still contradicts this "
                     "run's own steps after its bounce: "

@@ -405,6 +405,19 @@ class AgentMemory(private val io: TextIO) {
         )
     }
 
+    /** Slice D harness state (1.0.88): adopted
+     *  components + journal, same document as lessons
+     *  so it rides backup and the frozen snapshot. */
+    fun harnessState(): JSONObject =
+        load().optJSONObject("harness")
+            ?: SelfImprove.newHarnessState()
+
+    fun putHarnessState(state: JSONObject) {
+        val doc = load()
+        doc.put("harness", state)
+        save(doc)
+    }
+
     // ---------- snapshot ----------
 
     /**
@@ -449,6 +462,12 @@ class AgentMemory(private val io: TextIO) {
                 if (status.isNotEmpty()) out.append("|").append(status)
                 out.append("] ").append(text)
             }
+        }
+        val harness = SelfImprove.harnessBlock(
+            doc.optJSONObject("harness"))
+        if (harness.isNotEmpty()) {
+            any = true
+            out.append("\n").append(harness)
         }
         if (!any) {
             out.append("\n").append(EMPTY_SNAPSHOT_LINE)

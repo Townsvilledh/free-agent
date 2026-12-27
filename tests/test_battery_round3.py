@@ -95,7 +95,10 @@ class ConsistencyTests(unittest.TestCase):
         self.assertIn("contradict", rejected[0].result_summary)
 
     def test_second_contradictory_finish_parks(self):
+        # 1.0.88: bounded repair — same offence bounces
+        # twice, third identical finish parks.
         loop = TaskLoop(model_call=ScriptedModel([
+            native("finish", {"summary": NUMBERS_BAD, "outputs": []}),
             native("finish", {"summary": NUMBERS_BAD, "outputs": []}),
             native("finish", {"summary": NUMBERS_BAD, "outputs": []}),
             native("finish", {"summary": NUMBERS_GOOD, "outputs": []}),

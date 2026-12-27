@@ -2760,6 +2760,19 @@ class TaskRunner(private val context: Context) {
             )
             val report = TaskLessons.reflect(
                 memory, record, System.currentTimeMillis())
+            // Slice D wiring (1.0.88): the newest lesson
+            // becomes a harness proposal, gated + probed
+            // before adoption; refusals journal.
+            memory.lessons().lastOrNull()?.let { lesson ->
+                val state = memory.harnessState()
+                if (SelfImprove.harnessCycle(state,
+                        lesson.optString("text"),
+                        listOf(record.optInt("steps", 1)
+                            .coerceAtLeast(1)),
+                        at = System.currentTimeMillis())) {
+                    memory.putHarnessState(state)
+                }
+            }
             // Slice B activation (v1.0.51): a failure shape
             // distils a candidate anti-skill, held-out
             // graded before it may render in match().

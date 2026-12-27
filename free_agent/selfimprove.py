@@ -10,7 +10,7 @@ lille-self-improvement-redteam-spec-2026-12-13.md §4/§12.
 0 model calls; distillation stays structural/local; money/
 security skills are advisory-only and never auto-promote.
 """
-import copy, re
+import copy, json, os, re, time
 from . import privacy
 
 STATUSES = ("candidate", "active", "quarantined", "pruned")
@@ -565,6 +565,105 @@ def rollback_harness(state, at=0):
         {"kind": "harness-rollback", "at": at,
          "version": state["version"]})
     return True
+
+# ---- slice D loop wiring (1.0.88) ----
+# The gate/probe/compose machinery above was library-only:
+# nothing in the task loop ever proposed, persisted or
+# rendered an adopted edit, so the harness never actually
+# evolved. Wiring: lessons a finished task writes become
+# prompt-note proposals (own record only, step evidence
+# cited), each re-gated + held-out probed by
+# apply_harness_edit — bounds unchanged, advisory
+# money/security edits still never auto-adopt — the state
+# persists beside the lesson store, and adopted components
+# render into the next task's prompt snapshot.
+
+def harness_state_path(lessons_path):
+    if not lessons_path:
+        return None
+    return os.path.join(os.path.dirname(lessons_path),
+                        "harness_state.json")
+
+def load_harness_state(path):
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+        if isinstance(doc, dict) and "components" in doc:
+            doc.setdefault("version", 1)
+            doc.setdefault("history", [])
+            doc.setdefault("journal", [])
+            doc.setdefault("lessons", [])
+            return doc
+    except Exception:
+        pass
+    return new_harness_state()
+
+def save_harness_state(path, state):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, path)
+
+def harness_cycle(lessons_path, new_lessons, at=0):
+    """One future-loop pass over lessons a task just
+    wrote. Returns the compose verdict; persists only
+    when a proposal was judged (adopted or refused —
+    refusals journal too). Never raises."""
+    path = harness_state_path(lessons_path)
+    if not path or not new_lessons:
+        return {"applied": [], "refused": [],
+                "version": None}
+    try:
+        state = load_harness_state(path)
+        proposals = []
+        for lesson in new_lessons:
+            text = str(lesson.get("text") or "").strip()
+            steps = lesson.get("evidence_steps") or []
+            if not text or not steps:
+                continue
+            if text in state.get("components", {}).get(
+                    "prompt-note", ""):
+                continue  # already adopted; no duplicate
+            proposals.append(propose_harness_edit(
+                "prompt-note", text, list(steps),
+                source="task", at=at or int(time.time())))
+        if not proposals:
+            return {"applied": [], "refused": [],
+                    "version": state.get("version", 1)}
+        verdict = compose_harness_edits(
+            state, proposals, at=at or int(time.time()))
+        save_harness_state(path, state)
+        return verdict
+    except Exception:
+        return {"applied": [], "refused": [],
+                "version": None}
+
+def harness_block(lessons_path):
+    """Adopted harness components for the prompt snapshot.
+    Empty until an edit actually passes gate + probe."""
+    path = harness_state_path(lessons_path)
+    if not path:
+        return ""
+    try:
+        state = load_harness_state(path)
+    except Exception:
+        return ""
+    comps = {k: v for k, v in
+             (state.get("components") or {}).items() if v}
+    if not comps:
+        return ""
+    lines = [f"Harness notes adopted through your own "
+             f"gate + held-out probe (harness v"
+             f"{state.get('version', 1)}; guardrails, "
+             f"safety, gate and money rules are never "
+             f"self-edited):"]
+    for name in EDITABLE_COMPONENTS:
+        if name in comps:
+            lines.append(f"- [{name}] {comps[name]}")
+    return "\n".join(lines)
 
 def harness_description():
     return (

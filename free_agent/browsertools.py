@@ -468,6 +468,10 @@ def _fmt_window(state, header, needle):
            f"Title: {state.get('title', '')}"]
     if state.get("heading"):
         out.append(f"HEADING: {state['heading']}")
+    else:
+        out.append("HEADING: none — this page shows no "
+                   "main heading; the Title above is its "
+                   "title, not a heading")
     full = state.get("text") or ""
     # (v1.0.61, round-46 browser-a/multitask-d) A
     # repeated read of the same needle ADVANCES to
@@ -539,6 +543,10 @@ def _fmt_state(state, header):
            f"Title: {state.get('title', '')}"]
     if state.get("heading"):
         out.append(f"HEADING: {state['heading']}")
+    else:
+        out.append("HEADING: none — this page shows no "
+                   "main heading; the Title above is its "
+                   "title, not a heading")
     full = state.get("text") or ""
     struct = _json_structure_line(full)
     if struct:
@@ -881,6 +889,10 @@ def _direct_fetch(url, timeout=20, max_bytes=2_000_000):
         out.append(f"Title: {title}")
     if heading:
         out.append(f"HEADING: {heading}")
+    elif is_html:
+        out.append("HEADING: none — this page shows no "
+                   "main heading; the Title above is its "
+                   "title, not a heading")
     struct = _json_structure_line(text)
     if struct:
         out.append(struct)
@@ -970,6 +982,10 @@ def _cached_observation(url):
         out.append(f"Title: {held['title']}")
     if held.get("heading"):
         out.append(f"HEADING: {held['heading']}")
+    else:
+        out.append("HEADING: none — this page shows no "
+                   "main heading; the Title above is its "
+                   "title, not a heading")
     text = held["text"]
     out.append(_completeness_line(text) + "\n"
                + text[:MAX_TEXT_CHARS])

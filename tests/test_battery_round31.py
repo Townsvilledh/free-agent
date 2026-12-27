@@ -78,9 +78,16 @@ class BounceRecovery(unittest.TestCase):
         # First offence bounces.
         r1 = lp._check_finish(st, {"summary": "0 gives 99."})
         self.assertIsNotNone(r1[0])
-        # Same offence again parks.
+        # Same offence again earns one more bounded
+        # repair bounce (1.0.88 planning-a: verbatim
+        # repeat parked after a single bounce); the
+        # third identical offence parks — a contradicted
+        # finish still never lands.
         r2 = lp._check_finish(st, {"summary": "0 gives 99."})
-        self.assertIsNotNone(r2[2])
+        self.assertIsNotNone(r2[0])
+        self.assertIsNone(r2[2])
+        r2b = lp._check_finish(st, {"summary": "0 gives 99."})
+        self.assertIsNotNone(r2b[2])
         # A different offence earns its own bounce.
         st2 = dict(st)
         st2["consistency_bounces"] = 1
@@ -159,8 +166,8 @@ class LightweightGuards(unittest.TestCase):
         self.assertIn("minifyEnabled true", gradle)
         self.assertIn("shrinkResources true", gradle)
         self.assertIn("verifyNoBundledModels", gradle)
-        self.assertIn('versionName "1.0.87"', gradle)
-        self.assertIn("versionCode 110", gradle)
+        self.assertIn('versionName "1.0.88"', gradle)
+        self.assertIn("versionCode 111", gradle)
 
     def test_no_bundled_model_weights(self):
         model_exts = {".gguf", ".ggml", ".onnx",
