@@ -86,6 +86,31 @@ object Producer {
         return problems
     }
 
+
+    /** Producer judgement gate mirror (27 Dec discard
+     *  lesson): generic = internal reject, reasons
+     *  named, before anything is presented. */
+    fun judgementGate(
+        bpm: Int, swing: Double,
+        snareSteps: Set<Int>, kickSteps: Set<Int>,
+        midsPct: Double, subPct: Double
+    ): List<String> {
+        val problems = mutableListOf<String>()
+        if (bpm !in 84..98) problems +=
+            "boom bap tempo outside 84-98 pocket"
+        if (swing !in 0.54..0.65) problems +=
+            "swing outside MPC pocket 54-65%"
+        if (!snareSteps.containsAll(setOf(4, 12)))
+            problems += "snare must land on beats 2 and 4"
+        if (kickSteps.intersect(snareSteps).isNotEmpty())
+            problems += "kick collides with snare"
+        if (midsPct < 6.0) problems +=
+            "hollow mids (v1 trash fault)"
+        if (subPct > 58.0) problems +=
+            "low end swamps mix"
+        return problems
+    }
+
     fun provenanceLabel(
         sourceMaterial: String, lilleDid: String
     ): String =

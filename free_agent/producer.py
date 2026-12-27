@@ -224,3 +224,13 @@ def provenance_label(source_material, lille_did,
                       sorted(measurements.items()))
                   + ".")
     return label
+
+
+# ---------- producer engine v2 (27 Dec 2026) ----------
+# Landed from the boom-bap proof after Ethuram's discard
+# of v1. Render/gate implementation lives in
+# producer_engine.py; re-exported here so the plan API
+# and the engine share one module surface.
+from .producer_engine import (  # noqa: E402,F401
+    DEFAULT_PLAN, produce, quality_gate, render,
+    validate_plan)

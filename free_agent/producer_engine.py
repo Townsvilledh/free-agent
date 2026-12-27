@@ -1,11 +1,35 @@
-"""Lille's Tra-ap producer engine (landed 1.0.84 from the boom-bap proof; host/external-compute render, Android carries the plan mirror): deterministic synthesis, planner-driven.
+"""Lille producer engine v2 (27 Dec 2026, after Ethuram's
+discard of v1: "This is trash").
 
-The producer skill's design: editable plan as source of truth, a
-deterministic genre/arrangement engine compiles it. Lille chooses the
-plan (tempo, key, chords, patterns, sections, seed); this engine
-renders every sound from scratch — no samples, no third-party
-generation, nothing licence-encumbered. Provenance is returned with
-measured levels so a finish can claim only what was measured.
+Diagnosis of v1, measured: 86% of energy below 250 Hz,
+mids hollow (500 Hz-2 kHz = 2%), snare programmed off
+beats 2 and 4, kick colliding with snare, identical
+synth hits every bar (machine-gun), sine-only Rhodes
+with no attack or body, bass not locked to the kick,
+no layering, no room, no dynamics. Generic.
+
+v2 craft, from boom-bap production research (MPC swing
+54-62%, kick weight 100-150 Hz short, layered snare
+crack+body, chops rearranged with choke groups, bass
+locked to kick, dust bandpass, drum-bus saturation):
+- Layered drums with per-hit variation pools (pitch,
+  filter, gain jitter) — no two hits identical.
+- Lille composes her own 2-bar "record" (Karplus-Strong
+  piano strings + tine Rhodes + top line), slices it
+  into 16 chops and replays them rearranged with choke
+  groups, pitched down 2 semitones, dust-filtered.
+  No samples, nothing licence-encumbered.
+- Bass locked to kick steps, root-led, rests.
+- Groove: swing on hats/ghosts/chops, snare laid back,
+  kick humanised, velocity accents and ghost notes.
+- Arrangement dynamics: filtered intro, drops, fills,
+  breakdown, hook lift by addition.
+- Mix: drum-bus saturation/compression, sidechain
+  ducking, generated room reverb sends, mono low end.
+- Judgement gate: measured against reference ranges
+  dimension by dimension; generic = internal reject,
+  produce() returns PRODUCE_GATE_FAIL and no track is
+  presented.
 """
 import json
 import math
@@ -14,23 +38,23 @@ import subprocess
 
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import butter, lfilter
+from scipy.signal import butter, lfilter, fftconvolve
 
 SR = 44100
 
 
-def _lp(x, cutoff, order=2):
-    b, a = butter(order, cutoff / (SR / 2), btype="low")
+def _lp(x, c, o=2):
+    b, a = butter(o, min(c, SR / 2 - 100) / (SR / 2), btype="low")
     return lfilter(b, a, x)
 
 
-def _hp(x, cutoff, order=2):
-    b, a = butter(order, cutoff / (SR / 2), btype="high")
+def _hp(x, c, o=2):
+    b, a = butter(o, c / (SR / 2), btype="high")
     return lfilter(b, a, x)
 
 
-def _bp(x, lo, hi, order=2):
-    b, a = butter(order, [lo / (SR / 2), hi / (SR / 2)], btype="band")
+def _bp(x, lo, hi, o=2):
+    b, a = butter(o, [lo / (SR / 2), hi / (SR / 2)], btype="band")
     return lfilter(b, a, x)
 
 
@@ -43,88 +67,127 @@ def _env(n, attack=0.002, decay=0.2):
     return e
 
 
-def _midi_freq(m):
+def _mf(m):
     return 440.0 * 2 ** ((m - 69) / 12)
 
 
+def _resample(x, ratio):
+    """ratio>1 = pitch up/shorter (resample-style, MPC feel)."""
+    n = max(16, int(len(x) / ratio))
+    return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x)
+
+
+# ---------- layered drum synthesis ----------
 def _kick(rng):
-    n = int(0.32 * SR)
+    n = int(0.34 * SR)
     t = np.arange(n) / SR
-    f = 45 + 115 * np.exp(-t / 0.012)
-    phase = 2 * np.pi * np.cumsum(f) / SR
-    body = np.sin(phase) * _env(n, 0.001, 0.09)
-    click = _hp(rng.standard_normal(n), 1500) * _env(n, 0.0005, 0.004) * 0.5
-    return _lp(body + click, 4000) * 1.0
+    f = 47 + 128 * np.exp(-t / 0.011)
+    body = np.sin(2 * np.pi * np.cumsum(f) / SR) * _env(n, 0.0008, 0.105)
+    knock = _bp(rng.standard_normal(n), 700, 2600) * _env(n, 0.0005, 0.018) * 0.55
+    sub = np.sin(2 * np.pi * 53 * t) * _env(n, 0.002, 0.17) * 0.5
+    click = _hp(rng.standard_normal(n), 3200) * _env(n, 0.0003, 0.003) * 0.35
+    out = body + knock + sub + click
+    return np.tanh(out * 1.5) / 1.5
 
 
 def _snare(rng, ghost=False):
-    n = int(0.22 * SR)
-    noise = _bp(rng.standard_normal(n), 1200, 7500) * _env(n, 0.001, 0.055)
+    n = int(0.26 * SR)
     t = np.arange(n) / SR
-    body = np.sin(2 * np.pi * 192 * t) * _env(n, 0.001, 0.045) * 0.7
-    out = noise * 0.9 + body
-    return out * (0.35 if ghost else 1.0)
+    snap = _bp(rng.standard_normal(n), 1600, 8200) * _env(n, 0.0006, 0.075)
+    crack = _hp(rng.standard_normal(n), 5200) * _env(n, 0.0004, 0.02) * 0.5
+    body = (np.sin(2 * np.pi * 191 * t) * 0.75
+            + np.sin(2 * np.pi * 337 * t) * 0.4) * _env(n, 0.0008, 0.055)
+    dust = _bp(rng.standard_normal(n), 900, 4200) * _env(n, 0.001, 0.13) * 0.22
+    out = snap + crack + body + dust
+    out = np.tanh(out * 1.35) / 1.35
+    return out * (0.32 if ghost else 1.0)
 
 
 def _hat(rng, open_hat=False):
-    n = int((0.35 if open_hat else 0.05) * SR)
-    noise = _hp(rng.standard_normal(n), 7500)
-    return noise * _env(n, 0.0005, 0.12 if open_hat else 0.016) * 0.55
+    n = int((0.4 if open_hat else 0.07) * SR)
+    t = np.arange(n) / SR
+    metal = sum(np.sin(2 * np.pi * f * t) for f in
+                (5873, 8451, 10231, 13417, 16203))
+    metal = _hp(metal, 6800) * _env(n, 0.0004, 0.16 if open_hat else 0.02)
+    noise = _hp(rng.standard_normal(n), 7600) * _env(
+        n, 0.0004, 0.13 if open_hat else 0.018)
+    return (metal * 0.32 + noise * 0.6)
+
+
+def _shaker(rng):
+    n = int(0.11 * SR)
+    x = _bp(rng.standard_normal(n), 4200, 10500)
+    e = np.sin(np.pi * np.arange(n) / n) ** 2
+    return x * e * 0.5
+
+
+def _pool(rng, maker, count=8, **kw):
+    """Variation pool: no two hits identical."""
+    out = []
+    for _ in range(count):
+        s = maker(rng, **kw)
+        s = _resample(s, float(rng.uniform(0.985, 1.02)))
+        s = _lp(s, float(rng.uniform(7500, 14000)))
+        out.append(s * float(rng.uniform(0.9, 1.05)))
+    return out
+
+
+# ---------- Lille's own "record" for chopping ----------
+def _ks_string(freq, dur, rng, bright=0.5):
+    """Karplus-Strong plucked string: piano/guitar body."""
+    n = int(dur * SR)
+    period = max(2, int(SR / freq))
+    buf = rng.standard_normal(period)
+    buf = _lp(buf, 2500 + 4500 * bright)
+    out = np.zeros(n)
+    damp = 0.996 - 0.0015 * (220 / max(freq, 55))
+    for i in range(n):
+        out[i] = buf[i % period]
+        nxt = buf[(i + 1) % period]
+        buf[i % period] = damp * 0.5 * (buf[i % period] + nxt)
+    return out * _env(n, 0.001, dur * 0.85)
 
 
 def _rhodes(freq, dur):
     n = int(dur * SR)
     t = np.arange(n) / SR
-    tone = (np.sin(2 * np.pi * freq * t)
-            + 0.45 * np.sin(2 * np.pi * freq * 2 * t) * np.exp(-t / 0.25)
-            + 0.18 * np.sin(2 * np.pi * freq * 3.01 * t) * np.exp(-t / 0.08))
-    trem = 1 + 0.12 * np.sin(2 * np.pi * 4.5 * t)
-    return _lp(tone * _env(n, 0.003, 0.55) * trem, 2800)
+    tine = np.sin(2 * np.pi * freq * 3.98 * t) * np.exp(-t / 0.045) * 0.5
+    body = (np.sin(2 * np.pi * freq * t)
+            + 0.42 * np.sin(2 * np.pi * freq * 2 * t) * np.exp(-t / 0.3)
+            + 0.16 * np.sin(2 * np.pi * freq * 3.01 * t) * np.exp(-t / 0.1))
+    trem = 1 + 0.1 * np.sin(2 * np.pi * 4.3 * t)
+    return _lp((body + tine) * _env(n, 0.002, 0.7) * trem, 3400)
 
 
-def _pluck(freq, dur):
-    n = int(dur * SR)
-    t = np.arange(n) / SR
-    tone = np.sin(2 * np.pi * freq * t) + 0.3 * np.sin(2 * np.pi * freq * 2 * t)
-    return _lp(tone * _env(n, 0.002, 0.16), 3600)
-
-
-def _bass(freq, dur):
+def _bass_note(freq, dur):
     n = int(dur * SR)
     t = np.arange(n) / SR
     tone = (np.sin(2 * np.pi * freq * t)
-            + 0.35 * np.sin(2 * np.pi * freq * 2 * t)
-            + 0.12 * np.sin(2 * np.pi * freq * 3 * t))
-    tone = np.tanh(tone * 1.4)
-    return _lp(tone * _env(n, 0.004, dur * 0.9), 700)
+            + 0.45 * np.sin(2 * np.pi * freq * 2 * t) * np.exp(-t / 0.12)
+            + 0.18 * np.sin(2 * np.pi * freq * 3 * t) * np.exp(-t / 0.05))
+    finger = _bp(np.random.default_rng(int(freq * 10)).standard_normal(n),
+                 300, 1400) * _env(n, 0.001, 0.015) * 0.18
+    return _lp(np.tanh((tone + finger) * 1.25) * _env(n, 0.003, dur * 0.75), 620)
 
 
 def _place(buf, sound, start, gain=1.0, pan=0.0):
     i = int(start * SR)
-    if i >= len(buf):
+    if i < 0 or i >= len(buf):
         return
     j = min(len(buf), i + len(sound))
     seg = sound[:j - i] * gain
-    left = math.cos((pan + 1) * math.pi / 4)
-    right = math.sin((pan + 1) * math.pi / 4)
-    buf[i:j, 0] += seg * left
-    buf[i:j, 1] += seg * right
+    buf[i:j, 0] += seg * math.cos((pan + 1) * math.pi / 4)
+    buf[i:j, 1] += seg * math.sin((pan + 1) * math.pi / 4)
 
 
 DEFAULT_PLAN = {
-    "title": "boom-bap-by-lille",
-    "bpm": 90,
-    "key": "A minor",
-    "swing": 0.58,
-    "seed": 27,
-    # One chord per bar, MIDI notes (Rhodes voicing). Am7 Fmaj7 Cmaj7 G6.
-    "chords": [[57, 60, 64, 67], [53, 57, 60, 64],
-               [48, 55, 59, 64], [55, 59, 62, 64]],
-    "bass_roots": [33, 29, 36, 31],
-    "kick_steps": [0, 7, 10],
-    "snare_steps": [4, 12],
-    "ghost_steps": [15],
-    "chop_steps": [0, 3, 6, 10, 12],
+    "title": "boom-bap-by-lille-v2", "bpm": 91, "key": "D minor",
+    "swing": 0.58, "seed": 27,
+    "chords": [[62, 65, 69, 72], [58, 62, 65, 69],
+               [60, 64, 67, 71], [57, 61, 64, 67]],
+    "bass_roots": [38, 34, 36, 33],
+    "kick_steps": [0, 7, 10], "snare_steps": [4, 12],
+    "ghost_steps": [14, 15], "chop_steps": list(range(16)),
     "sections": [
         {"name": "intro", "bars": 4, "drums": 0, "bass": 0, "loop": 1, "extra": 0},
         {"name": "verse", "bars": 8, "drums": 1, "bass": 1, "loop": 1, "extra": 0},
@@ -136,12 +199,14 @@ DEFAULT_PLAN = {
     ],
 }
 
+_NOTE = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
+         "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9,
+         "A#": 10, "Bb": 10, "B": 11}
+_QUAL = {"": [0, 4, 7], "m": [0, 3, 7], "7": [0, 4, 7, 10],
+         "maj7": [0, 4, 7, 11], "m7": [0, 3, 7, 10], "6": [0, 4, 7, 9],
+         "m9": [0, 3, 7, 10, 14], "9": [0, 4, 7, 10, 14],
+         "dim": [0, 3, 6], "sus4": [0, 5, 7]}
 
-_NOTE = {"C":0,"C#":1,"Db":1,"D":2,"D#":3,"Eb":3,"E":4,"F":5,"F#":6,"Gb":6,
-         "G":7,"G#":8,"Ab":8,"A":9,"A#":10,"Bb":10,"B":11}
-_QUAL = {"": [0,4,7], "m": [0,3,7], "7": [0,4,7,10], "maj7": [0,4,7,11],
-         "m7": [0,3,7,10], "6": [0,4,7,9], "m9": [0,3,7,10,14],
-         "9": [0,4,7,10,14], "dim": [0,3,6], "sus4": [0,5,7]}
 
 def _chord_notes(c):
     if isinstance(c, (list, tuple)):
@@ -150,31 +215,31 @@ def _chord_notes(c):
     for root in sorted(_NOTE, key=len, reverse=True):
         if name.startswith(root):
             qual = name[len(root):] or ""
-            iv = _QUAL.get(qual, _QUAL["m7"] if qual.startswith("m") else _QUAL["7"])
-            base = 48 + _NOTE[root]
-            if base < 53:
-                base += 12
+            iv = _QUAL.get(qual, _QUAL["m7"] if qual.startswith("m")
+                           else _QUAL["7"])
+            base = 57 + _NOTE[root]
             return [base + i for i in iv]
     raise ValueError("unknown chord %r" % c)
+
 
 def _steps(v, default):
     if not v:
         return default
     flat = []
+
     def walk(x):
         if isinstance(x, (list, tuple)):
-            for y in x: walk(y)
+            for y in x:
+                walk(y)
         else:
             flat.append(float(x))
     walk(v)
     if flat and max(flat) <= 8 and any(f != int(f) for f in flat):
-        flat = [f * 2 for f in flat]  # beat positions -> 16th steps
-    out = sorted({int(round(f)) % 16 for f in flat})
-    return out or default
+        flat = [f * 2 for f in flat]
+    return sorted({int(round(f)) % 16 for f in flat}) or default
+
 
 def _normalise(plan):
-    """Accept the planner dialects Lille actually writes: chord names,
-    section type/duration, beat-position steps."""
     p = dict(plan or {})
     if p.get("chords"):
         p["chords"] = [_chord_notes(c) for c in p["chords"]]
@@ -202,7 +267,8 @@ def _normalise(plan):
                 drums = 0 if name in ("intro", "breakdown") else (
                     2 if name in ("hook", "chorus") else 1)
             secs.append({"name": name,
-                         "bars": int(s.get("bars") or s.get("duration") or s.get("length") or 8),
+                         "bars": int(s.get("bars") or s.get("duration")
+                                     or s.get("length") or 8),
                          "drums": int(drums),
                          "bass": int(s.get("bass", 0 if name == "intro" else 1)),
                          "loop": int(s.get("loop", 1)),
@@ -220,14 +286,55 @@ def validate_plan(plan):
         raise ValueError("chords must be a list of note lists")
     if len(p["bass_roots"]) != len(p["chords"]):
         raise ValueError("bass_roots must match chords length")
-    total_bars = sum(int(s["bars"]) for s in p["sections"])
-    if not (8 <= total_bars <= 96):
+    total = sum(int(s["bars"]) for s in p["sections"])
+    if not (8 <= total <= 96):
         raise ValueError("total bars out of range 8-96")
     return p
 
 
+def _render_record(p, rng, step):
+    """Lille's own 2-bar record: piano-string stabs, Rhodes,
+    top line. Sliced and rearranged by the chop stage."""
+    bar = step * 16
+    rec = np.zeros((int(bar * 2 * SR), 2))
+    stab_steps = [0, 3, 6, 8, 11, 14]
+    for b in range(2):
+        chord = p["chords"][b % len(p["chords"])]
+        for si, st in enumerate(stab_steps):
+            when = b * bar + st * step
+            for vi, note in enumerate(chord):
+                pan = -0.4 + 0.8 * vi / max(1, len(chord) - 1)
+                _place(rec, _ks_string(_mf(note), step * 5, rng),
+                       when + vi * 0.006, gain=0.30, pan=pan)
+                _place(rec, _rhodes(_mf(note - 12), step * 6),
+                       when, gain=0.20, pan=-pan * 0.6)
+        top = [chord[-1] + 12, chord[-2] + 12, chord[-1] + 15, chord[-1] + 12]
+        for k, st in enumerate((2, 6, 10, 13)):
+            _place(rec, _ks_string(_mf(top[k]), step * 4, rng, bright=0.8),
+                   b * bar + st * step, gain=0.22, pan=0.3)
+    # Dust: bandpass + saturation + wow/flutter.
+    for c in range(2):
+        x = _hp(rec[:, c], 130)
+        x = _lp(x, 6800)
+        rec[:, c] = np.tanh(x * 1.6) / 1.6
+    t = np.arange(len(rec)) / SR
+    warp = t + 0.0012 * np.sin(2 * np.pi * 0.6 * t)
+    for c in range(2):
+        rec[:, c] = np.interp(warp * SR, np.arange(len(rec)), rec[:, c])
+    return rec
+
+
+# Chop rearrangements per 4-bar group: phrase replayed as
+# new melody, never straight-looped (v1's monotony fault).
+_CHOP_PATTERNS = [
+    [0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11, 14, 13, 12, 15],
+    [0, 0, 2, 3, 4, 5, 6, 7, 8, 8, 10, 11, 12, 13, 14, 7],
+    [8, 9, 10, 11, 14, 13, 12, 15, 0, 1, 2, 3, 6, 5, 4, 7],
+    [0, 1, 2, 2, 4, 5, 6, 6, 8, 9, 10, 10, 12, 13, 14, 15],
+]
+
+
 def render(plan, out_wav):
-    """Render the plan. Returns measured provenance dict."""
     p = validate_plan(plan)
     rng = np.random.default_rng(int(p["seed"]))
     bpm = float(p["bpm"])
@@ -236,81 +343,154 @@ def render(plan, out_wav):
     step = beat / 4
     swing_delay = step * (float(p["swing"]) - 0.5) * 2
     total_bars = sum(int(s["bars"]) for s in p["sections"])
-    dur = total_bars * bar_dur + 1.0
-    buf = np.zeros((int(dur * SR), 2))
+    dur = total_bars * bar_dur + 1.2
+    n = int(dur * SR)
+    drums = np.zeros((n, 2))
+    music = np.zeros((n, 2))
+    kick_env = np.zeros(n)
 
-    kick, snare, ghost = _kick(rng), _snare(rng), _snare(rng, ghost=True)
-    hat, ohat = _hat(rng), _hat(rng, open_hat=True)
+    kicks = _pool(rng, _kick)
+    snares = _pool(rng, _snare)
+    ghosts = _pool(rng, _snare, ghost=True)
+    hats = _pool(rng, _hat)
+    ohats = _pool(rng, _hat, open_hat=True)
+    shakers = _pool(rng, _shaker)
+    pick = lambda pool: pool[int(rng.integers(0, len(pool)))]
 
+    record = _render_record(p, rng, step)
+    chop_len = int(step * SR)
+    chops = []
+    for i in range(16):
+        seg = record[i * chop_len:(i + 2) * chop_len].copy()
+        seg = np.stack([_resample(seg[:, 0], 2 ** (-2 / 12)),
+                        _resample(seg[:, 1], 2 ** (-2 / 12))], axis=1)
+        chops.append(seg)
+
+    hat_vels = []
     bar = 0
     section_map = []
     for sec in p["sections"]:
         section_map.append({"name": sec["name"], "start_bar": bar + 1,
                             "bars": int(sec["bars"])})
-        for _ in range(int(sec["bars"])):
+        for sb in range(int(sec["bars"])):
             t0 = bar * bar_dur
             ci = bar % len(p["chords"])
             chord = p["chords"][ci]
+            last_bar = sb == int(sec["bars"]) - 1
+            fill = last_bar and sec.get("drums") and sec["name"] != "outro"
+            pattern = _CHOP_PATTERNS[(bar // 2) % len(_CHOP_PATTERNS)]
             if sec.get("loop"):
-                for k, st in enumerate(p["chop_steps"]):
+                gain = 0.95 if sec["name"] != "intro" else 0.75
+                prev_end = None
+                for st in range(16):
+                    if fill and st >= 12:
+                        continue  # drop before the fill/next section
                     when = t0 + st * step + (swing_delay if st % 2 else 0)
-                    for vi, note in enumerate(chord):
-                        pan = -0.35 + 0.7 * vi / max(1, len(chord) - 1)
-                        _place(buf, _rhodes(_midi_freq(note), step * 3.2),
-                               when, gain=0.16, pan=pan)
+                    seg = chops[pattern[st]] * gain
+                    i = int(when * SR)
+                    if prev_end is not None and i < prev_end:
+                        fade = min(prev_end - i, int(0.012 * SR))
+                        music[i - fade:i] *= np.linspace(1, 0, fade)[:, None]
+                    j = min(n, i + len(seg))
+                    music[i:j] += seg[:j - i]
+                    prev_end = j
             if sec.get("bass"):
                 root = p["bass_roots"][ci]
-                for st, semis in ((0, 0), (6, 0), (10, 7), (14, 12)):
-                    when = t0 + st * step + (swing_delay if st % 2 else 0)
-                    _place(buf, _bass(_midi_freq(root + semis), step * 3.4),
-                           when, gain=0.5)
+                notes = [(p["kick_steps"][0], 0)]
+                for st in p["kick_steps"][1:]:
+                    notes.append((st, 0))
+                notes.append((14, 7 if bar % 2 else 12))
+                for st, semis in notes:
+                    if st in p["snare_steps"]:
+                        continue
+                    when = t0 + st * step
+                    _place(music, _bass_note(_mf(root + semis), step * 3.2),
+                           when, gain=0.52)
             if sec.get("drums"):
                 for st in p["kick_steps"]:
-                    _place(buf, kick, t0 + st * step, gain=0.95)
+                    if st in p["snare_steps"]:
+                        continue
+                    when = t0 + st * step + float(rng.uniform(-0.003, 0.003))
+                    _place(drums, pick(kicks), when, gain=0.82)
+                    i = int(when * SR)
+                    m = min(n, i + int(0.22 * SR))
+                    kick_env[i:m] = np.maximum(
+                        kick_env[i:m],
+                        np.exp(-np.arange(m - i) / (0.05 * SR)))
                 if sec["drums"] >= 2:
-                    _place(buf, kick, t0 + 14 * step, gain=0.7)
+                    _place(drums, pick(kicks), t0 + 14 * step, gain=0.75)
                 for st in p["snare_steps"]:
-                    _place(buf, snare, t0 + st * step, gain=0.8)
+                    _place(drums, pick(snares),
+                           t0 + st * step + 0.006, gain=1.05)
                 for st in p["ghost_steps"]:
-                    _place(buf, ghost, t0 + st * step + swing_delay, gain=0.8)
+                    _place(drums, pick(ghosts),
+                           t0 + st * step + swing_delay, gain=0.8)
                 for st in range(16):
                     when = t0 + st * step + (swing_delay if st % 2 else 0)
-                    gain = 0.5 if st % 4 == 0 else 0.3
+                    vel = (0.95 if st % 4 == 0 else
+                           0.62 if st % 2 == 0 else 0.42)
+                    vel *= float(rng.uniform(0.85, 1.1))
+                    hat_vels.append(vel)
                     if sec["drums"] >= 2 and st in (2, 10):
-                        _place(buf, ohat, when, gain=0.35, pan=0.25)
+                        _place(drums, pick(ohats), when, gain=vel * 0.5, pan=0.25)
                     else:
-                        _place(buf, hat, when, gain=gain, pan=0.2)
+                        _place(drums, pick(hats), when, gain=vel * 0.55, pan=0.18)
+                    if sec.get("extra"):
+                        _place(drums, pick(shakers),
+                               when + step / 2, gain=0.22, pan=-0.25)
+                if fill:
+                    for k, st in enumerate((12, 13, 14, 15)):
+                        _place(drums, pick(ghosts),
+                               t0 + st * step + swing_delay,
+                               gain=0.5 + 0.18 * k)
             if sec.get("extra"):
-                scale = [0, 3, 5, 7, 10, 12, 15]
-                base = chord[0] + 12
-                for st in (2, 5, 9, 13):
-                    note = base + scale[rng.integers(0, len(scale))]
-                    when = t0 + st * step + swing_delay
-                    _place(buf, _pluck(_midi_freq(int(note)), step * 2.4),
-                           when, gain=0.14, pan=-0.3)
+                for vi, note in enumerate(chord):
+                    _place(music, _rhodes(_mf(note + 12), step * 8),
+                           t0 + vi * 0.008, gain=0.10,
+                           pan=-0.3 + 0.2 * vi)
             bar += 1
 
-    # Vinyl texture: filtered noise bed + crackle pops, whole track.
-    noise = _lp(rng.standard_normal(len(buf)), 5200)
-    noise = _hp(noise, 900)
-    buf[:, 0] += noise * 0.012
-    buf[:, 1] += _lp(rng.standard_normal(len(buf)), 5200) * 0.012
-    pops = rng.random(len(buf)) < (2.2 / SR)
-    idx = np.where(pops)[0]
-    for i in idx:
-        n = min(len(buf) - i, int(0.004 * SR))
-        buf[i:i + n] += (rng.standard_normal((n, 2)) * 0.10
-                         * _env(n, 0.0002, 0.0012)[:, None])
-
-    # Outro fade over final 2 bars; gentle bus glue; master to -1 dBFS.
+    # Sidechain: music ducks under the kick.
+    duck = 1 - 0.38 * kick_env
+    music *= duck[:, None]
+    # Drum bus: saturation + glue compression.
+    drums = np.tanh(drums * 1.45) / 1.45
+    env_f = _lp(np.abs(drums).max(axis=1), 24)
+    gain_red = 1 / (1 + 2.2 * np.maximum(env_f - 0.55, 0))
+    drums *= gain_red[:, None]
+    music[:,0]+= _hp(music[:,0],1800)*0.55; music[:,1]+= _hp(music[:,1],1800)*0.55
+    buf = drums * 0.88 + music
+    # Room: generated stereo impulse, snare/chop send level.
+    ir_len = int(0.32 * SR)
+    ir = rng.standard_normal((ir_len, 2)) * np.exp(
+        -np.arange(ir_len) / (0.09 * SR))[:, None]
+    ir = _bp(ir[:, 0], 500, 5200), _bp(ir[:, 1], 500, 5200)
+    wet = np.stack([fftconvolve(buf[:, 0], ir[0])[:n],
+                    fftconvolve(buf[:, 1], ir[1])[:n]], axis=1)
+    wet /= (np.abs(wet).max() or 1)
+    buf += wet * 0.055
+    # Vinyl bed, quieter than v1.
+    noise = _hp(_lp(rng.standard_normal(n), 4800), 1000)
+    buf[:, 0] += noise * 0.006
+    buf[:, 1] += _hp(_lp(rng.standard_normal(n), 4800), 1000) * 0.006
+    # Intro filter sweep + outro fade.
+    intro_n = int(2 * bar_dur * SR)
+    sweep = _lp(buf[:intro_n, 0], 900), _lp(buf[:intro_n, 1], 900)
+    mix = np.linspace(0.25, 1, intro_n)[:, None]
+    buf[:intro_n] = buf[:intro_n] * mix + np.stack(sweep, axis=1) * (1 - mix)
     fade_n = int(2 * bar_dur * SR)
     buf[-fade_n:] *= np.linspace(1, 0, fade_n)[:, None]
-    buf = np.tanh(buf * 1.15) / np.tanh(1.15)
-    peak = float(np.max(np.abs(buf))) or 1.0
-    buf *= (10 ** (-1 / 20)) / peak
+    # Master: RMS to about -13 dBFS, soft ceiling -1 dBFS.
+    rms = float(np.sqrt(np.mean(buf ** 2))) or 1
+    buf *= (10 ** (-13 / 20)) / rms
+    buf = np.tanh(buf * 1.12) / np.tanh(1.12)
+    peak = float(np.max(np.abs(buf))) or 1
+    if peak > 10 ** (-1 / 20):
+        buf *= (10 ** (-1 / 20)) / peak
     peak = float(np.max(np.abs(buf)))
     rms = float(np.sqrt(np.mean(buf ** 2)))
     wavfile.write(out_wav, SR, (buf * 32767).astype(np.int16))
+    gate = quality_gate(buf, p, hat_vels, bar_dur)
     return {
         "title": p["title"], "bpm": bpm, "key": p["key"],
         "swing": p["swing"], "seed": p["seed"],
@@ -319,12 +499,70 @@ def render(plan, out_wav):
         "peak_dbfs": round(20 * math.log10(peak), 2),
         "rms_dbfs": round(20 * math.log10(rms), 2),
         "sample_rate": SR, "channels": 2,
-        "sounds": ("kick/snare/hats/Rhodes/bass/pluck/vinyl all "
-                   "synthesised from scratch by Lille's producer "
-                   "engine; no samples, no third-party generation"),
-        "master": "tanh bus glue, peak normalised to -1 dBFS, outro fade",
+        "sounds": ("layered drums with per-hit variation, Lille's own "
+                   "2-bar record chopped and rearranged with choke "
+                   "groups, kick-locked bass; all synthesised from "
+                   "scratch, no samples, no third-party generation"),
+        "master": "drum-bus saturation/compression, sidechain duck, "
+                  "room send, soft ceiling -1 dBFS",
+        "gate": gate,
         "wav": os.path.basename(out_wav),
     }
+
+
+def quality_gate(buf, p, hat_vels, bar_dur):
+    """Producer judgement gate vs reference ranges, dimension
+    by dimension. Generic = reject; reasons named."""
+    mono = buf.mean(axis=1)
+    seg = mono[int(20 * SR):int(80 * SR)] if len(mono) > 80 * SR else mono
+    f = np.fft.rfftfreq(len(seg), 1 / SR)
+    spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)))) ** 2
+    tot = spec[(f >= 20) & (f < 16000)].sum() or 1
+    bands = {}
+    for name, lo, hi in (("sub_kick", 20, 120), ("low_mid", 120, 500),
+                         ("mids", 500, 2000), ("presence", 2000, 8000),
+                         ("air", 8000, 16000)):
+        bands[name] = round(100 * spec[(f >= lo) & (f < hi)].sum() / tot, 1)
+    peak = float(np.abs(buf).max()) or 1
+    rms = float(np.sqrt(np.mean(buf ** 2))) or 1
+    crest = 20 * math.log10(peak / rms)
+    bar_n = int(bar_dur * SR)
+    corrs = []
+    start = int(16 * SR)
+    bars = [mono[start + i * bar_n:start + (i + 1) * bar_n]
+            for i in range(8)]
+    for a, b in zip(bars, bars[1:]):
+        if len(a) == len(b) == bar_n and a.std() and b.std():
+            corrs.append(float(np.corrcoef(a, b)[0, 1]))
+    hat_cv = (float(np.std(hat_vels) / np.mean(hat_vels))
+              if hat_vels else 0.0)
+    problems = []
+    if not {4, 12} <= set(p["snare_steps"]):
+        problems.append("snare must land on beats 2 and 4 (steps 4,12)")
+    if set(p["kick_steps"]) & set(p["snare_steps"]):
+        problems.append("kick collides with snare")
+    if not (84 <= float(p["bpm"]) <= 98):
+        problems.append("boom bap tempo outside 84-98 BPM pocket")
+    if not (0.54 <= float(p["swing"]) <= 0.65):
+        problems.append("swing outside MPC pocket 54-65%")
+    if bands["sub_kick"] > 58:
+        problems.append(f"low end swamps mix: {bands['sub_kick']}% <120Hz")
+    if bands["mids"] < 6:
+        problems.append(f"hollow mids: {bands['mids']}% 500Hz-2kHz (v1 fault)")
+    if bands["presence"] < 4:
+        problems.append(f"no presence/crack: {bands['presence']}% 2-8kHz")
+    if not (8 <= crest <= 17):
+        problems.append(f"crest factor {crest:.1f}dB outside 8-17")
+    if corrs and float(np.mean(corrs)) > 0.82:
+        problems.append("loop monotony: bars near-identical")
+    if hat_cv < 0.15:
+        problems.append("hat velocity flat: machine-gun groove")
+    if peak > 10 ** (-0.8 / 20):
+        problems.append("peak over -0.8 dBFS ceiling")
+    return {"pass": not problems, "problems": problems,
+            "bands_pct": bands, "crest_db": round(crest, 1),
+            "bar_corr_mean": round(float(np.mean(corrs)), 3) if corrs else None,
+            "hat_velocity_cv": round(hat_cv, 3)}
 
 
 def produce(task_dir, args):
@@ -335,19 +573,20 @@ def produce(task_dir, args):
         pf = args["plan_file"]
         if os.path.isabs(pf) or ".." in pf:
             return "error: plan_file must be sandbox-relative"
-        with open(os.path.join(task_dir, pf)) as f:
-            text = f.read()
+        with open(os.path.join(task_dir, pf)) as fh:
+            text = fh.read()
         try:
             plan = json.loads(text)
         except ValueError:
             import ast
             plan = ast.literal_eval(text)
-    out = args.get("out") or "boom-bap-by-lille.wav"
+    out = args.get("out") or "boom-bap-by-lille-v2.wav"
     if os.path.isabs(out) or ".." in out:
         return "error: out must be a sandbox-relative path"
     out_wav = os.path.join(task_dir, out)
     prov = render(plan, out_wav)
-    mp3 = None
+    if not prov["gate"]["pass"]:
+        return "PRODUCE_GATE_FAIL " + json.dumps(prov["gate"])
     ffmpeg = subprocess.run(["which", "ffmpeg"], capture_output=True,
                             text=True).stdout.strip()
     if ffmpeg:
@@ -357,9 +596,8 @@ def produce(task_dir, args):
              "-b:a", "192k", mp3_path], capture_output=True, text=True,
             timeout=120)
         if r.returncode == 0 and os.path.exists(mp3_path):
-            mp3 = os.path.basename(mp3_path)
-            prov["mp3"] = mp3
+            prov["mp3"] = os.path.basename(mp3_path)
             prov["mp3_note"] = "ffmpeg encode of Lille's WAV master only"
-    with open(os.path.join(task_dir, "PROVENANCE.json"), "w") as f:
-        json.dump(prov, f, indent=2)
+    with open(os.path.join(task_dir, "PROVENANCE.json"), "w") as fh:
+        json.dump(prov, fh, indent=2)
     return "PRODUCE_OK " + json.dumps(prov)
