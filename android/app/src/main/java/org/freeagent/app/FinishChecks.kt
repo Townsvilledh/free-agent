@@ -382,6 +382,24 @@ object FinishChecks {
                 if (n.isNotEmpty()) nums.add(n)
             }
             if (nums.size < 2 || nums.size > 12) continue
+            // An arrow mapping pair IS the assertion
+            // (1.0.77 battery-2 numbers-a mirror): "- $30
+            // → $0.15 (0.5% = $0.15, below the $2 cap)"
+            // answers 0.15 for 30 — last-number extraction
+            // read the $2 cap mention as the result.
+            val pair = ARROW_PAIR_RE.find(stripped)
+            if (pair != null) {
+                fun norm(s: String): String {
+                    var n = s.replace(",", "").trimEnd('.')
+                    if ('.' in n) n = n.trimEnd('0').trimEnd('.')
+                    return n
+                }
+                out.add(Segment(
+                    norm(pair.groupValues[1]),
+                    norm(pair.groupValues[2]),
+                    nums.toSet(), seg))
+                continue
+            }
             out.add(Segment(anchorNumber(stripped, nums), nums.last(),
                 nums.toSet(), seg))
         }
@@ -463,6 +481,9 @@ object FinishChecks {
         }
         return null
     }
+
+    private val ARROW_PAIR_RE = Regex(
+        """[$£€]?\s*([\d,]+(?:\.\d+)?)\s*(?:→|->)\s*[$£€]?\s*([\d,]+(?:\.\d+)?)""")
 
     private val REFERENCE_CELL_RE = Regex(
         """\|\s*\d{1,3}(?:\s*,\s*\d{1,3})+\s*(?=\|)""")

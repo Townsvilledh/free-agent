@@ -2688,6 +2688,20 @@ def _assertion_segments(text, task_numbers=None):
         if len(pairs) != 1 and not _segment_asserts_result(
                 judged, nums):
             continue
+        if len(pairs) == 1 and re.search(
+                r"→|->", pairs[0][2]):
+            # An arrow mapping pair IS the assertion
+            # (1.0.77 battery-2 numbers-a): "- $30 →
+            # $0.15 (0.5% = $0.15, below the $2 cap)"
+            # answers 0.15 for 30 — the last-number
+            # extraction read the $2 cap mention as the
+            # result and bounced the correct finish
+            # against its own working. Equation pairs
+            # keep _segment_result (the answer after the
+            # last "=", round-7 numbers-a).
+            anchor, result, _pair_text = pairs[0]
+            out.append((anchor, result, set(nums), seg))
+            continue
         out.append((_anchor_number(judged, nums),
                     _segment_result(judged, nums),
                     set(nums), seg))
@@ -4730,8 +4744,12 @@ def _format_claim_defect(state, summary):
     requested format must be present in the finish itself."""
     task = (state.get("task_text") or "").lower()
     text = summary or ""
-    wants_table = "table" in task
-    claims_table = "table" in text.lower()
+    # Whole word only (1.0.77 battery-2 planning-b): the
+    # substring read "Stable metrics"/"launch stable" as a
+    # claimed table and parked a real ordered plan.
+    wants_table = bool(re.search(r"\btables?\b", task))
+    claims_table = bool(re.search(r"\btables?\b",
+                                  text.lower()))
     has_table = sum(1 for ln in text.splitlines()
                     if ln.strip().startswith("|")
                     and ln.strip().endswith("|")) >= 2

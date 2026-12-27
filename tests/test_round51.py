@@ -13,9 +13,11 @@ import unittest
 
 from free_agent import sandbox
 from free_agent.loop import (
-    _failure_signature, _repeat_failure,
+    _assertion_segments, _failure_signature,
+    _format_claim_defect, _repeat_failure,
     _report_body_grounding_defect,
-    _summary_table_grounding_defect)
+    _summary_table_grounding_defect,
+    number_contradiction)
 
 
 class _Step:
@@ -297,6 +299,58 @@ class ReportBodyGroundingTest(unittest.TestCase):
             self.assertIsNone(
                 _report_body_grounding_defect(
                     state, ["findings.md"]))
+
+
+class StableIsNotATableTest(unittest.TestCase):
+    """1.0.77 battery-2 planning-b: substring "table"
+    inside "stable" parked a real ordered plan."""
+
+    def test_stable_plan_passes(self):
+        st = {"task_text": "Break the launch into "
+              "ordered steps with dependencies."}
+        self.assertIsNone(_format_claim_defect(
+            st, "Day 5: stable rollout, metrics stable "
+                "for 48 hours; timetable holds."))
+
+    def test_claimed_table_still_bounces(self):
+        st = {"task_text": "Compare the two plans."}
+        self.assertIsNotNone(_format_claim_defect(
+            st, "Delivered as a comparison table: "
+                "first, second."))
+
+
+class PairResultBeatsCapMentionTest(unittest.TestCase):
+    """1.0.77 battery-2 numbers-a: a mapping pair beside
+    a cap mention answers the pair result, not the cap."""
+
+    def test_pair_segment_result(self):
+        segs = _assertion_segments(
+            "- $40 \u2192 $0.80 (2% = $0.80, below the "
+            "$5 cap)", ["40", "2", "5"])
+        self.assertEqual(segs[0][0], "40")
+        self.assertEqual(segs[0][1], "0.8")
+
+    def test_no_contradiction_with_working(self):
+        state = {"task_text": "A charge is 2% capped "
+                 "at $5. Compute it for $40.",
+                 "messages": [], "steps": [],
+                 "produced": [], "baseline": {}}
+        summary = ("- $40 \u2192 $0.80 (2% = $0.80, "
+                   "below the $5 cap)\n"
+                   "$40: charge = $0.80")
+        self.assertIsNone(
+            number_contradiction(summary, state))
+
+    def test_wrong_pair_result_still_contradicts(self):
+        state = {"task_text": "A charge is 2% capped "
+                 "at $5. Compute it for $40.",
+                 "messages": [], "steps": [],
+                 "produced": [], "baseline": {}}
+        summary = ("- $40 \u2192 $5.00 (2% = $0.80, "
+                   "below the $5 cap)\n"
+                   "$40: charge = $0.80")
+        self.assertIsNotNone(
+            number_contradiction(summary, state))
 
 
 if __name__ == "__main__":
