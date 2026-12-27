@@ -4830,6 +4830,28 @@ def finish_consistency(state, summary):
     contradiction found is the one named (the bounce
     quotes the step evidence so the model can settle it).
     """
+    # 1.0.84 browser-b: summary claims a main heading
+    # the opened page never showed (Title only, no
+    # HEADING line — example.com dropped its h1).
+    if re.search(r"\bheading\b",
+                 state.get("task_text") or "", re.I) \
+            and re.search(
+                r"heading\s+(?:reads|is|says)\s*\"",
+                summary or "", re.I):
+        obs = "\n".join(_observation_texts(
+            state.get("messages") or [],
+            ("browser_open", "browser_read")))
+        steps_obs = "\n".join(
+            _step_result_full(st)
+            for st in state.get("steps") or [])
+        held = obs + "\n" + steps_obs
+        if "Title:" in held and "HEADING:" not in held:
+            return ("your summary claims a main heading, "
+                    "but the page you opened showed no "
+                    "HEADING line — only its Title. State "
+                    "plainly that the page shows no main "
+                    "heading and give the title as title, "
+                    "never as heading")
     bad_weekday = weekday_contradictions(
         summary, state.get("task_text") or "")
     if bad_weekday:

@@ -111,3 +111,24 @@ class HeadingAbsent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeadingClaimGate(unittest.TestCase):
+    def test_title_claimed_as_heading_bounces(self):
+        state = {
+            "task_text": "tell me the page's main heading",
+            "messages": [], "produced": [],
+            "steps": [{"kind": "tool",
+                       "tool": "browser_open",
+                       "result_full":
+                       "BROWSER_OK opened https://x\n"
+                       "Title: Example Domain\nTEXT: hi"}]}
+        msg = loop.finish_consistency(
+            state, 'The main heading reads "Example '
+                   'Domain".')
+        self.assertIn("no main heading", msg)
+        ok = loop.finish_consistency(
+            state, "The page shows no main heading; "
+                   "its title is Example Domain.")
+        self.assertTrue(ok is None or
+                        "heading" not in ok)
