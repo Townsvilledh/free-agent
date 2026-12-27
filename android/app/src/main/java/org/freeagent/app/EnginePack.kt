@@ -98,6 +98,52 @@ object EnginePack {
         pack.sha256.length == 64 &&
             sha256Hex.lowercase() == pack.sha256
 
+    /** 1.0.79 install plan, mirrors miniagent.py:
+     *  entry list validated before extraction — only
+     *  allowlisted .so basenames exactly once, no
+     *  traversal/absolute/undeclared entries, size
+     *  bounded. Any refusal deletes the whole pack. */
+    fun installPlan(
+        entries: List<Pair<String, Long>>,
+        pack: Pack?
+    ): Pair<Boolean, List<String>> {
+        val reasons = mutableListOf<String>()
+        val seen = mutableMapOf<String, Long>()
+        var total = 0L
+        for ((name, size) in entries) {
+            val base = name.replace("\\", "/")
+            when {
+                base != base.substringAfterLast("/") ||
+                    ".." in base ||
+                    base.startsWith("/") ||
+                    base.isEmpty() ->
+                    reasons.add(
+                        "entry escapes the pack dir: " +
+                            name)
+                base !in FILES ->
+                    reasons.add(
+                        "undeclared file in engine " +
+                            "pack: $base — refused, " +
+                            "whole pack deleted")
+                base in seen ->
+                    reasons.add("duplicate entry: $base")
+                size <= 0 ->
+                    reasons.add("bad size for $base")
+                else -> { seen[base] = size
+                    total += size }
+            }
+        }
+        val missing = FILES.filter { it !in seen }
+        if (missing.isNotEmpty()) reasons.add(
+            "pack incomplete, missing: " +
+                missing.joinToString(", "))
+        val cap = (pack?.bytes ?: 0L) * 4
+        if (cap > 0 && total > cap) reasons.add(
+            "unpacked size $total exceeds 4x the " +
+                "catalogue pack size — refused")
+        return (reasons.isEmpty()) to reasons
+    }
+
     fun line(): String {
         val packs = PACKS.joinToString("; ") {
             "${it.abi} ${it.bytes / (1024 * 1024)} MB" +

@@ -415,8 +415,8 @@ class StreamDeadline(unittest.TestCase):
 class StructuralGuards(unittest.TestCase):
     def test_version_bumped(self):
         gradle = _read("android/app/build.gradle")
-        self.assertIn("versionCode 101", gradle)
-        self.assertIn('versionName "1.0.78"', gradle)
+        self.assertIn("versionCode 102", gradle)
+        self.assertIn('versionName "1.0.79"', gradle)
 
     def test_android_connector_files_wired(self):
         base = ("android/app/src/main/java/org/"

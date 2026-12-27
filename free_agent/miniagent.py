@@ -390,3 +390,76 @@ def engine_pack_line():
         "pack; loading/inference on the Galaxy A12 is "
         "phone-unproven and no local model answer is "
         "claimed.")
+
+
+def engine_pack_install_plan(entries, pack=None):
+    """Validate a downloaded pack's entry list BEFORE
+    anything extracts. entries: [(name, size), ...].
+    Only the allowlisted .so basenames, exactly once
+    each, no directories, no traversal, no absolute
+    paths, no symlinks-by-name tricks, total size
+    bounded by the catalogue. A checksum match alone
+    never authorises a surprise file: native code
+    installs only as the exact declared set, or the
+    whole pack is refused and deleted."""
+    reasons = []
+    seen = {}
+    total = 0
+    for name, size in entries or []:
+        base = str(name).replace("\\", "/")
+        if base != base.split("/")[-1] or ".." in base \
+                or base.startswith("/") or not base:
+            reasons.append(
+                f"entry escapes the pack dir: {name!r}")
+            continue
+        if base not in ENGINE_PACK_FILES:
+            reasons.append(
+                f"undeclared file in engine pack: "
+                f"{base} — refused, whole pack deleted")
+            continue
+        if base in seen:
+            reasons.append(f"duplicate entry: {base}")
+            continue
+        if not isinstance(size, int) or size <= 0:
+            reasons.append(f"bad size for {base}")
+            continue
+        seen[base] = size
+        total += size
+    missing = [f for f in ENGINE_PACK_FILES
+               if f not in seen]
+    if missing:
+        reasons.append(
+            "pack incomplete, missing: "
+            + ", ".join(missing))
+    cap = int((pack or {}).get("bytes", 0)) * 4
+    if cap and total > cap:
+        reasons.append(
+            f"unpacked size {total} exceeds 4x the "
+            f"catalogue pack size — refused")
+    return (not reasons), reasons, {
+        "files": sorted(seen), "total_bytes": total,
+        "install_dir": "filesDir/engine/<abi>",
+        "on_refusal": "delete the downloaded pack, "
+                      "install nothing, name the reason"}
+
+
+def engine_pack_delete_plan(abi, installed_files):
+    """One-tap delete removes exactly the allowlisted
+    files for that ABI and nothing else; unknown
+    files are named, never silently swept."""
+    known = [f for f in installed_files or []
+             if f in ENGINE_PACK_FILES]
+    unknown = [f for f in installed_files or []
+               if f not in ENGINE_PACK_FILES]
+    return {
+        "abi": abi, "delete": sorted(known),
+        "leave_and_name": sorted(unknown),
+        "line": (f"Engine pack {abi}: deleting "
+                 f"{len(known)} allowlisted files; "
+                 + (f"{len(unknown)} unknown files "
+                    "left in place and named: "
+                    + ", ".join(sorted(unknown))
+                    if unknown else
+                    "no unknown files present")
+                 + ". Models are separate downloads "
+                   "and are not touched.")}

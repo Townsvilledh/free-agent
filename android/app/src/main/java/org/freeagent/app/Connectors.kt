@@ -331,6 +331,48 @@ object Connectors {
 
     /** Rate cap check over send timestamps (ms).
      *  Returns retry-after seconds, 0 = allowed. */
+    /** 1.0.79 depth verdict, mirrors connectors.py
+     *  health(): deterministic from state + declared
+     *  credential presence (names only, never values).
+     *  Off or missing credential = NOT_CONNECTED in
+     *  plain words with the exact next step. */
+    fun healthVerdict(
+        m: Manifest, state: State,
+        declaredCredentials: List<String>,
+        presentCredentials: Set<String>
+    ): Pair<String, String> {
+        val missing = declaredCredentials.filter {
+            it !in presentCredentials }
+        return when {
+            state == State.AVAILABLE ||
+                state == State.DISABLED ->
+                "NOT_CONNECTED" to
+                ("install and enable it in Settings " +
+                    "→ Connectors; nothing was sent " +
+                    "and no browser substitute is used")
+            state == State.INSTALLED ->
+                "INSTALLED_NOT_ENABLED" to
+                ("enable it in Settings → " +
+                    "Connectors; install alone " +
+                    "connects nothing")
+            missing.isNotEmpty() ->
+                "CREDENTIAL_MISSING" to
+                ("add the missing credential in " +
+                    "Settings → Connectors through " +
+                    "the secure box — never in chat: " +
+                    missing.joinToString(", "))
+            state == State.ENABLED ->
+                "READY_READ" to
+                ("read tools may run; write is a " +
+                    "separate opt-in")
+            else ->
+                "READY_WRITE_GATED" to
+                ("write tools run only through " +
+                    "their approval gates; send/" +
+                    "delete/money ask every time")
+        }
+    }
+
     fun rateRetryAfter(
         m: Manifest, sendTimesMs: List<Long>,
         nowMs: Long

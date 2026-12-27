@@ -527,6 +527,78 @@ class ConnectorRuntime:
                           recipient_class(recipient))
         return True, "per-action approval"
 
+    def health(self):
+        """Deterministic depth verdict from the record,
+        never a model guess and never a live probe
+        dressed as one. Names the exact next setup
+        step; a connector that is off or missing its
+        credential is NOT_CONNECTED in plain words,
+        and queue/rate/audit depth is counted, not
+        vibes. Credential VALUES never appear."""
+        cid = self.manifest["id"]
+        auth = self.manifest["auth"]["type"]
+        cred_names = self.manifest["auth"].get(
+            "credentials", [])
+        missing = [n for n in cred_names
+                   if not self.has_credential(n)]
+        queued = sum(1 for i in self.queue.items
+                     if i["connector"] == cid
+                     and i["state"] == "queued")
+        allowed, retry = self.limiter.check()
+        decisions = {}
+        for e in self.audit.entries:
+            if e["connector"] == cid:
+                decisions[e["decision"]] = \
+                    decisions.get(e["decision"], 0) + 1
+        if self.state in ("available", "disabled"):
+            verdict = "NOT_CONNECTED"
+            step = ("install and enable it in Settings "
+                    "→ Connectors; nothing was sent "
+                    "and no browser substitute is used")
+        elif self.state == "installed":
+            verdict = "INSTALLED_NOT_ENABLED"
+            step = ("enable it in Settings → "
+                    "Connectors; install alone "
+                    "connects nothing")
+        elif missing:
+            verdict = "CREDENTIAL_MISSING"
+            step = ("add the missing credential in "
+                    "Settings → Connectors through "
+                    "the secure box — never in chat: "
+                    + ", ".join(missing))
+        elif self.state == "enabled":
+            verdict = "READY_READ"
+            step = ("read tools may run; write is a "
+                    "separate opt-in")
+        else:
+            verdict = "READY_WRITE_GATED"
+            step = ("write tools run only through "
+                    "their approval gates; send/"
+                    "delete/money ask every time")
+        return {
+            "id": cid, "name": self.manifest["name"],
+            "state": self.state, "verdict": verdict,
+            "next_step": step, "auth": auth,
+            "credentials_declared": list(cred_names),
+            "credentials_missing": missing,
+            "tools": {t["name"]: t["risk"] for t in
+                      self.manifest["tools"]},
+            "hosts": list(self.manifest["permissions"]
+                          .get("network_hosts", [])),
+            "queued": queued,
+            "rate_allowed": allowed,
+            "rate_retry_after_s": retry,
+            "audit_decisions": decisions,
+            "consented_version":
+                self.consented_version,
+            "manifest_version":
+                self.manifest["version"],
+            "version_drift": bool(
+                self.consented_version and
+                self.consented_version !=
+                self.manifest["version"]),
+        }
+
     def set_standing_write_private(self, tool_name, on):
         tool = self.tool(tool_name)
         if tool["risk"] in PER_ACTION_ALWAYS:
@@ -591,3 +663,28 @@ def leakage_check(value, *texts):
                             len(value) // 2 + 8])
     return all(f not in (t or "")
                for f in fragments for t in texts)
+
+
+def depth_report(runtimes):
+    """One honest board across connectors: counts by
+    verdict, every connector named with its exact
+    next step. An empty board says so — absence is
+    never dressed as coverage."""
+    rows = [rt.health() for rt in runtimes]
+    if not rows:
+        return ("No connectors installed. Nothing is "
+                "connected; browser lanes are the "
+                "fallback, named as such. Setup: "
+                "Settings → Connectors.")
+    counts = {}
+    for r in rows:
+        counts[r["verdict"]] = \
+            counts.get(r["verdict"], 0) + 1
+    lines = ["Connectors: " + ", ".join(
+        f"{k} {v}" for k, v in sorted(counts.items()))]
+    for r in rows:
+        lines.append(
+            f"{r['name']}: {r['verdict']} "
+            f"(state {r['state']}, queued "
+            f"{r['queued']}) — {r['next_step']}")
+    return "\n".join(lines)

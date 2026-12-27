@@ -1,0 +1,12 @@
+{
+  "name": "worktree-discipline",
+  "licence": "own-work",
+  "triggers": [
+    "worktree",
+    "branch",
+    "parallel agents",
+    "merge conflict",
+    "git"
+  ],
+  "version": "1.0.0"
+}
