@@ -1,0 +1,47 @@
+{
+  "actions": [
+    {
+      "confirmation": "none",
+      "description": "List visual formats and published price bands exactly as the page states them.",
+      "kind": "read",
+      "name": "list_formats"
+    },
+    {
+      "confirmation": "show-effect",
+      "description": "Take a creative brief as a draft for human review. Starts no generation.",
+      "kind": "write",
+      "name": "draft_brief"
+    },
+    {
+      "confirmation": "show-effect",
+      "description": "Produce a draft quote. Commits no price and grants no rights.",
+      "kind": "write",
+      "name": "draft_quote"
+    }
+  ],
+  "allowed_peers": [],
+  "front_man": "tala_guide",
+  "llm": {
+    "keyless_default": true,
+    "publisher_key_shipped": false,
+    "visitor_key": "optional, page memory only, sent only to the visitor-chosen router"
+  },
+  "name": "tala",
+  "network": "tala.network.json",
+  "never": [
+    "generation before payment",
+    "render started on a peer request",
+    "rights granted by an agent",
+    "price committed by an agent"
+  ],
+  "note": "Own-written template mapping the open agentic web pattern (manifest + browser runtime + interaction interface). Verify field names against the pinned upstream spec version before any deployment. Nothing here is live until the conformance gate in SKILL.md passes on the real origin.",
+  "origin": "REPLACE_WITH_HTTPS_ORIGIN",
+  "peer_policy": "deny-by-default",
+  "private_context_shared": [],
+  "profile": "lille-agentic-web-draft-1",
+  "status": "draft-not-deployed",
+  "trust": {
+    "authority": "local policy only: allowlisted origin, named scope, caps, expiry, human approval before any spend",
+    "identity": "signed, domain-anchored claims only; identity grants no permission"
+  }
+}

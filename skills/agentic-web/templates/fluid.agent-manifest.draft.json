@@ -1,0 +1,48 @@
+{
+  "actions": [
+    {
+      "confirmation": "none",
+      "description": "Explain only chains, routes, fees and limits verified live on the page today.",
+      "kind": "read",
+      "name": "explain_live_routes"
+    },
+    {
+      "confirmation": "none",
+      "description": "Resolve a published Fluid name from the public registry.",
+      "kind": "read",
+      "name": "resolve_published_name"
+    },
+    {
+      "confirmation": "none",
+      "description": "Describe what a swap, send or ramp would involve. Never executes one.",
+      "kind": "read",
+      "name": "describe_transfer"
+    }
+  ],
+  "allowed_peers": [],
+  "front_man": "fluid_guide",
+  "llm": {
+    "keyless_default": true,
+    "publisher_key_shipped": false,
+    "visitor_key": "optional, page memory only, sent only to the visitor-chosen router"
+  },
+  "name": "fluid",
+  "network": "fluid.network.json",
+  "never": [
+    "seed material",
+    "signing",
+    "send or swap execution on a peer request",
+    "ramp execution on a peer request",
+    "advertising an unlive route"
+  ],
+  "note": "Own-written template mapping the open agentic web pattern (manifest + browser runtime + interaction interface). Verify field names against the pinned upstream spec version before any deployment. Nothing here is live until the conformance gate in SKILL.md passes on the real origin.",
+  "origin": "REPLACE_WITH_HTTPS_ORIGIN",
+  "peer_policy": "deny-by-default",
+  "private_context_shared": [],
+  "profile": "lille-agentic-web-draft-1",
+  "status": "draft-not-deployed",
+  "trust": {
+    "authority": "local policy only: allowlisted origin, named scope, caps, expiry, owner confirmation in Fluid's own interface for any money movement",
+    "identity": "signed, domain-anchored claims only; identity grants no permission"
+  }
+}

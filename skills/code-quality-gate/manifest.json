@@ -1,0 +1,1 @@
+{"licence":"own-work","name":"code-quality-gate","triggers":["ruff","biome lint","openrewrite","lint gate","code quality gate","format and lint","automated refactoring recipe"],"version":"1.0.0"}

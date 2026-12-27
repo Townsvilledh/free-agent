@@ -82,7 +82,7 @@ class Lille183Test {
     }
 
     @Test fun newPacksSelected() {
-        assertEquals(46, BuiltinSkills.PACKS.size)
+        assertEquals(57, BuiltinSkills.PACKS.size)
         val names = BuiltinSkills.select(
             "jwt kid header and path encoding review")
             .map { it.name }

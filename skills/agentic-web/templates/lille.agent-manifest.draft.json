@@ -1,0 +1,46 @@
+{
+  "actions": [
+    {
+      "confirmation": "none",
+      "description": "List proven capabilities and carried skill packs, labelled proven, studying or unproven.",
+      "kind": "read",
+      "name": "list_capabilities"
+    },
+    {
+      "confirmation": "none",
+      "description": "Point to the current hub build and its checksum.",
+      "kind": "read",
+      "name": "hub_pointer"
+    },
+    {
+      "confirmation": "show-effect",
+      "description": "Take a task brief as a draft for the owner. Accepts no authority over any device, account or money.",
+      "kind": "write",
+      "name": "draft_task_brief"
+    }
+  ],
+  "allowed_peers": [],
+  "front_man": "lille_guide",
+  "llm": {
+    "keyless_default": true,
+    "publisher_key_shipped": false,
+    "visitor_key": "optional, page memory only, sent only to the visitor-chosen router"
+  },
+  "name": "lille",
+  "network": "lille.network.json",
+  "never": [
+    "remote control of a user's Lille",
+    "companion-wallet spend on a peer request",
+    "task accepted as authority over the owner"
+  ],
+  "note": "Own-written template mapping the open agentic web pattern (manifest + browser runtime + interaction interface). Verify field names against the pinned upstream spec version before any deployment. Nothing here is live until the conformance gate in SKILL.md passes on the real origin.",
+  "origin": "REPLACE_WITH_HTTPS_ORIGIN",
+  "peer_policy": "deny-by-default",
+  "private_context_shared": [],
+  "profile": "lille-agentic-web-draft-1",
+  "status": "draft-not-deployed",
+  "trust": {
+    "authority": "local policy only: allowlisted origin, named scope, caps, expiry, owner consent",
+    "identity": "signed, domain-anchored claims only; identity grants no permission"
+  }
+}

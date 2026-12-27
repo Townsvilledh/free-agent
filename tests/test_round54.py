@@ -156,8 +156,8 @@ class VersionPin(unittest.TestCase):
         with open(os.path.join(
                 root, "android/app/build.gradle")) as f:
             gradle = f.read()
-        self.assertIn('versionName "1.0.86"', gradle)
-        self.assertIn("versionCode 109", gradle)
+        self.assertIn('versionName "1.0.87"', gradle)
+        self.assertIn("versionCode 110", gradle)
 
 
 if __name__ == "__main__":
