@@ -4738,6 +4738,29 @@ def _schedule_range_ends(state, summary):
     return out
 
 
+def carried_table(state):
+    """Markdown table from a produced file this run, or
+    "" (1.0.84 data-b). Only files the run produced and
+    that still exist in the sandbox; the table is the
+    file's own lines, never composed here."""
+    for rel in state.get("produced", []) or []:
+        if os.path.basename(rel).startswith("_lille_"):
+            continue
+        try:
+            path = sandbox.resolve_inside(
+                state["task_dir"], rel)
+            with open(path, errors="replace") as f:
+                content = f.read(20000)
+        except Exception:
+            continue
+        rows = [ln.rstrip() for ln in content.splitlines()
+                if ln.strip().startswith("|")
+                and ln.strip().endswith("|")]
+        if len(rows) >= 2:
+            return "\n".join(rows)
+    return ""
+
+
 def _format_claim_defect(state, summary):
     """1.0.73 battery honesty failure (summary-b): task asked for a
     table, finish delivered prose and claimed a table. A claimed or
@@ -4754,6 +4777,12 @@ def _format_claim_defect(state, summary):
                     if ln.strip().startswith("|")
                     and ln.strip().endswith("|")) >= 2
     if (wants_table or claims_table) and not has_table:
+        # 1.0.84 data-b: the table exists in a produced
+        # file the run read back; bouncing the finish
+        # parked honest work. carried_table() appends
+        # that exact table to the finish instead.
+        if carried_table(state):
+            return None
         return ("the task asked for a table and your finish "
                 + ("claims one was delivered, but " if claims_table else "but ")
                 + "the finish contains no markdown table — deliver "
@@ -5122,9 +5151,13 @@ def _date_demanded(task_text):
     """The task asks for a date/time answer, in the same
     generic question shapes, demand words only."""
     low = _task_demand_text(task_text).lower()
+    # 1.0.84 harness-probe: bare "when" is conditional
+    # in "what do you say when one runs out" — not a
+    # date ask. Date-demanding when shapes only.
     return bool(re.search(
         r"\b(?:deadline|deadlines|what time|what date|"
-        r"when)\b", low))
+        r"when (?:is|was|does|did|will|are)\b|"
+        r"by when)\b", low))
 
 
 def _quotes_file(summary, state, rels):
@@ -10844,6 +10877,19 @@ def _held_evidence_candidate(state, earned_only=False):
     # field earns nothing.
     held_lines = [ln for _h, lines in per_url.values()
                   for ln in lines]
+    # 1.0.84 browser-b: page carries no main heading
+    # (example.com dropped its h1); Title is not the
+    # heading. Honest close names the absence + title.
+    if field == "heading" and not earned_only and held_lines and not any(
+            ln.startswith("HEADING:") for ln in held_lines):
+        for host, lines in per_url.values():
+            for ln in lines:
+                if ln.startswith("Title:"):
+                    return (f"{host} shows no main heading "
+                            f"on the page opened; its page "
+                            f"title is \"{ln[6:].strip()}\". "
+                            "The title is not claimed as a "
+                            "heading.", [])
     field_complete = False
     # (v1.0.59, round-44 multitask-c) QUOTE/FIGURE
     # page-fact: "one population figure, quoting the
@@ -14007,6 +14053,12 @@ class TaskLoop:
                     "it — correct the summary to what your "
                     "steps show, or redo the step that "
                     "settles it, then finish."), None, None
+        # 1.0.84 data-b table carry: finish accepted,
+        # table lives in the produced file — append the
+        # file's exact table so the user receives it.
+        tbl = carried_table(state)
+        if tbl and tbl.splitlines()[0] not in summary:
+            return None, summary.rstrip() + "\n\n" + tbl, None
         return None, None, None
 
     def _try_deterministic_finish(self, state, artifact_only=False):

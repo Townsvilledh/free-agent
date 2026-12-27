@@ -70,6 +70,22 @@ object Producer {
         return decision == "keep"
     }
 
+    /** 1.0.84 producer-engine plan mirror: the plan
+     *  Lille chooses (tempo/key/swing/sections) is
+     *  validated on phone; rendering is host/external
+     *  compute, every sound synthesised, no samples. */
+    fun validateEnginePlan(
+        bpm: Int, swing: Double, sections: Int,
+        chords: Int
+    ): List<String> {
+        val problems = mutableListOf<String>()
+        if (bpm !in 50..220) problems += "bpm out of range"
+        if (swing !in 0.5..0.75) problems += "swing out of range"
+        if (sections < 1) problems += "no sections"
+        if (chords < 1) problems += "no chords"
+        return problems
+    }
+
     fun provenanceLabel(
         sourceMaterial: String, lilleDid: String
     ): String =

@@ -36,6 +36,7 @@ import datetime
 import html as _html
 import json
 import re
+import http.client
 import urllib.request
 
 _UA = ("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 "
@@ -64,8 +65,11 @@ def _fetch_json(url, timeout=25):
         url, headers={"User-Agent": _UA,
                       "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read(2_000_000).decode(
-            "utf-8", "replace"))
+        try:
+            body = r.read(2_000_000)
+        except http.client.IncompleteRead as e:
+            body = e.partial or b""
+        return json.loads(body.decode("utf-8", "replace"))
 
 
 def _fetch_text(url, timeout=25):
@@ -73,8 +77,17 @@ def _fetch_text(url, timeout=25):
         url, headers={"User-Agent": _UA,
                       "Accept": "text/html"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(2_000_000).decode(
-            "utf-8", "replace")
+        try:
+            body = r.read(2_000_000)
+        except http.client.IncompleteRead as e:
+            # 1.0.84 research-a: devhunt/devpost close the
+            # stream early on this egress; the partial body
+            # already carries the dated listings. Discarding
+            # it left one listing source; parsing the partial
+            # is the second source. Truncation can only lose
+            # items, never invent one.
+            body = e.partial or b""
+        return body.decode("utf-8", "replace")
 
 
 def _multi_topic(task):
@@ -492,7 +505,20 @@ def fetch_hackathons(task, today=None):
         merged = []
     if not merged:
         return None
-    shown = merged[:6]
+    # 1.0.84: host-diverse shown set — a second
+    # answering source must be represented, not buried
+    # under the first host's sooner deadlines.
+    shown, seen_hosts = [], set()
+    for it in merged:
+        if it[4] not in seen_hosts:
+            shown.append(it)
+            seen_hosts.add(it[4])
+    for it in merged:
+        if len(shown) >= 6:
+            break
+        if it not in shown:
+            shown.append(it)
+    shown = shown[:6]
     lines = [
         f"- {title} \u2014 deadline "
         f"{deadline.strftime('%d %B %Y')} "
