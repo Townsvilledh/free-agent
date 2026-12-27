@@ -339,7 +339,9 @@ object Connectors {
     fun healthVerdict(
         m: Manifest, state: State,
         declaredCredentials: List<String>,
-        presentCredentials: Set<String>
+        presentCredentials: Set<String>,
+        quarantined: Boolean = false,
+        probeAgeS: Long? = null
     ): Pair<String, String> {
         val missing = declaredCredentials.filter {
             it !in presentCredentials }
@@ -361,6 +363,16 @@ object Connectors {
                     "Settings → Connectors through " +
                     "the secure box — never in chat: " +
                     missing.joinToString(", "))
+            quarantined ->
+                "QUARANTINED_RECONSENT" to
+                ("manifest changed since consent; " +
+                    "re-consent in Settings → " +
+                    "Connectors before any tool runs")
+            probeAgeS != null && probeAgeS > 24 * 3600 ->
+                "STALE_PROBE" to
+                ("last probe is over 24h old; " +
+                    "re-probe before quoting this " +
+                    "connector as connected")
             state == State.ENABLED ->
                 "READY_READ" to
                 ("read tools may run; write is a " +

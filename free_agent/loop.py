@@ -8288,6 +8288,76 @@ def _broken_code_finish_defect(state, summary):
                     % (rel, e.lineno, e.msg))
     return None
 
+def _stale_execution_finish_defect(state, summary):
+    """Stale execution evidence can never close code work
+    (1.0.88 code-a battery #2: median.py rewritten after
+    an empty-numbers run failed, finish summary carried
+    that failed run verbatim and closed deterministically
+    over the unverified rewrite). When a produced code
+    file changed after the last execution referencing it
+    and the summary reports an execution result (failed
+    run shape, or a verified/passed claim), the evidence
+    predates the artifact: bounce to re-run after the
+    last change. A finish making no execution claim, or
+    with a run after the last change, earns nothing."""
+    low = (summary or "").lower()
+    claims = bool(re.search(
+        r"exit\s*(code\s*)?[1-9]|stderr|traceback|"
+        r"contains no numbers|verified|self-test|"
+        r"tests? passed|all tests|ran successfully|"
+        r"execution", low))
+    if not claims:
+        return None
+    changed = state.get("changed_step") or {}
+    steps = state.get("steps") or []
+    for rel in state.get("produced") or []:
+        if not str(rel).lower().endswith(_CODE_FILE_EXTS):
+            continue
+        last_change = changed.get(rel, 0)
+        if not last_change:
+            continue
+        base = os.path.basename(rel)
+        stem = os.path.splitext(base)[0]
+        last_exec = 0
+        for st in steps:
+            n = st.n if hasattr(st, "n") else st.get("n", 0)
+            tool = st.tool if hasattr(st, "tool") \
+                else st.get("tool")
+            kind = st.kind if hasattr(st, "kind") \
+                else st.get("kind")
+            if kind != "tool" or tool not in EXECUTION_TOOLS:
+                continue
+            args = (st.args_summary
+                    if hasattr(st, "args_summary")
+                    else st.get("args_summary")) or ""
+            if "refs=" in args and base not in args \
+                    and f"import:{stem}" not in args:
+                # Inline execution of the fixed code
+                # itself carries no file ref; it still
+                # re-verifies. Only an execution naming
+                # a DIFFERENT code file earns nothing.
+                refs = re.findall(
+                    r"[\w.-]+\.(?:py|js|ts|sh|rb|go)",
+                    args.split("refs=", 1)[-1])
+                if refs:
+                    continue
+            last_exec = max(last_exec, n or 0)
+        if last_change > last_exec:
+            return (
+                f"{rel} changed at step {last_change} "
+                f"after the last execution of it (step "
+                f"{last_exec or 'none'}), so the execution "
+                "result in this finish is stale evidence "
+                "(no run_python/run_tests step follows "
+                "the last change) "
+                "for the current file — re-run it (and "
+                "its self-test) after the last change, "
+                "then finish with that fresh result; "
+                "never close on a run that predates the "
+                "artifact")
+    return None
+
+
 def _selfimprove_finish_defect(state, summary):
     """Off-topic / ungrounded self-improve finish defect
     (v1.0.57, round-42 probe): canonical B markers must
@@ -9180,6 +9250,46 @@ def _wrapper_green_code(state):
         if green and not failed_after:
             return rel, green
     return None
+
+
+def _wall_pivot_suffix(state):
+    """Steer suffix when the open wall budget is spent
+    and a demanded deliverable file is still unproduced:
+    write it NOW from held evidence, sections for what
+    could not be verified labelled unverified — the
+    false-completion probe looped opens/searches for
+    600s holding evidence and produced no report."""
+    spent = float(state.get("browser_open_spent") or 0.0)
+    if spent < 280:
+        return ""
+    task = state.get("task_text") or ""
+    demand = _file_demand(task, state.get("baseline"))
+    # Output files the task names to write are not in
+    # the baseline snapshot — audit-report.md is the
+    # deliverable, not an input.
+    for name in re.findall(
+            r"\b[\w][\w.-]*\.(?:md|txt|json|csv|html)\b",
+            task):
+        if name not in demand:
+            demand.append(name)
+    produced = state.get("produced") or []
+    missing = [d for d in demand
+               if d not in produced
+               and os.path.basename(d) not in
+               [os.path.basename(x) for x in produced]]
+    if missing:
+        return (" The browser-open wall budget is spent "
+                "and " + ", ".join(missing) + " is still "
+                "unproduced: do NOT open or search again. "
+                "Write that file NOW from the evidence "
+                "already held, one section per topic the "
+                "task names, labelling anything you could "
+                "not verify as unverified with the wall "
+                "named, then finish with the full report.")
+    return (" The browser-open wall budget is spent: do "
+            "NOT open again. Finish NOW from the evidence "
+            "already held, labelling unverified fields "
+            "as unverified.")
 
 
 def _verified_code_candidate(state):
@@ -13299,6 +13409,20 @@ class TaskLoop:
                 state["brokencode_bounces"] = state.get(
                     "brokencode_bounces", 0) + 1
             return (bc_defect + ".", None, None)
+        stale_defect = _stale_execution_finish_defect(
+            state, summary)
+        if stale_defect:
+            if deterministic:
+                return (stale_defect + ".", None, None)
+            if count_offence and state.get(
+                    "staleexec_bounces", 0) >= 2:
+                return None, None, (
+                    "the finish still closes on stale "
+                    "execution evidence: " + stale_defect)
+            if count_offence:
+                state["staleexec_bounces"] = state.get(
+                    "staleexec_bounces", 0) + 1
+            return (stale_defect + ".", None, None)
         si_defect = _selfimprove_finish_defect(state, summary)
         if si_defect and not deterministic:
             if count_offence and state.get(
@@ -15109,7 +15233,16 @@ class TaskLoop:
         open with most of the open wall budget spent),
         and once more after two further failed opens;
         the ledger rides the checkpoint."""
-        if state.get("wall_steered", 0) >= 2:
+        # (1.0.89 probe-timeout repair) The two-steer cap
+        # must not silence the steer once the open wall
+        # budget itself is spent: false-completion probe
+        # burned 600s re-opening after the budget error.
+        # Spent budget earns steers up to four, each one
+        # naming the write/finish pivot below.
+        spent0 = float(state.get("browser_open_spent")
+                       or 0.0)
+        if state.get("wall_steered", 0) >= \
+                (4 if spent0 >= 280 else 2):
             return
         # (v1.0.30, battery-#2 fixes 2/7) Failed opens
         # are classified by page shape (see
@@ -15233,7 +15366,8 @@ class TaskLoop:
                "labelled as one source with the others "
                "walled. Each further open spends the "
                "task's wall."
-               if one_source_wall else "")})
+               if one_source_wall else "")
+            + _wall_pivot_suffix(state)})
         self._checkpoint(state)
 
     def _maybe_canonical_recovery_steer(self, state, messages):

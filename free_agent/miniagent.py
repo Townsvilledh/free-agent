@@ -674,14 +674,29 @@ def proof_checklist(observations=None, now=None,
                      "evidence_needed": evidence,
                      "state": state})
     passed = sum(1 for r in rows if r["state"] == "pass")
+    stale = sum(1 for r in rows if r["state"] == "stale")
+    failed = sum(1 for r in rows if r["state"] == "fail")
+    nxt = next((r for r in rows
+                if r["state"] != "pass"), None)
+    # 1.0.89 depth: the board names stale/fail counts
+    # and the exact next phone step, never a bare
+    # fraction that hides expired evidence.
+    detail = f"{passed}/{len(rows)} steps observed passing"
+    if stale:
+        detail += f", {stale} stale (re-observe)"
+    if failed:
+        detail += f", {failed} failing"
     return {
         "steps": rows, "passed": passed,
+        "stale": stale, "failed": failed,
         "total": len(rows),
         "proven": passed == len(rows),
+        "next_step": (None if nxt is None else
+                      f"{nxt['step']}: {nxt['check']} "
+                      f"({nxt['state']}) — evidence: "
+                      f"{nxt['evidence_needed']}"),
         "claim": ("on-device private mode proven on "
                   "this phone" if passed == len(rows)
                   else "on-device private mode NOT "
-                       "proven yet — "
-                       f"{passed}/{len(rows)} steps "
-                       "observed passing"),
+                       "proven yet — " + detail),
     }

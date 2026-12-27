@@ -607,6 +607,22 @@ class ConnectorRuntime:
                     "Settings → Connectors through "
                     "the secure box — never in chat: "
                     + ", ".join(missing))
+        elif self.quarantined or (
+                self.consented_hash is not None and
+                self.consented_hash !=
+                manifest_hash(self.manifest)):
+            # 1.0.89 depth: READY must never dress a
+            # quarantined / rug-pulled manifest.
+            verdict = "QUARANTINED_RECONSENT"
+            step = ("manifest changed since consent; "
+                    "re-consent in Settings → Connectors "
+                    "before any tool runs")
+        elif probe_freshness(self.last_probe)[0] == \
+                "STALE_PROBE":
+            verdict = "STALE_PROBE"
+            step = ("last probe is over 24h old; "
+                    "re-probe before quoting this "
+                    "connector as connected")
         elif self.state == "enabled":
             verdict = "READY_READ"
             step = ("read tools may run; write is a "

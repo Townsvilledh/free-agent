@@ -560,7 +560,10 @@ def render(plan, out_wav):
                            else pick(kicks), when,
                            gain=sec_gain * (0.82 * kvel
                            if ksnd is None else 1.15 * kvel))
-                    i = int(when * SR)
+                    # Human jitter can push the first
+                    # kick before sample 0; clamp or the
+                    # envelope slice shape breaks.
+                    i = max(0, int(when * SR))
                     m = min(n, i + int(0.22 * SR))
                     kick_env[i:m] = np.maximum(
                         kick_env[i:m],
@@ -718,8 +721,14 @@ def quality_gate(buf, p, hat_vels, bar_dur):
                          ("air", 8000, 16000)):
         bands[name] = round(100 * spec[(f >= lo) & (f < hi)].sum() / tot, 1)
     peak = float(np.abs(buf).max()) or 1
-    rms = float(np.sqrt(np.mean(buf ** 2))) or 1
-    crest = 20 * math.log10(peak / rms)
+    # 1.0.89 internal iteration: crest measured on the
+    # active section (seg), not whole file — intro
+    # sweep + outro fade drag whole-file RMS down and
+    # failed musical takes at 17.0-17.1dB on fade
+    # maths, not dynamics. Ceiling still whole-file.
+    seg_peak = float(np.abs(seg).max()) or 1
+    seg_rms = float(np.sqrt(np.mean(seg ** 2))) or 1
+    crest = 20 * math.log10(seg_peak / seg_rms)
     bar_n = int(bar_dur * SR)
     corrs = []
     start = int(16 * SR)
