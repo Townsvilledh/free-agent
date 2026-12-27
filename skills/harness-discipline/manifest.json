@@ -1,0 +1,15 @@
+{
+  "name": "harness-discipline",
+  "licence": "own-work",
+  "triggers": [
+    "plan annotation",
+    "annotate the plan",
+    "approve the plan",
+    "loop budget",
+    "step budget",
+    "tool adapter",
+    "stop reason",
+    "harness"
+  ],
+  "version": "1.0.0"
+}

@@ -153,7 +153,7 @@ class WorktreePackTest(unittest.TestCase):
         names = [p["name"] for p in packs]
         self.assertIn("worktree-discipline", names)
         self.assertEqual(refused, [])
-        self.assertEqual(len(packs), 24)
+        self.assertEqual(len(packs), 25)
         picked = skills.select_skills(
             "two agents keep colliding in git, "
             "set up a worktree per branch job",
