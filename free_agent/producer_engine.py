@@ -487,7 +487,16 @@ def render(plan, out_wav):
     section_map = []
     for sec in p["sections"]:
         section_map.append({"name": sec["name"], "start_bar": bar + 1,
-                            "bars": int(sec["bars"])})
+                            "bars": int(sec["bars"]),
+                            "energy": {"intro": 3, "verse": 6,
+                                       "verse2": 6, "hook": 9,
+                                       "hook2": 10, "chorus": 9,
+                                       "breakdown": 4,
+                                       "outro": 3}.get(
+                                           sec["name"], 6),
+                            "drums": sec.get("drums"),
+                            "bass": sec.get("bass"),
+                            "extra": sec.get("extra")})
         drift *= 0.5  # section boundary reset
         for sb in range(int(sec["bars"])):
             drift = float(np.clip(
@@ -616,6 +625,15 @@ def render(plan, out_wav):
                            pan=-0.3 + 0.2 * vi)
             bar += 1
 
+    # Mix stage: carve mud 200-500Hz from the music so
+    # kick/bass own the low end and the vocal band
+    # stays open; lows mono (kick+bass centre law).
+    for c in range(2):
+        mud = _bp(music[:, c], 200, 500)
+        music[:, c] -= mud * 0.45
+    low = _lp((music[:, 0] + music[:, 1]) / 2, 140)
+    for c in range(2):
+        music[:, c] = _hp(music[:, c], 140) + low
     # Sidechain: music ducks under the kick.
     duck = 1 - 0.38 * kick_env
     music *= duck[:, None]
@@ -624,6 +642,10 @@ def render(plan, out_wav):
     env_f = _lp(np.abs(drums).max(axis=1), 24)
     gain_red = 1 / (1 + 2.2 * np.maximum(env_f - 0.55, 0))
     drums *= gain_red[:, None]
+    # Parallel crush blended under dry drums (punch
+    # without flattening transients).
+    crush = np.tanh(drums * 3.2) / 3.2
+    drums = drums * 0.82 + crush * 0.35
     music[:,0]+= _hp(music[:,0],1800)*0.55; music[:,1]+= _hp(music[:,1],1800)*0.55
     buf = drums * 0.88 + music
     # Room: generated stereo impulse, snare/chop send level.
@@ -634,11 +656,13 @@ def render(plan, out_wav):
     wet = np.stack([fftconvolve(buf[:, 0], ir[0])[:n],
                     fftconvolve(buf[:, 1], ir[1])[:n]], axis=1)
     wet /= (np.abs(wet).max() or 1)
-    buf += wet * 0.055
+    for c in range(2):  # reverb return HP/LP law
+        wet[:, c] = _lp(_hp(wet[:, c], 220), 7500)
+    buf += wet * 0.05
     # Vinyl bed, quieter than v1.
-    noise = _hp(_lp(rng.standard_normal(n), 4800), 1000)
-    buf[:, 0] += noise * 0.006
-    buf[:, 1] += _hp(_lp(rng.standard_normal(n), 4800), 1000) * 0.006
+    noise = _hp(_lp(rng.standard_normal(n), 9000), 300)
+    buf[:, 0] += noise * 0.0035
+    buf[:, 1] += _hp(_lp(rng.standard_normal(n), 9000), 300) * 0.0035
     # Intro filter sweep + outro fade.
     intro_n = int(2 * bar_dur * SR)
     sweep = _lp(buf[:intro_n, 0], 900), _lp(buf[:intro_n, 1], 900)
