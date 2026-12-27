@@ -301,18 +301,18 @@ def _voice_lead(prev, chord):
     harmony allows, top note sings a line)."""
     if not prev:
         return list(chord)
+    # Common tones stay exactly; other voices take the
+    # octave nearest the previous voicing's centre so
+    # register never climbs bar over bar.
+    centre = sum(prev) / len(prev)
     out = []
-    used = set()
     for note in chord:
-        best = min(prev, key=lambda q: abs(q - note)
-                   + (12 if q in used else 0))
-        cand = note
-        while cand - best > 6:
-            cand -= 12
-        while best - cand > 6:
-            cand += 12
-        out.append(cand)
-        used.add(best)
+        if note in prev:
+            out.append(note)
+            continue
+        cands = [note - 12, note, note + 12]
+        out.append(min(cands,
+                       key=lambda c: abs(c - centre)))
     return sorted(out)
 
 
