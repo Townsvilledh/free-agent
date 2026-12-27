@@ -1,4 +1,4 @@
-"""1.0.83: inventory R9/R10/R15 — curriculum map,
+"""1.0.84: inventory R9/R10/R15 — curriculum map,
 design-reference spec gate, Solana/auth/key-authority/
 reference-index packs + machinery, magic-byte classifier
 extension (wasm/dex/class/zstd/tar/avif/heic/polyglot).
