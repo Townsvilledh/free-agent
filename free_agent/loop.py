@@ -795,7 +795,11 @@ def _output_claim_text(entry):
     finish must land carrying it. A filename-shaped
     entry (one token, path/extension shape) is a file
     claim and verifies as a file, as before."""
-    text = (entry or "").strip()
+    if isinstance(entry, dict):
+        entry = (entry.get("text") or entry.get("content")
+                 or entry.get("path") or entry.get("name")
+                 or "")
+    text = str(entry or "").strip()
     if len(text.split()) < 3:
         return None
     if re.fullmatch(r"[\w./~\-]+", text):
