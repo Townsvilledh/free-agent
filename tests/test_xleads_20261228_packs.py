@@ -82,3 +82,18 @@ class XBatch28Part2Test(unittest.TestCase):
         self.assertIn("authorised\nself-audit only",
                       pack_text("security-self-audit"))
         self.assertIn("Checkmate", pack_text("hackathon-entry"))
+
+
+class CreativeGateTest(unittest.TestCase):
+    def test_full_capability_plan_and_proof(self):
+        from free_agent import creative_gate as cg
+        caps = {d: "route" for d in cg.DIMENSIONS}
+        plan = cg.plan_creative_task("ogo-era", "trailer", caps)
+        self.assertTrue(plan["ready_to_produce"])
+        scores = {d: 85 for d in cg.DIMENSIONS}
+        self.assertTrue(cg.proof_gate(plan, scores)["pass"])
+        del caps["music_sound"]
+        plan2 = cg.plan_creative_task("tala", "ad", caps)
+        self.assertFalse(plan2["ready_to_produce"])
+        self.assertIn("music_sound", plan2["gaps"])
+        self.assertFalse(cg.proof_gate(plan, {})["pass"])

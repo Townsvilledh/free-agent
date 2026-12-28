@@ -26,3 +26,14 @@ capability dependence. Open weights she controls, licence-verified.
 - Animation styles are dialects, not defaults: flat 2D, anime,
   HD 3D near-human, comic, painterly — chosen per brief, held
   consistent, character model sheet locked before motion.
+
+## Tools for everything (28 Dec)
+Every creative task — Tra-ap, OGO ERA, AMONG MEN, Fluid, TALA,
+game, film, music — plans full-capability use before producing:
+storyline, character consistency, alive motion, living
+background, music/sound, 3D/visual craft, product fit,
+provenance. Better 3D, visual, motion and music than shallow
+diffusion cut-and-paste; alive, beautiful, consistent or it
+does not reach grade. Internal proof gate: every dimension
+scored, unmeasured fails, mean at bar and none below floor
+(free_agent/creative_gate.py enforces the planning record).
