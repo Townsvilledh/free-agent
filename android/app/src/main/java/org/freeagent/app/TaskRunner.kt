@@ -1675,7 +1675,13 @@ class TaskRunner(private val context: Context) {
                         summaryText, finishObservations,
                         FinishChecks.assistantTextsOf(messages),
                         planDemandsTools ||
-                            demandedFiles.isNotEmpty())
+                            demandedFiles.isNotEmpty(),
+                        text,
+                        producedContentsFor(
+                            id,
+                            PendingFinish.produced(
+                                store.get(id) ?: task))
+                            .values)
                 if (consistency != null) {
                     val bounces = (store.get(id) ?: task).optInt(
                         FinishChecks.CONSISTENCY_BOUNCES_FIELD, 0)
@@ -1952,7 +1958,9 @@ class TaskRunner(private val context: Context) {
                 // field line itself. One bounce; a
                 // second parks — never completed wrong.
                 val pageFactDefect = FinishChecks
-                    .pageFactDefect(text, summaryText)
+                    .pageFactDefect(
+                        text, summaryText,
+                        finishObservations)
                 if (pageFactDefect != null) {
                     if (!bounceFinishOnce(
                             id,
@@ -3254,7 +3262,8 @@ class TaskRunner(private val context: Context) {
         }
         FinishChecks.consistencyContradiction(
             summary, observations,
-            FinishChecks.assistantTextsOf(messages), false
+            FinishChecks.assistantTextsOf(messages), false,
+            text, producedContentsFor(id, produced).values
         )?.let { return refused(it) }
         FinishChecks.degenerateReason(
             summary, outputs, produced,
@@ -3465,7 +3474,11 @@ class TaskRunner(private val context: Context) {
                 pending.summary, observations,
                 FinishChecks.assistantTextsOf(
                     task.optJSONArray("messages") ?: JSONArray()),
-                false
+                false,
+                task.optString("text"),
+                producedContentsFor(
+                    id, PendingFinish.produced(task))
+                    .values
             ) != null
         ) {
             return false

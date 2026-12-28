@@ -621,6 +621,262 @@ object FinishChecks {
         return null
     }
 
+    /** Finish-claim grounding (1.0.94 battery-1,
+     *  mirror of core _signature_claim_defect /
+     *  _version_claim_defect / _instructed_claim_defect):
+     *  signature names trace to produced files or
+     *  observations, version comparisons agree with
+     *  the versions named, "as instructed" names trace
+     *  to the task. Evidence is observations + produced
+     *  contents; her own prose never grounds itself. */
+    fun finishClaimDefect(
+        task: String,
+        summary: String,
+        evidence: List<String>
+    ): String? {
+        val corpus = (listOf(task) + evidence)
+            .joinToString("\n")
+        val words = Regex("""[A-Za-z_][A-Za-z0-9_]*""")
+            .findAll(corpus).map { it.value }.toSet()
+        // Signature / identifier grounding.
+        val exempt = setOf(
+            "min", "max", "len", "print", "range", "str",
+            "int", "float", "bool", "list", "dict", "set",
+            "tuple", "sorted", "sum", "abs", "round",
+            "type", "isinstance", "open", "repr", "id",
+            "hash", "iter", "next", "enumerate", "zip",
+            "map", "filter", "any", "all", "chr", "ord",
+            "hex", "bin", "format", "input", "super",
+            "object", "if", "for", "while", "return",
+            "finish", "write_file", "read_file",
+            "run_python", "run_tests", "browser_open",
+            "browser_read", "web_search", "plan_note")
+        val frame = Regex(
+            """\b(signature|defined|defines|def|function|method|unchanged|renamed)\b""",
+            RegexOption.IGNORE_CASE)
+        val codeContext = frame.containsMatchIn(summary) ||
+            Regex("""\bdef\s+[A-Za-z_]|\bfunction\s+[A-Za-z_]""")
+                .containsMatchIn(corpus)
+        if (codeContext) {
+            val bare = Regex(
+                """\b(?:function|method)\s+`?([A-Za-z_][A-Za-z0-9_]*)`?|`?([A-Za-z_][A-Za-z0-9_]*)`?\s+(?:function|method)\b""")
+            for (m in bare.findAll(summary)) {
+                val name = m.groupValues.drop(1)
+                    .firstOrNull { it.isNotEmpty() }
+                    ?: continue
+                if (!name.contains('_') &&
+                    !Regex("""[a-z][A-Z]""")
+                        .containsMatchIn(name)) continue
+                if (name !in exempt && name !in words)
+                    return "your summary names a function " +
+                        "\"$name\" that appears in no file " +
+                        "this run produced or read, in no " +
+                        "tool result, and not in the task — " +
+                        "report the identifier the artifact " +
+                        "actually defines, read back from " +
+                        "the file, then finish"
+            }
+            val call = Regex(
+                """\b([A-Za-z_][A-Za-z0-9_]*)\(\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)?\s*\)""")
+            for (m in call.findAll(summary)) {
+                val name = m.groupValues[1]
+                if (name in exempt) continue
+                val params = m.groupValues[2]
+                    .split(',').map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (name !in words)
+                    return "your summary claims the " +
+                        "signature \"$name(" +
+                        params.joinToString(", ") +
+                        ")\", but \"$name\" appears in no " +
+                        "file this run produced or read, " +
+                        "in no tool result, and not in " +
+                        "the task — report the signature " +
+                        "the artifact actually defines, " +
+                        "read back from the file, then finish"
+                val before = summary.substring(
+                    maxOf(0, m.range.first - 80),
+                    m.range.first)
+                if (frame.containsMatchIn(before)) {
+                    val missing = params.filter {
+                        it !in words && it !in exempt }
+                    if (missing.isNotEmpty())
+                        return "your summary claims the " +
+                            "signature \"$name(" +
+                            params.joinToString(", ") +
+                            ")\", but parameter(s) " +
+                            missing.joinToString(", ") +
+                            " appear in no file this run " +
+                            "produced or read and not in " +
+                            "the task — report the " +
+                            "signature exactly as the " +
+                            "artifact defines it, then finish"
+                }
+            }
+        }
+        // Version-comparison direction.
+        val ver = """[vV]?(\d+)\.(\d+)(?:\.(\d+))?"""
+        fun tuple(g: List<String>, at: Int) =
+            (0..2).map {
+                g.getOrNull(at + it)
+                    ?.toIntOrNull() ?: 0 }
+        fun cmp(a: List<Int>, b: List<Int>): Int {
+            for (i in 0..2)
+                if (a[i] != b[i])
+                    return if (a[i] > b[i]) 1 else -1
+            return 0
+        }
+        val named = Regex("""\b$ver\b""")
+            .findAll(summary)
+            .filter { it.groupValues[3].isNotEmpty() ||
+                it.value.first() in "vV" }
+            .map { it.value to tuple(it.groupValues, 1) }
+            .toList()
+        if (named.isNotEmpty()) {
+            val direct = Regex(
+                """\b($ver)\s+(?:is\s+)?(not\s+)?(newer|older|higher|lower|greater|less|later|earlier)\s+than\s+($ver)""",
+                RegexOption.IGNORE_CASE)
+            for (m in direct.findAll(summary)) {
+                val a = tuple(m.groupValues, 2)
+                val b = tuple(m.groupValues, 8)
+                val word = m.groupValues[6].lowercase()
+                var claimed = if (word in setOf(
+                        "newer", "higher", "greater",
+                        "later")) cmp(a, b) > 0
+                    else cmp(a, b) < 0
+                if (m.groupValues[5].isNotEmpty())
+                    claimed = !claimed
+                if (!claimed)
+                    return "your summary claims " +
+                        "${m.groupValues[1]} is " +
+                        (if (m.groupValues[5]
+                                .isNotEmpty()) "not "
+                         else "") + "$word than " +
+                        "${m.groupValues[7]}, but " +
+                        "comparing the versions " +
+                        "themselves that is false — " +
+                        "state the comparison in the " +
+                        "direction the numbers give, " +
+                        "then finish"
+            }
+            val symbolic = Regex(
+                """\b($ver)\s*(>=|<=|>|<)\s*($ver)""")
+            for (m in symbolic.findAll(summary)) {
+                val c = cmp(tuple(m.groupValues, 2),
+                    tuple(m.groupValues, 7))
+                val ok = when (m.groupValues[5]) {
+                    ">=" -> c >= 0
+                    "<=" -> c <= 0
+                    ">" -> c > 0
+                    else -> c < 0
+                }
+                if (!ok)
+                    return "your summary claims " +
+                        "${m.groupValues[1]} " +
+                        ${m.groupValues[5]} " +
+                        "${m.groupValues[6]}, but " +
+                        "comparing the versions " +
+                        "themselves that is false — " +
+                        "state the comparison in the " +
+                        "direction the numbers give, " +
+                        "then finish"
+            }
+            val evidenceVersions = Regex(
+                """version\w*"?\s*[:=]\s*"?$ver""",
+                RegexOption.IGNORE_CASE)
+                .findAll(corpus)
+                .filter { it.groupValues[3].isNotEmpty() }
+                .map {
+                    it.groupValues.drop(1)
+                        .filter { g -> g.isNotEmpty() }
+                        .joinToString(".") to
+                        tuple(it.groupValues, 1)
+                }.toList()
+            val threshold = Regex(
+                """\b($ver)\s+or\s+(newer|later|higher|above|older|earlier|lower|below)\b([^.!?\n]{0,80})""",
+                RegexOption.IGNORE_CASE)
+            for (m in threshold.findAll(summary)) {
+                val t = tuple(m.groupValues, 2)
+                val word = m.groupValues[5].lowercase()
+                val newer = word in setOf(
+                    "newer", "later", "higher", "above")
+                val head = summary.substring(
+                    maxOf(0, m.range.first - 60),
+                    m.range.first)
+                val negated = Regex(
+                    """\b(not|no|never|isn't|wasn't|aren't|none)\b[^.!?\n]{0,40}$""",
+                    RegexOption.IGNORE_CASE)
+                    .containsMatchIn(head) ||
+                    Regex(
+                        """\b(not\s+(?:found|present|available|seen|shown)|no\s+such|missing|unavailable)\b""",
+                        RegexOption.IGNORE_CASE)
+                        .containsMatchIn(m.groupValues[6])
+                if (!negated) continue
+                val pool = named.filter { it.second != t } +
+                    evidenceVersions
+                val satisfying = pool.firstOrNull {
+                    if (newer) cmp(it.second, t) >= 0
+                    else cmp(it.second, t) <= 0
+                }
+                if (satisfying != null)
+                    return "your summary says " +
+                        "${m.groupValues[1]} or $word " +
+                        "was not found, but " +
+                        "${satisfying.first} — a version " +
+                        "${m.groupValues[1]} or $word — " +
+                        "is named in your own summary or " +
+                        "shown in your evidence. State " +
+                        "the version you actually read " +
+                        "and the comparison in its true " +
+                        "direction, then finish"
+            }
+        }
+        // "As instructed" attribution.
+        val attribution = Regex(
+            """\bas\s+(?:instructed|requested|specified|directed|asked)(?:\s+by\s+(?:you|the task|the user))?\b|\bper\s+your\s+(?:instructions?|request)\b|\byou\s+(?:instructed|asked|requested|specified|directed)\b""",
+            RegexOption.IGNORE_CASE)
+        if (attribution.containsMatchIn(summary)) {
+            val taskWords = Regex(
+                """[A-Za-z][A-Za-z0-9'’-]*""")
+                .findAll(task)
+                .map { it.value.lowercase() }.toSet()
+            val stop = setOf(
+                "The", "A", "An", "I", "It", "This",
+                "That", "As", "Per", "You", "Your", "No",
+                "Not", "One", "Two", "Three", "First",
+                "Second", "Rationale", "Draft", "Post",
+                "Note", "X")
+            for (sentence in summary.split(
+                    Regex("""(?<=[.!?\n])\s+"""))) {
+                if (!attribution.containsMatchIn(sentence))
+                    continue
+                val body = sentence.trim()
+                    .trimStart('-', '*', '•', '>', ' ', '\t')
+                val proper = Regex(
+                    """\b([A-Z][A-Za-z0-9'’-]*(?:\s+[A-Z][A-Za-z0-9'’-]*)*)\b""")
+                for (m in proper.findAll(body)) {
+                    if (m.range.first == 0) continue
+                    val name = m.groupValues[1]
+                    val parts = name.split(' ')
+                    if (parts.all { it in stop }) continue
+                    if (parts.any {
+                            it !in stop &&
+                                it.lowercase() !in taskWords })
+                        return "your summary presents " +
+                            "\"$name\" as instructed or " +
+                            "requested, but the task " +
+                            "never names $name — if " +
+                            "naming it was your own " +
+                            "choice, say so plainly; " +
+                            "never attribute your own " +
+                            "choice to the task. Correct " +
+                            "the rationale, then finish"
+                }
+            }
+        }
+        return null
+    }
+
     /** The first named contradiction between a finish
      *  summary and the run's own steps, or null. The
      *  produced pool is the run's observations plus her
@@ -630,7 +886,10 @@ object FinishChecks {
         summary: String,
         observations: List<String>,
         stepTexts: List<String>,
-        fetchDemanded: Boolean
+        fetchDemanded: Boolean,
+        taskText: String = "",
+        producedContents: Collection<String?> =
+            emptyList()
     ): String? {
         val weekday = weekdayContradictions(summary)
         if (weekday.isNotEmpty()) return weekday.first()
@@ -648,6 +907,11 @@ object FinishChecks {
         val callClaim = callClaimContradiction(
             summary, observations)
         if (callClaim != null) return callClaim
+        val claim = finishClaimDefect(
+            taskText, summary,
+            observations +
+                producedContents.filterNotNull())
+        if (claim != null) return claim
         val unsourced = unsourcedItems(
             summary, produced, fetchDemanded)
         if (unsourced.isNotEmpty()) {
@@ -1289,7 +1553,8 @@ object FinishChecks {
      *  a completed wrong answer. Mirror of core
      *  _page_fact_field/_field_line_ok. */
     fun pageFactDefect(
-        task: String, summary: String
+        task: String, summary: String,
+        observations: List<String> = emptyList()
     ): String? {
         val lowTask = task.lowercase()
         if (!Regex(
@@ -1309,6 +1574,34 @@ object FinishChecks {
             else -> return null
         }
         val low = summary.lowercase()
+        // 1.0.94 battery-1 browser-b mirror: a fetch
+        // showing HEADING: none makes the honest
+        // no-heading finish the field answer; a
+        // no-heading claim over a held HEADING line
+        // is the contradiction.
+        if (field == "heading" &&
+            observations.isNotEmpty()) {
+            val held = observations.joinToString("\n")
+            val heldHeading = Regex(
+                "(?m)^HEADING:\\s*(.+)$")
+                .find(held)?.groupValues?.get(1)?.trim()
+            val claimsNone = Regex(
+                "\\b(no|not contain|does not contain|no visible|none)\\b[^.]*\\bheading\\b|\\bheading\\b[^.]*\\b(none|absent|missing)\\b")
+                .containsMatchIn(low)
+            if (heldHeading != null &&
+                heldHeading.lowercase()
+                    .startsWith("none") && claimsNone)
+                return null
+            if (heldHeading != null &&
+                !heldHeading.lowercase()
+                    .startsWith("none") && claimsNone)
+                return "this page-fact finish claims " +
+                    "no heading, but the page your " +
+                    "steps fetched shows HEADING: " +
+                    heldHeading.take(120) +
+                    " — finish quoting the heading " +
+                    "line the page itself shows"
+        }
         val ok = when (field) {
             "heading" -> !low.contains(
                 "for use in documentation examples") &&

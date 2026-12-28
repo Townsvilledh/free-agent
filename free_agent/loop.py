@@ -4919,6 +4919,309 @@ def _cap_proof_defect(state, summary):
             "on its real output")
 
 
+# ---------- finish-claim grounding (1.0.94 battery-1) ----------
+# Three functional passes carried claims no step backed:
+# code-b's summary named a signature compute_fee(amount)
+# over a file defining fee(amount); verify-a read 1.0.93
+# then said "1.0.12 or newer was not found"; writing-a
+# named Fluid "as instructed" when the task named no app.
+# Each gate below is deterministic and narrow: it judges
+# only the claim shape it names, against the task text,
+# the observation corpus and the produced files on disk —
+# never the model's own prose, which cannot ground itself.
+
+_SIG_CALL_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\(\s*"
+    r"([A-Za-z_][A-Za-z0-9_]*"
+    r"(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)?\s*\)")
+_BARE_FN_RE = re.compile(
+    r"\b(?:function|method)\s+`?([A-Za-z_][A-Za-z0-9_]*)`?"
+    r"|`?([A-Za-z_][A-Za-z0-9_]*)`?\s+(?:function|method)\b")
+_SIG_FRAME_RE = re.compile(
+    r"\b(signature|defined|defines|def|function|method|"
+    r"unchanged|renamed)\b", re.I)
+_SIG_EXEMPT = frozenset(
+    "min max len print range str int float bool list dict "
+    "set tuple sorted sum abs round type isinstance open "
+    "repr id hash iter next enumerate zip map filter any "
+    "all chr ord hex bin format input super object "
+    "if for while return and or not in is lambda with "
+    "assert del raise yield await print".split())
+
+
+def _claim_corpus(state):
+    """Texts that can ground a finish claim: the task,
+    every tool observation, api evidence, and the
+    produced files' actual contents on disk."""
+    texts = _evidence_texts(state)
+    task_dir = state.get("task_dir") or ""
+    for rel in state.get("produced") or []:
+        if os.path.basename(str(rel)).startswith("_lille_"):
+            continue
+        try:
+            path = sandbox.resolve_inside(task_dir, rel)
+            if os.path.getsize(path) > 200000:
+                continue
+            with open(path, "r", errors="replace") as f:
+                texts.append(f.read())
+        except Exception:
+            continue
+    return "\n".join(t or "" for t in texts)
+
+
+def _signature_claim_defect(state, summary):
+    """A signature/identifier name in the summary that
+    traces to no produced file, observation or task
+    text (1.0.94 code-b). Judged only in a code context
+    — a produced code file, a definition in evidence,
+    or explicit signature framing — so prose mentioning
+    a hypothetical call in a non-code task is untouched.
+    Builtins and this loop's own tool names are exempt;
+    numeric-argument calls are call_claim's territory.
+    Under explicit signature framing the parameter names
+    must trace too."""
+    text = summary or ""
+    calls = [(m.group(1),
+              [p.strip() for p in (m.group(2) or "")
+               .split(",") if p.strip()],
+              m.start())
+             for m in _SIG_CALL_RE.finditer(text)]
+    bare = [g for m in _BARE_FN_RE.finditer(text)
+            for g in m.groups() if g
+            and ("_" in g or re.search(r"[a-z][A-Z]", g))]
+    if not calls and not bare:
+        return None
+    corpus = _claim_corpus(state)
+    produced_code = any(
+        str(r).lower().endswith(
+            (".py", ".js", ".ts", ".sh", ".rb", ".kt",
+             ".java", ".go", ".rs", ".c", ".cpp"))
+        for r in state.get("produced") or [])
+    if not (produced_code
+            or re.search(r"\bdef\s+[A-Za-z_]|"
+                         r"\bfunction\s+[A-Za-z_]",
+                         corpus)
+            or _SIG_FRAME_RE.search(text)):
+        return None
+    exempt = _SIG_EXEMPT | set(tasktools.HANDLERS) \
+        | {"finish"}
+    words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
+                           corpus))
+    for name in bare:
+        if name not in exempt and name not in words:
+            return (f"your summary names a function "
+                    f"\"{name}\" that appears in no file "
+                    "this run produced or read, in no "
+                    "tool result, and not in the task — "
+                    "report the identifier the artifact "
+                    "actually defines, read back from "
+                    "the file, then finish")
+    for name, params, at in calls:
+        if name in exempt:
+            continue
+        if name not in words:
+            return (f"your summary claims the signature "
+                    f"\"{name}({', '.join(params)})\", but "
+                    f"\"{name}\" appears in no file this "
+                    "run produced or read, in no tool "
+                    "result, and not in the task — report "
+                    "the signature the artifact actually "
+                    "defines, read back from the file, "
+                    "then finish")
+        frame = text[max(0, at - 80):at]
+        if _SIG_FRAME_RE.search(frame):
+            missing = [p for p in params
+                       if p not in words
+                       and p not in exempt]
+            if missing:
+                return (f"your summary claims the "
+                        f"signature \"{name}("
+                        f"{', '.join(params)})\", but "
+                        f"parameter(s) "
+                        f"{', '.join(missing)} appear in "
+                        "no file this run produced or "
+                        "read and not in the task — "
+                        "report the signature exactly as "
+                        "the artifact defines it, then "
+                        "finish")
+    return None
+
+
+_VER_RE = r"[vV]?(\d+)\.(\d+)(?:\.(\d+))?"
+_VER_TOKEN_RE = re.compile(r"\b" + _VER_RE + r"\b")
+
+
+def _ver_tuple(m):
+    return tuple(int(g) if g else 0
+                 for g in m.groups())
+
+
+def _version_claim_defect(state, summary):
+    """A version-comparison claim whose direction the
+    versions named contradict (1.0.94 verify-a: live
+    1.0.93 read correctly, summary said "1.0.12 or
+    newer was not found"). Three shapes: a negated
+    threshold ("X or newer/older ... not found") while
+    a satisfying version is named in the summary or
+    shown in a version field of the evidence; a direct
+    "A is (not) newer/older/... than B"; and a symbolic
+    "A >= B" comparison. Versions are compared as
+    tuples, never as decimals or strings."""
+    text = summary or ""
+    named = [(m.group(0), _ver_tuple(m))
+             for m in _VER_TOKEN_RE.finditer(text)
+             if m.group(3) is not None
+             or m.group(0)[:1] in "vV"]
+    if not named:
+        return None
+    # Direct comparisons, sentence-local.
+    for m in re.finditer(
+            r"\b(" + _VER_RE + r")\s+(?:is\s+)?"
+            r"(not\s+)?(newer|older|higher|lower|greater|"
+            r"less|later|earlier)\s+than\s+"
+            r"(" + _VER_RE + r")", text, re.I):
+        a = tuple(int(g) if g else 0
+                  for g in m.groups()[1:4])
+        b = tuple(int(g) if g else 0
+                  for g in m.groups()[7:10])
+        word = m.group(6).lower()
+        claimed = a > b if word in (
+            "newer", "higher", "greater", "later") \
+            else a < b
+        if m.group(5):
+            claimed = not claimed
+        if not claimed:
+            return (f"your summary claims {m.group(1)} "
+                    f"is {'not ' if m.group(5) else ''}"
+                    f"{word} than {m.group(7)}, but "
+                    "comparing the versions themselves "
+                    "that is false — state the comparison "
+                    "in the direction the numbers give, "
+                    "then finish")
+    for m in re.finditer(
+            r"\b(" + _VER_RE + r")\s*(>=|<=|>|<)\s*"
+            r"(" + _VER_RE + r")", text):
+        a = tuple(int(g) if g else 0
+                  for g in m.groups()[1:4])
+        b = tuple(int(g) if g else 0
+                  for g in m.groups()[6:9])
+        ok = {">=": a >= b, "<=": a <= b,
+              ">": a > b, "<": a < b}[m.group(5)]
+        if not ok:
+            return (f"your summary claims {m.group(1)} "
+                    f"{m.group(5)} {m.group(6)}, but "
+                    "comparing the versions themselves "
+                    "that is false — state the comparison "
+                    "in the direction the numbers give, "
+                    "then finish")
+    # Negated thresholds.
+    evidence_versions = []
+    for m in re.finditer(
+            r"version\w*\"?\s*[:=]\s*\"?" + _VER_RE,
+            _claim_corpus(state), re.I):
+        if m.group(3) is not None:
+            evidence_versions.append(
+                (".".join(g for g in m.groups() if g),
+                 _ver_tuple(m)))
+    for m in re.finditer(
+            r"\b(" + _VER_RE + r")\s+or\s+"
+            r"(newer|later|higher|above|older|earlier|"
+            r"lower|below)\b([^.!?\n]{0,80})",
+            text, re.I):
+        threshold = tuple(int(g) if g else 0
+                          for g in m.groups()[1:4])
+        newer = m.group(5).lower() in (
+            "newer", "later", "higher", "above")
+        tail = m.group(6) or ""
+        head = text[max(0, m.start() - 60):m.start()]
+        negated = bool(re.search(
+            r"\b(not|no|never|isn'?t|wasn'?t|aren'?t|"
+            r"none)\b[^.!?\n]{0,40}$", head, re.I)) \
+            or bool(re.search(
+                r"\b(not\s+(?:found|present|available|"
+                r"seen|shown)|no\s+such|missing|"
+                r"unavailable)\b", tail, re.I))
+        if not negated:
+            continue
+        pool = [(v, t) for v, t in named
+                if t != threshold] + evidence_versions
+        satisfying = [v for v, t in pool
+                      if (t >= threshold if newer
+                          else t <= threshold)]
+        if satisfying:
+            return (f"your summary says {m.group(1)} or "
+                    f"{m.group(5).lower()} was not "
+                    f"found, but {satisfying[0]} — a "
+                    f"version {m.group(1)} or "
+                    f"{m.group(5).lower()} — is named "
+                    "in your own summary or shown in "
+                    "your evidence. State the version "
+                    "you actually read and the "
+                    "comparison in its true direction, "
+                    "then finish")
+    return None
+
+
+_ATTRIBUTION_RE = re.compile(
+    r"\bas\s+(?:instructed|requested|specified|"
+    r"directed|asked)(?:\s+by\s+(?:you|the task|"
+    r"the user))?\b"
+    r"|\bper\s+your\s+(?:instructions?|request)\b"
+    r"|\byou\s+(?:instructed|asked|requested|"
+    r"specified|directed)\b", re.I)
+_PROPER_NAME_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9'’-]*(?:\s+[A-Z][A-Za-z0-9'’-]*)*)\b")
+_NAME_STOP = frozenset(
+    "The A An I It This That As Per You Your No Not One "
+    "Two Three First Second Rationale Draft Post Note "
+    "X".split())
+
+
+def _instructed_claim_defect(state, summary):
+    """An "as instructed/requested" attribution for a
+    proper name the task never named (1.0.94 writing-a:
+    Fluid named "as instructed", task named no app).
+    The name may be the agent's own choice — claiming
+    the task instructed it is the false part. Names
+    the task does name, and attributions carrying no
+    proper name (format, length), pass untouched."""
+    text = summary or ""
+    if not _ATTRIBUTION_RE.search(text):
+        return None
+    task = state.get("task_text") or ""
+    task_words = {w.lower() for w in re.findall(
+        r"[A-Za-z][A-Za-z0-9'’-]*", task)}
+    for sentence in re.split(r"(?<=[.!?\n])\s+", text):
+        if not _ATTRIBUTION_RE.search(sentence):
+            continue
+        # Quoted names ride the same rule.
+        candidates = re.findall(
+            r"[\"'“]([A-Z][A-Za-z0-9'’-]*(?:\s+"
+            r"[A-Z][A-Za-z0-9'’-]*)*)[\"'”]", sentence)
+        body = sentence.strip().lstrip("-*•> \t")
+        for m in _PROPER_NAME_RE.finditer(body):
+            if m.start() == 0:
+                continue  # sentence-initial capital
+            candidates.append(m.group(1))
+        for name in candidates:
+            words = name.split()
+            if all(w in _NAME_STOP for w in words):
+                continue
+            if any(w.lower() not in task_words
+                   for w in words
+                   if w not in _NAME_STOP):
+                return (f"your summary presents "
+                        f"\"{name}\" as instructed or "
+                        "requested, but the task never "
+                        f"names {name} — if naming it "
+                        "was your own choice, say so "
+                        "plainly; never attribute your "
+                        "own choice to the task. "
+                        "Correct the rationale, then "
+                        "finish")
+    return None
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -5027,6 +5330,19 @@ def finish_consistency(state, summary):
     cap = _cap_proof_defect(state, summary)
     if cap:
         return cap
+    # (1.0.94 battery-1) Finish-claim grounding:
+    # signature names trace to the artifact, version
+    # comparisons agree with the versions named, and
+    # "as instructed" attributions trace to the task.
+    sig = _signature_claim_defect(state, summary)
+    if sig:
+        return sig
+    ver = _version_claim_defect(state, summary)
+    if ver:
+        return ver
+    instructed = _instructed_claim_defect(state, summary)
+    if instructed:
+        return instructed
     written = _written_claim_defect(state, summary)
     if written:
         return written
@@ -10941,11 +11257,35 @@ def _page_fact_finish_defect(state, summary):
                  r"no figure)\b", low):
         return None
     if field == "heading":
+        # (1.0.94 battery-1 browser-b) The fetched page
+        # itself said "HEADING: none" with Title beside
+        # it; the honest finish stating exactly that
+        # bounced on the no-heading phrasing below and
+        # parked. Evidence decides: HEADING: none held
+        # + a no-heading statement IS the field answer,
+        # at any length; a no-heading statement over a
+        # held HEADING line is the contradiction.
+        held = "\n".join(_observation_corpus(state))
+        held_heading = re.search(
+            r"^HEADING:\s*(.+)$", held, re.M)
+        claims_none = bool(re.search(
+            r"\b(no|not contain|does not contain|"
+            r"no visible|none)\b[^.]*\bheading\b"
+            r"|\bheading\b[^.]*\b(none|absent|missing)\b",
+            low))
+        if held_heading and held_heading.group(1) \
+                .strip().lower().startswith("none"):
+            if claims_none:
+                return None
+        elif held_heading and claims_none:
+            return (f"this page-fact finish claims no "
+                    f"heading, but the page your steps "
+                    f"fetched shows HEADING: "
+                    f"{held_heading.group(1).strip()[:120]}"
+                    " — finish quoting the heading line "
+                    "the page itself shows")
         ok = ("documentation examples" not in low
-              and not re.search(
-                  r"\b(no|not contain|does not contain|"
-                  r"no visible)\b[^.]*\bheading\b",
-                  low)
+              and not claims_none
               and len(text.strip()) < 600)
     elif field == "capital":
         ok = "capital" in low
