@@ -59,3 +59,13 @@ Exa MCP (already held as a route; no new dependency).
 - Any framework whose memory, state or history lives only in a
   vendor cloud: continuity the user cannot export is lock-in
   dressed as convenience.
+
+## Lead/sub-agent framework patterns (DeerFlow study, 28 Dec)
+Patterns worth studying from multi-agent frameworks: a lead agent
+that plans and delegates to parallel sub-agents with bounded
+briefs, skills packaged as audited units, a sandbox per session
+so tool effects are contained and inspectable, and cross-session
+long-term memory the user can read and delete. Adoption bound:
+frameworks assuming paid model APIs are pattern sources only —
+Lille's brain stays keyless, memory stays local/exportable, and
+star counts in posts are unverified claims, not evidence.

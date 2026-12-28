@@ -51,3 +51,12 @@ route, not infrastructure.
 - A wall is reported exactly (page, what it showed) after
   legitimate routes are exhausted — never dressed as success,
   never pushed through.
+
+## Research stack candidates (28 Dec)
+Crawl/parse/store/memory components (Crawl4AI-class crawling,
+Docling-class document parsing, Chroma-class vector store,
+mem0-class long-term memory) enter the audit queue as patterns
+for research intake: licence in-repo, paid-API/key assumptions
+named (most stacks assume paid model APIs — keyless law means
+patterns only), local-first storage, dedupe and source
+weighting preserved. No bulk install of a research stack.

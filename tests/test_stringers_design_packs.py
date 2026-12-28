@@ -87,7 +87,7 @@ class StringersDesignPacksTest(unittest.TestCase):
         pack_dirs = [d for d in os.listdir(
             os.path.join(ROOT, "skills"))
             if os.path.isdir(os.path.join(ROOT, "skills", d))]
-        self.assertEqual(len(pack_dirs), 57)
+        self.assertEqual(len(pack_dirs), 59)
         self.assertEqual(kt.count('Pack("'), len(pack_dirs))
 
 

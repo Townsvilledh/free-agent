@@ -170,8 +170,8 @@ class MultitaskHeldPageTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v159(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 115", gradle)
-        self.assertIn('versionName "1.0.92"', gradle)
+        self.assertIn("versionCode 116", gradle)
+        self.assertIn('versionName "1.0.93"', gradle)
         self.assertIn("| 101 |", read("PARITY.md"))
 
 

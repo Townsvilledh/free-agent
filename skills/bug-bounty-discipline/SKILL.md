@@ -18,3 +18,14 @@ presenting, fail-closed scope check and audit log on
 every run, authorised targets only. Practice on labs
 (crAPI, Juice Shop) before live scope. Scanner output
 alone is never a finding.
+
+## Gate before hunt (aegis pattern, 28 Dec)
+Before any hunt, run the gate: expected cost in time, identity/KYC
+and reputation exposure, and whether the payout identity step is
+passable at all — a hunt whose reward cannot be collected is
+wasted however good the bug. Label every candidate hypothesis vs
+proven, and challenge-report it yourself before submitting:
+argue the duplicate, the out-of-scope reading and the no-impact
+reading first. Without live proof on authorised scope, confidence
+is capped low (the studied bundle caps score at 20% without it) —
+never present a hypothesis with proven-finding language.

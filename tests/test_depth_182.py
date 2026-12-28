@@ -114,7 +114,7 @@ class HarnessTest(unittest.TestCase):
     def test_pack_discovered_and_selected(self):
         packs, refused = skills.discover(["skills"])
         self.assertEqual(refused, [])
-        self.assertEqual(len(packs), 57)
+        self.assertEqual(len(packs), 59)
         picked = skills.select_skills(
             "show me the plan for annotation, set a "
             "loop budget and name the stop reason",

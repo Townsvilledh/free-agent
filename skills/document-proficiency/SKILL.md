@@ -73,3 +73,13 @@ as a service line — recurring support obligations are not Lille's to
 take on. A self-hosted companion instance on the user's own hardware
 remains a possible later route, behind its own licence and privacy
 audit, never a default.
+
+## LLM Wiki memory pattern (28 Dec)
+Second-brain shape worth studying: raw sources kept immutable
+in raw/, the agent writes and links plain-markdown notes from
+them, every ingest updates linked pages and appends a change
+log, and a scheduled pass ingests new raw files only. Adapt
+keyless and local: notes are user-readable files, never a
+vendor cloud; private documents never leave the device for
+wiki upkeep; the log makes every memory change auditable and
+revertible.
