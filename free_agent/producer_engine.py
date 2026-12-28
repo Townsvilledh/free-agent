@@ -703,18 +703,32 @@ def render(plan, out_wav):
         "master": "drum-bus saturation/compression, sidechain duck, "
                   "room send, soft ceiling -1 dBFS",
         "gate": gate,
+        "provenance": classify_source(None),
         # render() is internal: a file existing is not a
-        # presentable track. Only produce() may present,
-        # after every gate; presentable mirrors the
-        # quality gate here and is finalised there.
-        "presentable": bool(gate["pass"]),
+        # presentable track, and the quality gate alone
+        # does not judge harmonic movement or
+        # arrangement dynamics on the actual file. Only
+        # produce() may present, after the full
+        # presentation gate; a render is never
+        # presentable on its own.
+        "presentable": False,
+        "presentation_status": (
+            "internal render only; produce() must pass "
+            "presentation_gate on every dimension "
+            "before anything is presented"),
         "wav": os.path.basename(out_wav),
     }
 
 
 def quality_gate(buf, p, hat_vels, bar_dur):
     """Producer judgement gate vs reference ranges, dimension
-    by dimension. Generic = reject; reasons named."""
+    by dimension. Generic = reject; reasons named under the
+    canonical presentation dimensions (groove_pocket,
+    drum_weight, bass_lock, humanisation, mix_bands).
+    Harmonic movement and arrangement dynamics are judged
+    by ears.producer_gate on the rendered file and merged
+    in presentation_gate() -- plan numbers alone never
+    prove a progression was audible."""
     mono = buf.mean(axis=1)
     seg = mono[int(20 * SR):int(80 * SR)] if len(mono) > 80 * SR else mono
     f = np.fft.rfftfreq(len(seg), 1 / SR)
@@ -744,35 +758,420 @@ def quality_gate(buf, p, hat_vels, bar_dur):
             corrs.append(float(np.corrcoef(a, b)[0, 1]))
     hat_cv = (float(np.std(hat_vels) / np.mean(hat_vels))
               if hat_vels else 0.0)
-    problems = []
-    if not {4, 12} <= set(p["snare_steps"]):
-        problems.append("snare must land on beats 2 and 4 (steps 4,12)")
-    if 0 not in p["kick_steps"]:
-        problems.append("kick must anchor the downbeat (step 0)")
-    if set(p["kick_steps"]) & set(p["snare_steps"]):
-        problems.append("kick collides with snare")
+    dim_problems = {}
+
+    def add(dimension, problem):
+        dim_problems.setdefault(dimension, []).append(problem)
+
+    snare_ok = {4, 12} <= set(p["snare_steps"])
+    kick_anchor = 0 in p["kick_steps"]
+    collision = bool(set(p["kick_steps"]) & set(p["snare_steps"]))
+    if not snare_ok:
+        add("groove_pocket",
+            "snare must land on beats 2 and 4 (steps 4,12)")
+        add("drum_weight",
+            "snare off beats 2 and 4: backbeat weight "
+            "missing (v1 fault)")
+    if not kick_anchor:
+        add("groove_pocket",
+            "kick must anchor the downbeat (step 0)")
+        add("bass_lock",
+            "no kick on the downbeat for the bass to "
+            "lock to")
+    if collision:
+        add("groove_pocket", "kick collides with snare")
+        add("bass_lock",
+            "kick collides with snare: bass notes on "
+            "colliding steps are skipped, bass unglued "
+            "from the kick (v1 fault)")
     if not (84 <= float(p["bpm"]) <= 98):
-        problems.append("boom bap tempo outside 84-98 BPM pocket")
+        add("groove_pocket",
+            "boom bap tempo outside 84-98 BPM pocket")
     if not (0.54 <= float(p["swing"]) <= 0.65):
-        problems.append("swing outside MPC pocket 54-65%")
+        add("groove_pocket",
+            "swing outside MPC pocket 54-65%")
+    # Bass lock, plan side: the engine places bass on
+    # kick steps, so the plan must give it roots in
+    # bass register and sections where bass plays.
+    roots = [int(r) for r in (p.get("bass_roots") or [])]
+    if len(roots) != len(p.get("chords") or []):
+        add("bass_lock",
+            "bass_roots do not match the chord count: "
+            "bass cannot walk the progression")
+    if roots and not all(24 <= r <= 55 for r in roots):
+        add("bass_lock",
+            f"bass roots {roots} outside bass register "
+            f"(MIDI 24-55): no low-end lock")
+    if not any(int(s.get("bass") or 0)
+               for s in (p.get("sections") or [])):
+        add("bass_lock",
+            "no section has bass enabled: nothing locks "
+            "to the kick")
     if bands["sub_kick"] > 58:
-        problems.append(f"low end swamps mix: {bands['sub_kick']}% <120Hz")
+        add("mix_bands",
+            f"low end swamps mix: {bands['sub_kick']}% <120Hz")
+        add("drum_weight",
+            f"low end swamps the drums: "
+            f"{bands['sub_kick']}% <120Hz, kick weight "
+            f"buried in sub (v1 fault)")
     if bands["mids"] < 6:
-        problems.append(f"hollow mids: {bands['mids']}% 500Hz-2kHz (v1 fault)")
+        add("mix_bands",
+            f"hollow mids: {bands['mids']}% 500Hz-2kHz (v1 fault)")
     if bands["presence"] < 4:
-        problems.append(f"no presence/crack: {bands['presence']}% 2-8kHz")
+        add("mix_bands",
+            f"no presence/crack: {bands['presence']}% 2-8kHz")
+        add("drum_weight",
+            f"no snare crack: presence "
+            f"{bands['presence']}% 2-8kHz (<4)")
     if not (8 <= crest <= 17):
-        problems.append(f"crest factor {crest:.1f}dB outside 8-17")
-    if corrs and float(np.mean(corrs)) > 0.82:
-        problems.append("loop monotony: bars near-identical")
+        add("drum_weight",
+            f"crest factor {crest:.1f}dB outside 8-17: "
+            f"transients crushed or weightless")
+    if not corrs:
+        # Fail closed: monotony never measured is
+        # monotony unproven (short/silent buffers used
+        # to skip this line entirely).
+        add("humanisation",
+            "bar-to-bar variation unmeasured: no "
+            "comparable bars, loop monotony unproven")
+    elif float(np.mean(corrs)) > 0.82:
+        add("humanisation", "loop monotony: bars near-identical")
     if hat_cv < 0.15:
-        problems.append("hat velocity flat: machine-gun groove")
+        add("humanisation",
+            "hat velocity flat: machine-gun groove")
     if peak > 10 ** (-0.8 / 20):
-        problems.append("peak over -0.8 dBFS ceiling")
+        add("mix_bands", "peak over -0.8 dBFS ceiling")
+    measured = {
+        "bands_pct": bands, "crest_db": round(crest, 1),
+        "bar_corr_mean": (round(float(np.mean(corrs)), 3)
+                          if corrs else None),
+        "hat_velocity_cv": round(hat_cv, 3),
+        "bpm": float(p["bpm"]), "swing": float(p["swing"]),
+        "kick_steps": list(p["kick_steps"]),
+        "snare_steps": list(p["snare_steps"]),
+        "bass_roots": roots}
+    dimensions = {}
+    for name in ("groove_pocket", "drum_weight",
+                 "bass_lock", "humanisation", "mix_bands"):
+        probs = dim_problems.get(name, [])
+        dimensions[name] = {
+            "status": "fail" if probs else "pass",
+            "pass": not probs, "problems": probs,
+            "measured": measured}
+    problems = []
+    for probs in dim_problems.values():
+        for pr in probs:
+            if pr not in problems:
+                problems.append(pr)
     return {"pass": not problems, "problems": problems,
+            "dimensions": dimensions,
+            "failed_dimensions": [
+                name for name, dim in dimensions.items()
+                if not dim["pass"]],
             "bands_pct": bands, "crest_db": round(crest, 1),
-            "bar_corr_mean": round(float(np.mean(corrs)), 3) if corrs else None,
+            "bar_corr_mean": measured["bar_corr_mean"],
             "hat_velocity_cv": round(hat_cv, 3)}
+
+
+# ---------- Suno/reference presentation gate ----------
+# Canonical dimensions Ethuram's bar is judged on, by
+# name, fail-closed. A take below bar on ANY dimension
+# is internal iteration, never a proof presented to
+# him. His discard outranks a rubric pass; companion
+# (ACE-Step/HeartMuLa) audio is labelled companion
+# rendering and is never Lille synthesis.
+PRESENTATION_DIMENSIONS = (
+    "groove_pocket", "drum_weight", "bass_lock",
+    "harmonic_movement_audible", "arrangement_dynamics",
+    "humanisation", "mix_bands")
+
+_COMPANION_ENGINES = (
+    ("ace-step", "ACE-Step"), ("acestep", "ACE-Step"),
+    ("ace step", "ACE-Step"),
+    ("heartmula", "HeartMuLa"),
+    ("heartlib", "HeartMuLa"),
+    ("heart mula", "HeartMuLa"))
+_THIRD_PARTY_MARKERS = (
+    "suno", "udio", "musicgen", "yue", "third-party",
+    "third party", "external ai", "companion")
+_LILLE_MARKERS = (
+    "lille", "own synthesis", "own-synthesis",
+    "code-driven dsp", "cc0", "big rusty",
+    "synth pool", "symbolic")
+
+
+def classify_source(source=None):
+    """Provenance classification, fail-closed.
+
+    Returns {kind, engine, lille_synthesis, label}.
+    kind is lille_synthesis only for Lille's own
+    engine (or no source stated, which is this
+    engine's invariant); ACE-Step/HeartMuLa and any
+    companion/third-party source is companion
+    rendering, labelled as such, never Lille
+    synthesis; an unrecognised stated source is
+    unknown and unpresentable until labelled."""
+    text = ""
+    if isinstance(source, dict):
+        text = " ".join(
+            str(source.get(k) or "") for k in
+            ("engine", "source", "render_engine",
+             "provenance", "sounds", "kind", "label"))
+    elif source:
+        text = str(source)
+    low = text.lower()
+    for marker, engine in _COMPANION_ENGINES:
+        if marker in low:
+            return {
+                "kind": "companion_rendering",
+                "engine": engine,
+                "lille_synthesis": False,
+                "label": (
+                    f"Companion rendering ({engine}) — "
+                    f"generated audio, never Lille "
+                    f"synthesis, never presented as "
+                    f"Lille's own production")}
+    if any(m in low for m in _THIRD_PARTY_MARKERS):
+        return {
+            "kind": "companion_rendering",
+            "engine": "companion/third-party",
+            "lille_synthesis": False,
+            "label": (
+                "Companion/third-party rendering — "
+                "generated audio, never Lille synthesis, "
+                "never presented as Lille's own "
+                "production")}
+    if not low.strip() or any(
+            m in low for m in _LILLE_MARKERS):
+        return {
+            "kind": "lille_synthesis",
+            "engine": "Lille producer engine",
+            "lille_synthesis": True,
+            "label": (
+                "Lille synthesis: own composition, "
+                "synth/CC0-kit sounds as named in "
+                "provenance, no third-party generation")}
+    return {
+        "kind": "unknown", "engine": text.strip(),
+        "lille_synthesis": False,
+        "label": (
+            f"Unknown source {text.strip()!r}: "
+            f"provenance unproven, not presentable as "
+            f"Lille synthesis until labelled")}
+
+
+def _normalise_grade(grade):
+    """Ethuram/user grade -> keep/discard/None.
+    Trash/reject/fail are discards. Unknown grade
+    text is not silently read as a keep."""
+    if grade is None:
+        return None
+    if isinstance(grade, dict):
+        grade = (grade.get("decision") or grade.get("grade")
+                 or grade.get("verdict") or "")
+    text = str(grade).strip().lower()
+    if text in ("discard", "trash", "reject", "rejected",
+                "fail", "failed", "no"):
+        return "discard"
+    if text in ("keep", "pass", "passed", "yes"):
+        return "keep"
+    return None
+
+
+def _plan_dimension_problems(p):
+    """Plan-side dimension faults, by name. Audible
+    proof still comes from the ears; this catches a
+    v1-style plan before/without a render."""
+    out = {}
+
+    def add(dimension, problem):
+        out.setdefault(dimension, []).append(problem)
+
+    if not {4, 12} <= set(p["snare_steps"]):
+        add("groove_pocket",
+            "snare must land on beats 2 and 4 (steps 4,12)")
+        add("drum_weight",
+            "snare off beats 2 and 4: backbeat weight "
+            "missing (v1 fault)")
+    if 0 not in p["kick_steps"]:
+        add("groove_pocket",
+            "kick must anchor the downbeat (step 0)")
+        add("bass_lock",
+            "no kick on the downbeat for the bass to "
+            "lock to")
+    if set(p["kick_steps"]) & set(p["snare_steps"]):
+        add("groove_pocket", "kick collides with snare")
+        add("bass_lock",
+            "kick collides with snare: bass unglued "
+            "from the kick (v1 fault)")
+    if not (84 <= float(p["bpm"]) <= 98):
+        add("groove_pocket",
+            "boom bap tempo outside 84-98 BPM pocket")
+    if not (0.54 <= float(p["swing"]) <= 0.65):
+        add("groove_pocket",
+            "swing outside MPC pocket 54-65%")
+        add("humanisation",
+            "swing outside MPC pocket 54-65%: grid "
+            "feel, zeros-and-ones risk")
+    roots = [int(r) for r in (p.get("bass_roots") or [])]
+    if len(roots) != len(p.get("chords") or []):
+        add("bass_lock",
+            "bass_roots do not match the chord count")
+    if roots and not all(24 <= r <= 55 for r in roots):
+        add("bass_lock",
+            f"bass roots {roots} outside bass register "
+            f"(MIDI 24-55): no low-end lock")
+    if not any(int(s.get("bass") or 0)
+               for s in (p.get("sections") or [])):
+        add("bass_lock",
+            "no section has bass enabled: nothing locks "
+            "to the kick")
+    # Harmonic movement is deliberately NOT judged
+    # here: a written progression nobody can hear is
+    # the v1 fault, and a sparse plan the ears hear
+    # moving is musical. ears.producer_gate on the
+    # actual file is the harmonic authority.
+    return out
+
+
+def presentation_gate(plan=None, quality=None,
+                      ears_gate=None, grade=None,
+                      source=None,
+                      extra_dimension_problems=None,
+                      measured_required=True):
+    """Suno/reference-standard presentation gate.
+
+    Judges every canonical dimension by name from the
+    plan, quality_gate() measurements and the ears
+    producer_gate() on the actual file. Fail-closed:
+    a dimension with no measurement is unmeasured and
+    unpresentable (measured_required=False is the
+    preflight form: unjudged dimensions are named
+    not_judged, never passed). Ethuram's discard
+    outranks a rubric pass; his keep never rescues a
+    below-bar take. Companion source fails
+    provenance_label for presentation as Lille
+    synthesis and carries its companion label."""
+    p = validate_plan(plan or {})
+    dims = {name: {"status": "not_judged", "pass": False,
+                   "problems": [], "measured": {}}
+            for name in PRESENTATION_DIMENSIONS}
+    dims["provenance_label"] = {
+        "status": "not_judged", "pass": False,
+        "problems": [], "measured": {}}
+
+    def add(dimension, problem):
+        dim = dims.setdefault(dimension, {
+            "status": "not_judged", "pass": False,
+            "problems": [], "measured": {}})
+        if problem not in dim["problems"]:
+            dim["problems"].append(problem)
+
+    def merge(gate, names):
+        if not gate:
+            return False
+        gate_dims = gate.get("dimensions") or {}
+        for name in names:
+            dim = gate_dims.get(name)
+            if not dim:
+                continue
+            dims.setdefault(name, {
+                "status": "not_judged", "pass": False,
+                "problems": [], "measured": {}})
+            for pr in dim.get("problems") or []:
+                add(name, pr)
+            if dim.get("measured"):
+                dims[name]["measured"].update(
+                    dim["measured"])
+            if dim.get("pass") and not dims[name]["problems"]:
+                dims[name]["status"] = "pass"
+        return bool(gate_dims)
+
+    for name, probs in _plan_dimension_problems(p).items():
+        for pr in probs:
+            add(name, pr)
+    quality_names = ("groove_pocket", "drum_weight",
+                     "bass_lock", "humanisation",
+                     "mix_bands")
+    if not merge(quality, quality_names):
+        if measured_required:
+            for name in quality_names:
+                if not dims[name]["problems"]:
+                    add(name,
+                        f"{name} unmeasured: no structured "
+                        f"quality_gate dimensions, "
+                        f"unproven is not presentable")
+    ears_names = ("harmonic_movement_audible",
+                  "arrangement_dynamics", "audio_integrity")
+    if not merge(ears_gate, ears_names):
+        if measured_required:
+            for name in ("harmonic_movement_audible",
+                         "arrangement_dynamics"):
+                if not dims[name]["problems"]:
+                    add(name,
+                        f"{name} unmeasured: ears "
+                        f"producer_gate has not judged "
+                        f"the actual file, unproven is "
+                        f"not presentable")
+    for name, probs in (extra_dimension_problems
+                        or {}).items():
+        for pr in probs:
+            add(name, pr)
+    provenance = classify_source(source)
+    dims["provenance_label"]["measured"] = provenance
+    if provenance["kind"] == "lille_synthesis":
+        dims["provenance_label"]["status"] = "pass"
+    else:
+        add("provenance_label",
+            provenance["label"] + "; produce() presents "
+            "Lille synthesis only, so this take is "
+            "refused here and must travel under its "
+            "companion label, beside the editable plan")
+    decision = _normalise_grade(grade)
+    grade_override = decision == "discard"
+    if grade_override:
+        add("ethuram_grade",
+            "Ethuram graded this discard/trash: his "
+            "grade outranks the rubric, nothing is "
+            "presented however the dimensions score")
+    for dim in dims.values():
+        if dim["problems"]:
+            dim["status"] = "fail"
+            dim["pass"] = False
+        elif dim["status"] == "pass":
+            dim["pass"] = True
+        else:
+            # No problems but also no measurement
+            # judged it (preflight): never a pass.
+            dim["pass"] = False
+    failed = [name for name, dim in dims.items()
+              if dim["status"] == "fail"]
+    unjudged = [name for name, dim in dims.items()
+                if dim["status"] == "not_judged"]
+    problems = []
+    for name, dim in dims.items():
+        for pr in dim["problems"]:
+            problems.append(f"{name}: {pr}")
+    passed = not failed and not unjudged
+    return {
+        "pass": passed,
+        "presentable": passed,
+        "presentable_as_lille_synthesis": bool(
+            passed and provenance["lille_synthesis"]),
+        "standard": "musical at Suno/reference "
+                    "standard, dimension by dimension, "
+                    "fail-closed",
+        "dimensions": dims,
+        "failed_dimensions": failed,
+        "unjudged_dimensions": unjudged,
+        "problems": problems,
+        "provenance": provenance,
+        "ethuram_grade": decision,
+        "grade_override": grade_override,
+        "grade_law": "Ethuram discard/trash outranks "
+                     "every rubric pass; a keep never "
+                     "rescues a below-bar take",
+    }
 
 
 def verify_format(path):
@@ -821,14 +1220,21 @@ def produce(task_dir, args):
 
     Presentation bar (27 Dec, Ethuram graded v1/v2/v3
     trash; no proof until musical at Suno/reference
-    standard -- dimensions in ears.REFERENCE_DIMENSIONS):
-    blind calibration still rejects v1/v2/v3, quality
-    gate passes, ears listen to the actual file and the
-    producer gate passes blind, format bytes match the
-    name. Any failure -- including the ears being
-    unavailable -- returns PRODUCE_GATE_FAIL with named
-    problems, no file path, and no artefact left behind.
-    Fail closed, always: unmeasured is unpresentable."""
+    standard -- PRESENTATION_DIMENSIONS judged by
+    name in presentation_gate()): blind calibration
+    still rejects v1/v2/v3, quality gate passes, ears
+    listen to the actual file and the producer gate
+    passes blind, format bytes match the name.
+    Ethuram's discard/trash (args ethuram_grade)
+    outranks a rubric pass and refuses before any
+    render; a companion source (ACE-Step/HeartMuLa,
+    args/plan source/engine) is labelled companion
+    rendering, never Lille synthesis, and is refused
+    here. Any failure -- including the ears being
+    unavailable -- returns PRODUCE_GATE_FAIL with
+    failed_dimensions named, no file path, and no
+    artefact left behind. Fail closed, always:
+    unmeasured is unpresentable."""
     plan = args.get("plan") or {}
     if isinstance(plan, str):
         plan = json.loads(plan) if plan.strip().startswith("{") else {}
@@ -854,6 +1260,39 @@ def produce(task_dir, args):
         return ("error: out must end .wav or .mp3, "
                 f"got {ext!r}")
     out_wav = os.path.join(task_dir, stem + ".wav")
+    # Preflight, before any take exists: Ethuram's
+    # discard outranks the rubric, companion audio is
+    # never Lille synthesis, and a v1-style plan
+    # (snare off 2+4, kick/snare collision, bass
+    # unglued, grid swing) is below bar by name --
+    # none of these is rescued by rendering, so
+    # refuse now and clear any stale artefact.
+    grade = (args.get("ethuram_grade")
+             or args.get("user_grade") or args.get("grade")
+             or (plan.get("ethuram_grade")
+                 or plan.get("user_grade")
+                 or plan.get("grade")
+                 if isinstance(plan, dict) else None))
+    source = (args.get("source") or args.get("engine")
+              or args.get("render_engine")
+              or (plan if isinstance(plan, dict) else None))
+    try:
+        preflight = presentation_gate(
+            plan if isinstance(plan, dict) else {},
+            grade=grade, source=source,
+            measured_required=False)
+    except (ValueError, TypeError, KeyError) as e:
+        return _gate_fail(task_dir, out_wav, {
+            "problems": [f"plan invalid: {e} — nothing "
+                         f"rendered or presented"],
+            "failed_dimensions": ["groove_pocket"]})
+    if preflight["failed_dimensions"]:
+        return _gate_fail(task_dir, out_wav, {
+            "problems": preflight["problems"],
+            "failed_dimensions":
+                preflight["failed_dimensions"],
+            "presentation_gate": preflight,
+            "provenance": preflight["provenance"]})
     # Gate self-check before any take exists: if blind
     # calibration no longer rejects v1/v2/v3 (or rejects
     # the human references), the gate cannot be trusted
@@ -878,8 +1317,15 @@ def produce(task_dir, args):
             "blind_calibration": calibration})
     prov = render(plan, out_wav)
     if not prov["gate"]["pass"]:
+        presentation = presentation_gate(
+            plan if isinstance(plan, dict) else {},
+            quality=prov["gate"], grade=grade,
+            source=source)
         return _gate_fail(task_dir, out_wav, {
-            "problems": prov["gate"]["problems"],
+            "problems": presentation["problems"],
+            "failed_dimensions":
+                presentation["failed_dimensions"],
+            "presentation_gate": presentation,
             "gate": prov["gate"],
             "blind_calibration": calibration})
     # Ears gate: she listens to her own output before
@@ -899,22 +1345,35 @@ def produce(task_dir, args):
         # references. Failing = not presented.
         pgate = _ears.producer_gate(heard)
         prov["producer_gate"] = pgate
-        problems = ["ears gate: " + pr
-                    for pr in pgate["problems"]]
+        extra = {}
         if heard.get("silent"):
-            problems.append("ears: output is silent")
+            extra.setdefault("audio_integrity", []).append(
+                "silent output")
         if (heard.get("clipped_samples") or 0) > 0:
-            problems.append("ears: output clips")
+            extra.setdefault("audio_integrity", []).append(
+                "output clips: "
+                f"{heard.get('clipped_samples')} "
+                "clipped samples")
         tb = prov["ears"]["tempo_bpm"]
         if tb and abs(tb - prov["bpm"]) > 6 and \
                 abs(tb * 2 - prov["bpm"]) > 6 and \
                 abs(tb / 2 - prov["bpm"]) > 6:
-            problems.append(
-                f"ears: heard tempo {tb} vs plan "
-                f"{prov['bpm']}")
-        if problems:
+            extra.setdefault("groove_pocket", []).append(
+                f"heard tempo {tb} vs plan "
+                f"{prov['bpm']}: groove pocket does "
+                f"not read at the planned tempo")
+        presentation = presentation_gate(
+            plan if isinstance(plan, dict) else {},
+            quality=prov["gate"], ears_gate=pgate,
+            grade=grade, source=source,
+            extra_dimension_problems=extra)
+        prov["presentation_gate"] = presentation
+        if not presentation["pass"]:
             return _gate_fail(task_dir, out_wav, {
-                "problems": problems,
+                "problems": presentation["problems"],
+                "failed_dimensions":
+                    presentation["failed_dimensions"],
+                "presentation_gate": presentation,
                 "ears": prov["ears"],
                 "producer_gate": pgate,
                 "blind_calibration": calibration})
@@ -922,11 +1381,21 @@ def produce(task_dir, args):
         # Fail closed: ears unavailable used to fall
         # through to PRODUCE_OK -- an unlistened take
         # presented on plan numbers alone. Never again.
+        presentation = presentation_gate(
+            plan if isinstance(plan, dict) else {},
+            quality=prov["gate"], grade=grade,
+            source=source,
+            extra_dimension_problems={
+                "audio_integrity": [
+                    "ears unavailable: "
+                    + type(e).__name__
+                    + " — take unlistened, not "
+                      "presentable"]})
         return _gate_fail(task_dir, out_wav, {
-            "problems": ["ears unavailable: "
-                         + type(e).__name__
-                         + " — take unlistened, not "
-                           "presentable"],
+            "problems": presentation["problems"],
+            "failed_dimensions":
+                presentation["failed_dimensions"],
+            "presentation_gate": presentation,
             "blind_calibration": calibration})
     ffmpeg = subprocess.run(["which", "ffmpeg"], capture_output=True,
                             text=True).stdout.strip()
@@ -944,8 +1413,12 @@ def produce(task_dir, args):
     fmt = verify_format(out_wav)
     if fmt != "wav":
         return _gate_fail(task_dir, out_wav, {
-            "problems": [f"format: master named .wav "
-                         f"but reads {fmt!r}"],
+            "problems": [f"audio_integrity: format: "
+                         f"master named .wav but reads "
+                         f"{fmt!r}"],
+            "failed_dimensions": ["audio_integrity"],
+            "presentation_gate":
+                prov.get("presentation_gate"),
             "blind_calibration": calibration})
     prov["wav"] = os.path.basename(out_wav)
     prov["format_verified"] = {"wav": fmt}
@@ -954,14 +1427,20 @@ def produce(task_dir, args):
             os.path.join(task_dir, prov["mp3"]))
         if mfmt != "mp3":
             return _gate_fail(task_dir, out_wav, {
-                "problems": [f"format: mp3 named .mp3 "
-                             f"but reads {mfmt!r}"],
+                "problems": [f"audio_integrity: format: "
+                             f"mp3 named .mp3 but reads "
+                             f"{mfmt!r}"],
+                "failed_dimensions": ["audio_integrity"],
+                "presentation_gate":
+                    prov.get("presentation_gate"),
                 "blind_calibration": calibration})
         prov["format_verified"]["mp3"] = mfmt
     # Every gate passed: only now is a file path
     # presentable, with the calibration evidence that
     # the gate judging it still rejects v1/v2/v3.
     prov["presentable"] = True
+    prov["provenance"] = classify_source(source)
+    prov["ethuram_grade"] = _normalise_grade(grade)
     prov["blind_calibration"] = calibration
     with open(os.path.join(task_dir, "PROVENANCE.json"), "w") as fh:
         json.dump(prov, fh, indent=2)

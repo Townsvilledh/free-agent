@@ -97,7 +97,7 @@ object PrivateMode {
      *  URL+SHA-256, explicit consent, metered. Empty
      *  checksum = not offered, never invented. */
     fun modelGate(model: Model, ramGb: Int,
-        freeBytes: Long, metered: Boolean,
+        freeBytes: Long, metered: Boolean?,
         downloadConsent: Boolean,
         meteredConsent: Boolean = false
     ): Pair<Boolean, String> {
@@ -113,10 +113,14 @@ object PrivateMode {
             "${model.label} needs your explicit " +
             "consent before downloading. Optional " +
             "and deletable; never bundled."
-        if (metered && !meteredConsent) return false to
-            "This connection is metered; downloading " +
-            "${model.label} needs your metered-data " +
-            "consent first."
+        if (metered != false && !meteredConsent)
+            return false to
+            (if (metered == true)
+                "This connection is metered; "
+             else "Metered state unknown, treated " +
+                "as metered; ") +
+            "downloading ${model.label} needs your " +
+            "metered-data consent first."
         return true to "${model.label} may download; " +
             "its SHA-256 is verified before install " +
             "and it can be deleted any time."
@@ -160,35 +164,296 @@ object PrivateMode {
         "and Private T0 routing."
 
 
+    /** Deterministic preflight checks, mirroring
+     *  miniagent.py: device tier, model-file state,
+     *  metered/consent state. Unknown facts fail
+     *  closed: unknown RAM fits nothing, unknown
+     *  metered is treated as metered, an unhashed
+     *  model file is not verified. */
+    data class DeviceTier(
+        val ramTierGb: Int, val ramClass: String,
+        val storageFreeBytes: Long,
+        val storageTier: String,
+        val fitsModelIds: List<String>,
+        val recommendedModelId: String?)
+
+    /** Nominal RAM tier from totalMem, which
+     *  understates marketed RAM: a tier is credited
+     *  from half a GiB below it (4 GB phone at
+     *  ~3.7 GiB is tier 4, not 3). Unknown = 0. */
+    fun ramTierGb(totalRamBytes: Long): Int {
+        if (totalRamBytes <= 0) return 0
+        val gib = 1024L * 1024 * 1024
+        var tier = 1
+        for (nominal in listOf(2, 3, 4, 6, 8, 12,
+            16, 24, 32)) {
+            if (totalRamBytes * 2 >=
+                (2L * nominal - 1) * gib) tier = nominal
+        }
+        return tier
+    }
+
+    fun deviceTier(ramGb: Int, freeBytes: Long,
+        ramBytes: Long = 0L): DeviceTier {
+        val tierGb = when {
+            ramBytes > 0 -> ramTierGb(ramBytes)
+            ramGb > 0 -> ramGb
+            else -> 0 }
+        val free = if (freeBytes > 0) freeBytes else 0L
+        val needs = MODELS.map {
+            (it.bytes * 1.1).toLong() }.sorted()
+        val storageTier = when {
+            free < needs[0] -> "insufficient"
+            free < needs[1] -> "entry"
+            free < needs.last() -> "standard"
+            else -> "ample" }
+        val ramClass = when {
+            tierGb <= 0 -> "unknown"
+            tierGb < 3 -> "below_minimum"
+            tierGb == 3 -> "entry"
+            tierGb < 6 -> "standard"
+            else -> "high" }
+        val fits = offered(tierGb, free)
+        return DeviceTier(tierGb, ramClass, free,
+            storageTier, fits.map { it.id },
+            fits.maxByOrNull { it.bytes }?.id)
+    }
+
+    fun modelById(id: String?): Model? =
+        MODELS.firstOrNull { it.id == id }
+
+    /** Presence/hash state: only exact catalogue
+     *  size + exact pinned SHA-256 is "verified". */
+    fun modelFileState(model: Model?,
+        present: Boolean, sizeBytes: Long?,
+        sha256Hex: String?): String = when {
+        !present -> "absent"
+        model == null -> "unknown_model"
+        sizeBytes == null -> "present_size_unknown"
+        sizeBytes != model.bytes -> "size_mismatch"
+        sha256Hex.isNullOrEmpty() -> "hash_unverified"
+        !modelVerify(model, sha256Hex) ->
+            "hash_mismatch"
+        else -> "verified" }
+
+    /** Metered-download consent state; metered is
+     *  tri-state (null = unknown, treated as
+     *  metered). Returns state to missing consents. */
+    fun consentState(downloadBytes: Long,
+        metered: Boolean?, downloadConsent: Boolean,
+        meteredConsent: Boolean = false
+    ): Pair<String, List<String>> {
+        val meteredState = when (metered) {
+            true -> "metered"
+            false -> "unmetered"
+            null -> "unknown" }
+        val missing = mutableListOf<String>()
+        if (downloadBytes > 0) {
+            if (!downloadConsent)
+                missing += "download_consent"
+            if (meteredState != "unmetered" &&
+                !meteredConsent)
+                missing += "metered_consent"
+        }
+        val state = when {
+            downloadBytes <= 0 -> "not_needed"
+            "download_consent" in missing ->
+                "download_consent_needed"
+            "metered_consent" in missing ->
+                if (meteredState == "unknown")
+                    "metered_unknown_consent_needed"
+                else "metered_consent_needed"
+            else -> "granted" }
+        return state to missing
+    }
+
+    fun meteredState(metered: Boolean?): String =
+        when (metered) {
+            true -> "metered"
+            false -> "unmetered"
+            null -> "unknown" }
+
+    data class Preflight(
+        val verdict: String, val gates: List<String>,
+        val ramTierGb: Int, val storageTier: String,
+        val recommendedModelId: String?,
+        val installedModelId: String?,
+        val modelFileState: String,
+        val downloadBytes: Long,
+        val meteredState: String,
+        val consentState: String)
+
+    /** Full preflight, mirrors miniagent.preflight:
+     *  READY_PHONE_UNPROVEN only with an ABI-matching
+     *  pack, exact engine files (when listed), and a
+     *  catalogue model fitting the RAM tier at exact
+     *  size with pinned SHA-256 verified (legacy
+     *  verified flag only when no file facts given). */
+    fun preflight(
+        ramGb: Int, freeBytes: Long,
+        deviceAbis: List<String>,
+        metered: Boolean?, downloadConsent: Boolean,
+        meteredConsent: Boolean = false,
+        enginePackInstalled: Boolean = false,
+        modelInstalledId: String = "",
+        modelSha256Verified: Boolean = false,
+        ramBytes: Long = 0L,
+        modelFilePresent: Boolean? = null,
+        modelFileBytes: Long? = null,
+        modelFileSha256: String? = null,
+        enginePackFiles: List<String>? = null
+    ): Preflight {
+        val tier = deviceTier(ramGb, freeBytes,
+            ramBytes)
+        val tierGb = tier.ramTierGb
+        val free = tier.storageFreeBytes
+        val pack = EnginePack.packFor(deviceAbis)
+        val chosen = modelById(
+            tier.recommendedModelId)
+        val gates = mutableListOf<String>()
+        if (tierGb <= 0) gates +=
+            "device RAM unknown — no model tier " +
+                "can be credited"
+        if (pack == null) gates +=
+            "no engine pack for this phone's ABI"
+        else if (pack.sha256.length != 64) gates +=
+            "engine pack checksum not pinned"
+        if (chosen == null && tierGb > 0) gates +=
+            "no catalogue model fits $tierGb GB RAM " +
+                "tier / ${free / (1024 * 1024)} MB " +
+                "free (storage tier " +
+                "${tier.storageTier})"
+        if (chosen != null &&
+            chosen.sha256.length != 64) gates +=
+            "${chosen.label} checksum not pinned"
+
+        var engineInstalled = enginePackInstalled
+        if (enginePackFiles != null) {
+            val (state, detail) =
+                EnginePack.installedState(
+                    enginePackFiles)
+            engineInstalled = state == "complete"
+            if (enginePackInstalled &&
+                !engineInstalled) gates +=
+                "engine pack files $state" +
+                    if (detail.isEmpty()) ""
+                    else ": $detail"
+        }
+
+        val installed = modelById(
+            modelInstalledId.ifEmpty { null })
+        val fileFacts = modelFilePresent != null ||
+            modelFileBytes != null ||
+            modelFileSha256 != null
+        val fstate = when {
+            fileFacts -> modelFileState(installed,
+                modelFilePresent
+                    ?: modelInstalledId.isNotEmpty(),
+                modelFileBytes, modelFileSha256)
+            modelInstalledId.isNotEmpty() ->
+                if (modelSha256Verified &&
+                    installed != null) "verified"
+                else "hash_unverified"
+            else -> "absent" }
+        val modelReady = installed != null &&
+            fstate == "verified" &&
+            installed.minRamGb <= tierGb
+        when {
+            modelInstalledId.isNotEmpty() &&
+                installed == null -> gates +=
+                "installed model " +
+                    "'$modelInstalledId' is not in " +
+                    "the catalogue — treated as absent"
+            installed != null &&
+                installed.minRamGb > tierGb -> gates +=
+                "installed model ${installed.label} " +
+                    "needs ${installed.minRamGb} GB " +
+                    "RAM tier; this phone is " +
+                    "$tierGb GB tier"
+            modelInstalledId.isNotEmpty() &&
+                fstate != "verified" -> gates +=
+                "installed model file $fstate — " +
+                    "treated as absent until exact " +
+                    "size + pinned SHA-256 verify" }
+
+        var total = 0L
+        var needFree = 0L
+        if (pack != null && !engineInstalled) {
+            total += pack.bytes
+            needFree += pack.bytes * 3 }
+        if (chosen != null && !modelReady) {
+            total += chosen.bytes
+            needFree += (chosen.bytes * 1.1).toLong() }
+        if (total > 0 && free < needFree) gates +=
+            "insufficient free storage for " +
+                "download + install headroom: need " +
+                "${needFree / (1024 * 1024)} MB " +
+                "free, have ${free / (1024 * 1024)} MB"
+        val (consent, missing) = consentState(
+            total, metered, downloadConsent,
+            meteredConsent)
+        if ("download_consent" in missing) gates +=
+            "download consent not given " +
+                "(${total / (1024 * 1024)} MB total, " +
+                "optional and deletable)"
+        if ("metered_consent" in missing) gates +=
+            if (meteredState(metered) == "metered")
+                "metered connection: metered-data " +
+                    "consent not given"
+            else "metered state unknown, treated " +
+                "as metered: metered-data consent " +
+                "not given"
+        val ready = pack != null && engineInstalled &&
+            modelReady && gates.isEmpty()
+        return Preflight(
+            when {
+                ready -> "READY_PHONE_UNPROVEN"
+                gates.isNotEmpty() -> "BLOCKED"
+                else -> "DOWNLOAD_PLAN_READY" },
+            gates, tierGb, tier.storageTier,
+            chosen?.id, installed?.id, fstate, total,
+            meteredState(metered), consent)
+    }
+
     /** 1.0.80 phone proof path, mirrors miniagent.py
-     *  preflight/fallback_honesty/proof_checklist. */
+     *  preflight/fallback_honesty/proof_checklist.
+     *  Legacy boolean form: READY still requires a
+     *  fitting model — a verified flag alone on a
+     *  phone no model fits is BLOCKED, never ready. */
     fun preflightVerdict(
         ramGb: Int, freeBytes: Long,
         enginePackInstalled: Boolean,
         modelInstalled: Boolean,
         modelSha256Verified: Boolean,
         downloadConsent: Boolean,
-        metered: Boolean, meteredConsent: Boolean
+        metered: Boolean?, meteredConsent: Boolean
     ): Pair<String, List<String>> {
         val gates = mutableListOf<String>()
         val fits = offered(ramGb, freeBytes)
         if (fits.isEmpty()) gates +=
             "no catalogue model fits this phone"
         val needsDownload = !enginePackInstalled ||
-            !modelInstalled
+            !modelInstalled ||
+            (modelInstalled && !modelSha256Verified)
         if (needsDownload && !downloadConsent)
             gates += "download consent not given " +
                 "(optional and deletable)"
-        if (needsDownload && metered &&
+        if (needsDownload && metered != false &&
             !meteredConsent)
-            gates += "metered-data consent not given"
+            gates += if (metered == true)
+                "metered-data consent not given"
+            else "metered state unknown, treated " +
+                "as metered: metered-data consent " +
+                "not given"
         if (modelInstalled && !modelSha256Verified)
             gates += "installed model checksum not " +
                 "verified — treated as absent"
         val ready = enginePackInstalled &&
-            modelInstalled && modelSha256Verified
+            modelInstalled && modelSha256Verified &&
+            fits.isNotEmpty()
         return when {
-            ready -> "READY_PHONE_UNPROVEN" to gates
+            ready && gates.isEmpty() ->
+                "READY_PHONE_UNPROVEN" to gates
             gates.isNotEmpty() -> "BLOCKED" to gates
             else -> "DOWNLOAD_PLAN_READY" to gates
         }
@@ -254,6 +519,41 @@ object PrivateMode {
                     nowS - at in -300..30L * 24 * 3600
                 } == true }
         return passed to (passed == PROOF_STEPS.size)
+    }
+
+    data class ProofBoard(
+        val passed: Int, val stale: Int,
+        val failed: Int, val proven: Boolean,
+        val nextStep: String?)
+
+    /** Proof board parity with miniagent.py: stale
+     *  (>30d, undated, or future beyond skew) and
+     *  failing steps are counted and the exact next
+     *  phone step is named, never a bare fraction. */
+    fun proofBoard(
+        observations: Map<String, Boolean>,
+        observedAtS: Map<String, Long>,
+        nowS: Long
+    ): ProofBoard {
+        var passed = 0; var stale = 0; var failed = 0
+        var next: String? = null
+        for (step in PROOF_STEPS) {
+            val state = when {
+                observations[step] == false -> "fail"
+                observations[step] != true -> "not_run"
+                observedAtS[step]?.let {
+                    nowS - it in -300..30L * 24 * 3600
+                } == true -> "pass"
+                else -> "stale" }
+            when (state) {
+                "pass" -> passed++
+                "stale" -> stale++
+                "fail" -> failed++ }
+            if (state != "pass" && next == null)
+                next = "$step ($state)"
+        }
+        return ProofBoard(passed, stale, failed,
+            passed == PROOF_STEPS.size, next)
     }
 
     fun statusLine(ramGb: Int, freeBytes: Long): String {

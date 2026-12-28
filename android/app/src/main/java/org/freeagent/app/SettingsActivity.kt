@@ -586,16 +586,20 @@ class SettingsActivity : AppCompatActivity() {
                 android.os.Build.VERSION.SDK_INT)))
         val status = blockHint("")
         block.addView(status)
+        // Nominal RAM tier from totalMem (which
+        // understates marketed RAM); unknown = 0,
+        // never an assumed 4 GB. The same tier gates
+        // status and every model download below.
+        val ramTierGb = try {
+            val am = getSystemService(
+                android.app.ActivityManager::class.java)
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            PrivateMode.ramTierGb(mi.totalMem)
+        } catch (e: Exception) { 0 }
         fun refresh() {
-            val ramGb = try {
-                val am = getSystemService(
-                    android.app.ActivityManager::class.java)
-                val mi = android.app.ActivityManager.MemoryInfo()
-                am.getMemoryInfo(mi)
-                (mi.totalMem / (1024L * 1024 * 1024)).toInt()
-            } catch (e: Exception) { 4 }
             status.text = PrivateMode.statusLine(
-                ramGb, ModelStore.freeBytes(this)) +
+                ramTierGb, ModelStore.freeBytes(this)) +
                 "\nDownloaded models on this phone: " +
                 "${ModelStore.installedBytes(this) / (1024 * 1024)} MB" +
                 " (deletable below; none bundled)."
@@ -630,6 +634,13 @@ class SettingsActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val metered = ModelStore.isMetered(this)
+                // Tri-state for mini-agent/engine gates:
+                // unknown stays unknown, gated as metered.
+                val meteredOrNull: Boolean? =
+                    when (ModelStore.meteredState(this)) {
+                        "metered" -> true
+                        "unmetered" -> false
+                        else -> null }
                 // Mini-agent models (v1.0.57): catalogue
                 // checksum gate — unpinned = not offered,
                 // never a constructed download URL.
@@ -644,9 +655,9 @@ class SettingsActivity : AppCompatActivity() {
                     if (mini.url.isEmpty() ||
                         mini.sha256.length != 64) {
                         val (_, mline) =
-                            PrivateMode.modelGate(mini, 4,
+                            PrivateMode.modelGate(mini, ramTierGb,
                                 ModelStore.freeBytes(this),
-                                metered,
+                                meteredOrNull,
                                 downloadConsent = false)
                         Toast.makeText(this, mline,
                             Toast.LENGTH_LONG).show()
@@ -667,9 +678,9 @@ class SettingsActivity : AppCompatActivity() {
                         .setNegativeButton("Not now", null)
                         .setPositiveButton("Download") { _, _ ->
                             val (mok, mline) =
-                                PrivateMode.modelGate(mini, 4,
+                                PrivateMode.modelGate(mini, ramTierGb,
                                     ModelStore.freeBytes(this),
-                                    metered,
+                                    meteredOrNull,
                                     downloadConsent = true,
                                     meteredConsent = true)
                             if (!mok) {
@@ -804,6 +815,13 @@ class SettingsActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val metered = ModelStore.isMetered(this)
+                // Tri-state for mini-agent/engine gates:
+                // unknown stays unknown, gated as metered.
+                val meteredOrNull: Boolean? =
+                    when (ModelStore.meteredState(this)) {
+                        "metered" -> true
+                        "unmetered" -> false
+                        else -> null }
                 android.app.AlertDialog.Builder(this)
                     .setTitle("Download engine pack?")
                     .setMessage(
@@ -825,7 +843,7 @@ class SettingsActivity : AppCompatActivity() {
                         val (ok, line) = EnginePack.gate(
                             abis,
                             ModelStore.freeBytes(this),
-                            metered,
+                            meteredOrNull,
                             downloadConsent = true,
                             meteredConsent = true)
                         if (!ok) {

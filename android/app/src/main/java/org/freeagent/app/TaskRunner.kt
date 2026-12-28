@@ -235,6 +235,17 @@ class TaskRunner(private val context: Context) {
         // onto a record the user already stopped.
         val entryState = task.optString("state")
         if (TaskStates.isTerminal(entryState)) return entryState
+        // RESUME DELIVERABLE AUDIT: a record carrying prior
+        // steps/messages/produced work is a RESUME — its
+        // demanded prose deliverable is audited from state
+        // at the door below, before any model call. A fresh
+        // record (no steps, no messages, nothing produced)
+        // is not audited: the core loop audits resumes,
+        // never first runs.
+        val entryResumed = task.optInt("steps", 0) > 0 ||
+            (task.optJSONArray("messages")?.length() ?: 0) > 0 ||
+            PendingFinish.produced(task).isNotEmpty() ||
+            task.optBoolean(ResumeAudit.FIELD)
         // HONEST RETRY AT THE DOOR (v1.0.70): a FAILED /
         // NEEDS_RUNNER record reaching the runner was
         // explicitly re-enqueued (his re-tap / resume
@@ -364,6 +375,35 @@ class TaskRunner(private val context: Context) {
         // (plan mode above all) read the record's truth,
         // not the pre-update snapshot.
         task = store.get(id) ?: task
+        // RESUME DELIVERABLE AUDIT (mirror of core
+        // loop.resume): a resumed run judges its demanded
+        // prose deliverable from state BEFORE any model
+        // call — zero gaps closes deterministically on the
+        // file itself with no re-browsing; standing gaps
+        // are named exactly in a steer (inserted before
+        // the loop below) so only those are filled. A
+        // pending finish must not land over gaps the audit
+        // names (applyPendingFinish re-checks).
+        var resumeSteer: String? = null
+        if (entryResumed && !packaged && recipe == null) {
+            val outcome = tryResumeDeliverableClose(
+                id, plan, browserToolsActive
+            )
+            if (outcome.kind == ResumeCloseKind.CLOSED) {
+                onTaskCompleted(id, text, plan)
+                return TaskStates.COMPLETED
+            }
+            resumeSteer = when (outcome.kind) {
+                ResumeCloseKind.GAPS ->
+                    ResumeAudit.gapSteer(outcome.gaps)
+                ResumeCloseKind.REJECTED ->
+                    ResumeAudit.rejectionSteer(
+                        outcome.rejection
+                    )
+                else -> null
+            }
+            task = store.get(id) ?: task
+        }
         // ROUTE RECOVERY RESUMES TO FINISH (v1.0.14): a
         // pending finish left by an interrupted run — her
         // own completion statement over verified work
@@ -862,6 +902,38 @@ class TaskRunner(private val context: Context) {
         var lastChallenge: BrowserPerception.Challenge? = null
         var pendingHandoffStep: String? = null
 
+        // RESUME AUDIT STEER: the exact standing gaps (or
+        // the one gate refusal) join the conversation as
+        // its latest word, replacing any earlier gap list
+        // — once per distinct steer, never re-posted on
+        // every resume. Plan mode hears no steer: its
+        // product is the plan proposal, not the file.
+        val steerToPost = resumeSteer
+        if (steerToPost != null && !planMode) {
+            var alreadyPosted = false
+            for (i in 0 until messages.length()) {
+                if (messages.optJSONObject(i)
+                        ?.optString("content") == steerToPost
+                ) {
+                    alreadyPosted = true
+                    break
+                }
+            }
+            if (!alreadyPosted) {
+                messages.put(
+                    JSONObject().put("role", "user")
+                        .put("content", steerToPost)
+                )
+                store.update(id) {
+                    it.put(
+                        ResumeAudit.STEERED_FOR_FIELD,
+                        steerToPost
+                    )
+                    it.put("messages", messages)
+                }
+                checkpoint(id, messages, stepsDone, windowSteps)
+            }
+        }
         // One stall mechanism for the whole run (v1.0.4):
         // reflections feed it, its verdicts steer or park.
         val stallTracker = StallTracker()
@@ -1371,6 +1443,79 @@ class TaskRunner(private val context: Context) {
                     checkpoint(id, messages, stepsDone, windowSteps)
                     continue
                 }
+                // RESUME DELIVERABLE GATE (mirror of core
+                // _check_finish): in a resumed run under
+                // the deliverable audit, no finish lands
+                // while an exact audit gap stands — the
+                // bounce names the gaps whole so only those
+                // are filled, never the evidenced sections
+                // re-browsed. Two bounces, then park honest
+                // with the gaps on the record.
+                val resumeRecord = store.get(id) ?: task
+                val resumeAudit = if (
+                    resumeRecord.optBoolean(ResumeAudit.FIELD)
+                ) {
+                    resumeAuditFor(id, resumeRecord)
+                } else {
+                    null
+                }
+                if (resumeAudit != null) {
+                    stampResumeAudit(id, resumeAudit)
+                }
+                if (resumeAudit != null &&
+                    resumeAudit.gaps.isNotEmpty()
+                ) {
+                    val resumeBounces = resumeRecord.optInt(
+                        ResumeAudit.BOUNCES_FIELD, 0
+                    )
+                    if (resumeBounces >= 2) {
+                        store.update(id, TaskStates.PAUSED) {
+                            it.put("steps", stepsDone)
+                            it.put("messages", messages)
+                            it.put(
+                                "note",
+                                ResumeAudit.parkNote(
+                                    resumeAudit.gaps
+                                )
+                            )
+                            it.put(
+                                FinalChecks.FAILED_FIELD,
+                                "resume_deliverable_gap"
+                            )
+                            EventLog.append(
+                                it, "resume_audit_gate_held",
+                                System.currentTimeMillis(),
+                                JSONObject().put(
+                                    "gaps",
+                                    resumeAudit.gaps
+                                        .joinToString("; ")
+                                        .take(400)
+                                )
+                            )
+                        }
+                        reflectTask(id)
+                        return TaskStates.PAUSED
+                    }
+                    messages.put(JSONObject().put(
+                        "role", "user").put(
+                        "content",
+                        ResumeAudit.finishBounce(
+                            resumeAudit.gaps
+                        )
+                    ))
+                    store.update(id) {
+                        it.put(
+                            ResumeAudit.BOUNCES_FIELD,
+                            resumeBounces + 1
+                        )
+                        it.put("messages", messages)
+                        it.put("steps", stepsDone)
+                    }
+                    checkpoint(
+                        id, messages, stepsDone, windowSteps
+                    )
+                    continue
+                }
                 // EVIDENCE-PROPORTIONATE FINISH (v1.0.15,
                 // class 2 mirror): a finish must rest on
                 // steps proportionate to the task's own
@@ -1382,12 +1527,26 @@ class TaskRunner(private val context: Context) {
                 // to no evidence: the finish bounces back
                 // to work (the summary-b / browser-a shapes
                 // from battery round 2).
+                // A demanded deliverable under the resume
+                // audit is output, not an input to read:
+                // the audit already judged it from disk
+                // (gaps bounce above), and the close
+                // carries its own verbatim text. Input
+                // files the task names keep the read gate
+                // whole (core loop parity).
+                val demandedOutputs = resumeAudit?.demanded
+                    ?.map {
+                        it.substringAfterLast('/').lowercase()
+                    }?.toSet() ?: emptySet()
                 val demandedFiles = FinishChecks.demandedFiles(
                     text,
                     taskDir(id).listFiles()
                         ?.filter { it.isFile }
                         ?.map { it.name } ?: emptyList()
-                )
+                ).filter {
+                    it.substringAfterLast('/').lowercase() !in
+                        demandedOutputs
+                }
                 val planDemandsTools =
                     plan?.requires?.isNotEmpty() == true
                 if ((planDemandsTools || demandedFiles.isNotEmpty()) &&
@@ -2339,6 +2498,56 @@ class TaskRunner(private val context: Context) {
                     store.update(id) { it.put("messages", messages) }
                 }
             }
+            // RESUME DELIVERABLE CLOSE, MID-RUN (mirror of
+            // core _try_deterministic_finish after a tool
+            // step): the moment a named gap is filled, the
+            // audited deliverable closes the task from
+            // state — no further model call, no browsing
+            // past a completed deliverable. While gaps
+            // stand the audit only re-stamps them; a gate
+            // refusal steers once per distinct refusal.
+            if (!packaged && recipe == null && !planMode &&
+                lastChallenge == null &&
+                pendingHandoffStep == null &&
+                (store.get(id) ?: task)
+                    .optBoolean(ResumeAudit.FIELD)
+            ) {
+                val outcome = tryResumeDeliverableClose(
+                    id, plan, browserToolsActive, stepsDone
+                )
+                if (outcome.kind == ResumeCloseKind.CLOSED) {
+                    onTaskCompleted(id, text, plan)
+                    return TaskStates.COMPLETED
+                }
+                if (outcome.kind ==
+                    ResumeCloseKind.REJECTED
+                ) {
+                    val steer = ResumeAudit.rejectionSteer(
+                        outcome.rejection
+                    )
+                    val steeredFor = (store.get(id) ?: task)
+                        .optString(
+                            ResumeAudit.STEERED_FOR_FIELD
+                        )
+                    if (steeredFor != steer) {
+                        messages.put(
+                            JSONObject().put("role", "user")
+                                .put("content", steer)
+                        )
+                        store.update(id) {
+                            it.put(
+                                ResumeAudit.STEERED_FOR_FIELD,
+                                steer
+                            )
+                            it.put("messages", messages)
+                        }
+                        checkpoint(
+                            id, messages, stepsDone,
+                            windowSteps
+                        )
+                    }
+                }
+            }
             // PACKAGED LANES (v1.0.8): the phase machine's
             // checkpoints, the finish gate's profile
             // evidence, and the loop breaker judge every
@@ -2366,6 +2575,21 @@ class TaskRunner(private val context: Context) {
                 messages, stepsDone,
                 stepOverride = pendingHandoffStep
             )
+        }
+        // RESUME DELIVERABLE CLOSE AT THE BUDGET BOUNDARY
+        // (core parity): an evidenced deliverable closes
+        // here instead of resting/parking finished work.
+        if (!packaged && recipe == null && !planMode &&
+            (store.get(id) ?: task)
+                .optBoolean(ResumeAudit.FIELD)
+        ) {
+            val outcome = tryResumeDeliverableClose(
+                id, plan, browserToolsActive, stepsDone
+            )
+            if (outcome.kind == ResumeCloseKind.CLOSED) {
+                onTaskCompleted(id, text, plan)
+                return TaskStates.COMPLETED
+            }
         }
         // PROGRESS-AWARE STEP BUDGET (v1.0.3, StepBudget):
         // the window is spent. A window that was making
@@ -2803,6 +3027,382 @@ class TaskRunner(private val context: Context) {
         }
     }
 
+    // ---------- resume deliverable audit ----------
+    // Android wiring for ResumeAudit (mirror of core
+    // loop._resume_deliverable_audit +
+    // _try_deterministic_finish's resume candidate): the
+    // runner supplies the demanded files' standing text
+    // and the produced/written evidence, the pure audit
+    // judges, and a zero-gap candidate is judged by the
+    // same finish gates as every deterministic close
+    // before the record completes.
+
+    private enum class ResumeCloseKind {
+        NONE, CLOSED, GAPS, REJECTED
+    }
+
+    private data class ResumeCloseOutcome(
+        val kind: ResumeCloseKind,
+        val gaps: List<String> = emptyList(),
+        val rejection: String = ""
+    )
+
+    /** The audit over this record's demanded prose
+     *  deliverable(s), or null when the task demands
+     *  none. A demanded file standing on disk that no
+     *  step of this task produced (not in the produced
+     *  set the writers stamp, no write_note observation
+     *  in the trace) is pre-existing content, not this
+     *  run's work — the device record has no run-start
+     *  baseline snapshot, so the produced set is the
+     *  evidence the core's unchanged-baseline gap keys
+     *  on here. */
+    private fun resumeAuditFor(
+        id: String, task: JSONObject
+    ): ResumeAudit.Audit? {
+        val planItems = TaskPlanning.subgoals(task).map {
+            ResumeAudit.PlanItem(it.text, it.status)
+        }
+        val produced = PendingFinish.produced(task)
+        val demanded = ResumeAudit.demandedDeliverables(
+            task.optString("text"), planItems, produced
+        )
+        if (demanded.isEmpty()) return null
+        val dir = taskDir(id)
+        val observations = FinishChecks.observationsOf(
+            task.optJSONArray("messages") ?: JSONArray()
+        )
+        val written = mutableSetOf<String>()
+        val writeRe = Regex(
+            "Tool result \\(write_note\\): wrote (\\S+) \\("
+        )
+        for (obs in observations) {
+            for (m in writeRe.findAll(obs)) {
+                written.add(
+                    m.groupValues[1]
+                        .substringAfterLast('/').lowercase()
+                )
+            }
+        }
+        val producedBases = produced.map {
+            it.substringAfterLast('/').lowercase()
+        }.toSet()
+        val texts = LinkedHashMap<String, String?>()
+        val unchanged = mutableListOf<String>()
+        for (rel in demanded) {
+            val file = File(dir, rel)
+            val inside = try {
+                file.canonicalFile.path.startsWith(
+                    dir.canonicalFile.path
+                )
+            } catch (e: Exception) {
+                false
+            }
+            if (!inside || !file.isFile) {
+                texts[rel] = null
+                continue
+            }
+            texts[rel] = try {
+                file.readText().take(200_000)
+            } catch (e: Exception) {
+                null
+            }
+            val base = rel.substringAfterLast('/')
+                .lowercase()
+            if (rel !in produced && base !in producedBases &&
+                base !in written
+            ) {
+                unchanged.add(rel)
+            }
+        }
+        // No execution tool runs on-device, so no
+        // verification step can stand after the plan the
+        // way the core's run_python evidence does —
+        // verifiedAfterPlan stays false and a verify item
+        // is evidenced by the deliverable's own subject
+        // tokens or named as a gap, never assumed.
+        return ResumeAudit.auditDemanded(
+            task.optString("text"), planItems, demanded,
+            texts, unchanged,
+            evidence = planEvidence(task, id) + written,
+            verifiedAfterPlan = false
+        )
+    }
+
+    /** Stamp the audit verdict on the record when it
+     *  changed, with the change on the event log. */
+    private fun stampResumeAudit(
+        id: String, audit: ResumeAudit.Audit
+    ) {
+        val record = store.get(id) ?: return
+        if (record.optBoolean(ResumeAudit.FIELD) &&
+            ResumeAudit.gapsOf(record) == audit.gaps
+        ) {
+            return
+        }
+        store.update(id) {
+            ResumeAudit.stamp(it, audit)
+            EventLog.append(
+                it, "resume_audit",
+                System.currentTimeMillis(),
+                JSONObject()
+                    .put(
+                        "demanded",
+                        audit.demanded.joinToString(",")
+                    )
+                    .put("gaps", audit.gaps.size)
+            )
+        }
+    }
+
+    /** Try the deterministic resume close: audit the
+     *  demanded deliverable from state; zero gaps closes
+     *  on the file itself through the full finish gates
+     *  (the evidenced plan items marked done for the
+     *  close, a standing deliverable superseding an
+     *  earlier failed report write); standing gaps and
+     *  gate refusals are returned for the caller to
+     *  steer with — never a silent pass, never a model
+     *  call spent re-deciding evidenced work. */
+    private fun tryResumeDeliverableClose(
+        id: String, toolPlan: TaskTools.Plan?,
+        browserActive: Boolean, stepsDone: Int? = null
+    ): ResumeCloseOutcome {
+        val task = store.get(id)
+            ?: return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        val audit = resumeAuditFor(id, task)
+        if (audit == null) {
+            if (task.optBoolean(ResumeAudit.FIELD)) {
+                store.update(id) { ResumeAudit.clear(it) }
+            }
+            return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        }
+        stampResumeAudit(id, audit)
+        if (audit.gaps.isNotEmpty()) {
+            return ResumeCloseOutcome(
+                ResumeCloseKind.GAPS, gaps = audit.gaps
+            )
+        }
+        val (summary, outputs) = ResumeAudit.candidate(audit)
+            ?: return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        // Structural ineligibility is not a gate refusal:
+        // a packaged lane's own criteria, a recipe's
+        // success check, plan mode and an unresolved wall
+        // own their closes, exactly as applyPendingFinish
+        // refuses silently over them.
+        if (TaskTools.isPackaged(task) ||
+            task.optString("kind") == "recipe" ||
+            PlanAct.isPlanMode(task)
+        ) {
+            return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        }
+        if (FinishGate.isGated(task) &&
+            !FinishGate.holds(task)
+        ) {
+            return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        }
+        val wall = task.optJSONObject("wall")
+        if (wall != null &&
+            task.optLong("handedBackAt", 0L) <=
+            task.optLong("wallAt", 0L)
+        ) {
+            return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        }
+        val dir = taskDir(id)
+        if (outputs.any { !File(dir, it).isFile }) {
+            return ResumeCloseOutcome(ResumeCloseKind.NONE)
+        }
+        val messages = task.optJSONArray("messages")
+            ?: JSONArray()
+        val observations =
+            FinishChecks.observationsOf(messages)
+        val produced = PendingFinish.produced(task)
+        val text = task.optString("text")
+        // The candidate is judged by the same finish
+        // classes as the pending-finish close: a
+        // degenerate, contradicted or ungrounded
+        // deliverable does not close the record; the
+        // refusal is the one exact gap to fill.
+        fun refused(reason: String): ResumeCloseOutcome {
+            store.update(id) {
+                it.put(ResumeAudit.REJECTION_FIELD, reason)
+                val arr = JSONArray()
+                arr.put(reason)
+                it.put(ResumeAudit.GAPS_FIELD, arr)
+            }
+            return ResumeCloseOutcome(
+                ResumeCloseKind.REJECTED, rejection = reason
+            )
+        }
+        val unproduced = FinishChecks.unproducedClaims(
+            outputs, produced, observations
+        )
+        if (unproduced.isNotEmpty()) {
+            return refused(
+                "claimed outputs were not produced by any " +
+                    "step of this task: $unproduced"
+            )
+        }
+        FinishChecks.dateContradiction(
+            summary, observations
+        )?.let { contra ->
+            return refused(
+                "the deliverable's date contradicts what " +
+                    "the tool results in this task show (" +
+                    contra.joinToString(", ") + ")"
+            )
+        }
+        FinishChecks.consistencyContradiction(
+            summary, observations,
+            FinishChecks.assistantTextsOf(messages), false
+        )?.let { return refused(it) }
+        FinishChecks.degenerateReason(
+            summary, outputs, produced,
+            producedContentsFor(id, produced),
+            observations,
+            FinishChecks.loopSteerTexts(messages, text),
+            text,
+            noCallUnitCounts = noCallUnitCountsOf(task)
+        )?.let { return refused(it) }
+        FinishChecks.verifyFetchMissing(
+            text, summary, observations
+        )?.let { return refused(it) }
+        FinishChecks.assertedArtifactMissing(
+            summary, text,
+            FinishChecks.assistantTextsOf(messages),
+            observations,
+            producedContentsFor(id, produced)
+        )?.let { return refused(it) }
+        FinishChecks.noSuccessfulOpen(observations)
+            ?.let { return refused(it) }
+        val groundedMissing =
+            FinishChecks.itemsMissingGroundedFields(
+                summary, observations, false, text
+            )
+        if (groundedMissing.isNotEmpty()) {
+            return refused(
+                "the deliverable lists items with no " +
+                    "grounded field: " +
+                    groundedMissing.joinToString(", ")
+            )
+        }
+        // Input files the task names keep the read gate
+        // whole; the demanded outputs themselves were
+        // judged from disk by the audit and are excluded,
+        // as in the core loop.
+        val demandedBases = audit.demanded.map {
+            it.substringAfterLast('/').lowercase()
+        }.toSet()
+        val inputFiles = FinishChecks.demandedFiles(
+            text,
+            dir.listFiles()?.filter { it.isFile }
+                ?.map { it.name } ?: emptyList()
+        ).filter {
+            it.substringAfterLast('/').lowercase() !in
+                demandedBases
+        }
+        if (inputFiles.isNotEmpty()) {
+            val readContents = mutableListOf<String>()
+            for (rel in inputFiles) {
+                val content = try {
+                    File(dir, rel).readText().take(65_536)
+                } catch (e: Exception) {
+                    ""
+                }
+                if (!FinishChecks.readEvidenced(
+                        rel, content, observations
+                    )
+                ) {
+                    return refused(
+                        "the deliverable speaks about $rel, " +
+                            "but no step of this task read it"
+                    )
+                }
+                readContents.add(content)
+            }
+            val badValues =
+                FinishChecks.ungroundedContentValues(
+                    summary, observations, text, readContents
+                )
+            if (badValues.isNotEmpty()) {
+                return refused(
+                    "the deliverable states value(s) " +
+                        "$badValues that appear in no tool " +
+                        "result of this task, in the task " +
+                        "text, or in a file this task read"
+                )
+            }
+        }
+        // Final checks over a judged copy: the evidenced
+        // plan items marked done, the failed-report-write
+        // flag superseded by the standing deliverable,
+        // and the produced evidence widened to the audit's
+        // own evidence set so done-with-artifact is
+        // judged on the same facts the audit used. The
+        // real record is written only when every gate
+        // holds — a refused close reverts by never
+        // landing.
+        val judged = JSONObject(task.toString())
+        ResumeAudit.markEvidencedDone(
+            judged, audit.evidencedPlan
+        )
+        judged.put(
+            TaskPlanning.REPORT_WRITE_FAILED_FIELD, false
+        )
+        val evidenceArr = JSONArray()
+        planEvidence(task, id).forEach { evidenceArr.put(it) }
+        judged.put(PendingFinish.PRODUCED_FIELD, evidenceArr)
+        // The recorded plan stands in when the caller
+        // has none (the wait stop path), so a partial
+        // task is judged and labelled partial on every
+        // close path, never silently completed whole.
+        val effectivePlan = toolPlan
+            ?: TaskTools.planFromRecord(task)
+        val verify = runFinishProbe(
+            id, effectivePlan, browserActive
+        )
+        val failures = FinalChecks.evaluate(
+            judged, effectivePlan, summary, verify
+        )
+        if (failures.isNotEmpty()) {
+            return refused(
+                failures.joinToString("; ") {
+                    "${it.check} — ${it.detail}"
+                }
+            )
+        }
+        store.update(id, TaskStates.COMPLETED) {
+            it.put("summary", summary)
+            it.put("note", ResumeAudit.APPLIED_NOTE)
+            if (stepsDone != null) it.put("steps", stepsDone)
+            ResumeAudit.markEvidencedDone(
+                it, audit.evidencedPlan
+            )
+            it.put(
+                TaskPlanning.REPORT_WRITE_FAILED_FIELD, false
+            )
+            PendingFinish.clear(it)
+            it.put(ResumeAudit.FIELD, true)
+            it.put(ResumeAudit.GAPS_FIELD, JSONArray())
+            it.remove(ResumeAudit.REJECTION_FIELD)
+            it.remove(ResumeAudit.STEERED_FOR_FIELD)
+            if (effectivePlan != null &&
+                effectivePlan.partial
+            ) {
+                it.put("partialCompletion", true)
+            }
+            FinishVerifier.stamp(it, verify)
+            EventLog.append(
+                it, "resume_deliverable_applied",
+                System.currentTimeMillis(),
+                JSONObject().put(
+                    "outputs", outputs.joinToString(",")
+                )
+            )
+        }
+        return ResumeCloseOutcome(ResumeCloseKind.CLOSED)
+    }
+
     /** Apply the record's pending finish (v1.0.14) when
      *  it still verifies: her completion statement is
      *  fresh (no tool work followed it), its outputs are
@@ -2816,6 +3416,17 @@ class TaskRunner(private val context: Context) {
         val task = store.get(id) ?: return false
         val pending = PendingFinish.read(task) ?: return false
         if (task.optInt("steps", 0) > pending.atStep) return false
+        // RESUME DELIVERABLE GATE: a pending finish must
+        // not land over gaps the audit names — the
+        // demanded deliverable is judged from state
+        // first, and standing gaps are the work.
+        if (task.optBoolean(ResumeAudit.FIELD)) {
+            val audit = resumeAuditFor(id, task)
+            if (audit != null) {
+                stampResumeAudit(id, audit)
+                if (audit.gaps.isNotEmpty()) return false
+            }
+        }
         if (FinishGate.isGated(task) && !FinishGate.holds(task)) {
             return false
         }
@@ -2967,6 +3578,48 @@ class TaskRunner(private val context: Context) {
     }
 
     private fun wait(id: String, state: String, note: String, waitMs: Long): String {
+        // RESUME DELIVERABLE CLOSE AT A STOP PATH: an
+        // evidenced demanded deliverable closes here
+        // instead of parking finished work behind a
+        // dropped route; a gate refusal steers the next
+        // resume with the one exact defect.
+        val waitRecord = store.get(id)
+        if (waitRecord != null &&
+            waitRecord.optBoolean(ResumeAudit.FIELD)
+        ) {
+            val outcome = tryResumeDeliverableClose(
+                id, null, isBrowserTask(waitRecord)
+            )
+            if (outcome.kind == ResumeCloseKind.CLOSED) {
+                reflectTask(id)
+                return TaskStates.COMPLETED
+            }
+            if (outcome.kind == ResumeCloseKind.REJECTED) {
+                val steer = ResumeAudit.rejectionSteer(
+                    outcome.rejection
+                )
+                val fresh = store.get(id)
+                if (fresh != null &&
+                    fresh.optString(
+                        ResumeAudit.STEERED_FOR_FIELD
+                    ) != steer
+                ) {
+                    val msgs = fresh.optJSONArray("messages")
+                        ?: JSONArray()
+                    msgs.put(
+                        JSONObject().put("role", "user")
+                            .put("content", steer)
+                    )
+                    store.update(id) {
+                        it.put(
+                            ResumeAudit.STEERED_FOR_FIELD,
+                            steer
+                        )
+                        it.put("messages", msgs)
+                    }
+                }
+            }
+        }
         // FINISH MUST LAND (v1.0.14): before the run
         // settles into a wait, a pending finish that still
         // verifies closes the record instead — finished

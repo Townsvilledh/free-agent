@@ -254,10 +254,12 @@ TOOL_SCHEMAS = [
             "path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "produce_track",
-        "description": "Produce an instrumental track solely by Lille (Tra-ap producer mode): you choose the plan (bpm, key/chords, swing, sections, drum steps), her deterministic engine synthesises every sound from scratch — no samples, no other AI — mixes/masters to measured loudness and runs the producer judgement gate. Pass plan (object) or plan_file (JSON in sandbox); out is the WAV path (MP3 encoded beside it when ffmpeg exists). Returns PRODUCE_OK with provenance+measurements, or PRODUCE_GATE_FAIL with named problems — repair the plan and re-render, never present a failed take.",
+        "description": "Produce an instrumental track solely by Lille (Tra-ap producer mode): you choose the plan (bpm, key/chords, swing, sections, drum steps), her deterministic engine synthesises the music from scratch (drums synth pools or the named CC0 kit), no other AI, mixes/masters and runs the Suno/reference-standard presentation gate dimension by dimension (groove_pocket, drum_weight, bass_lock, harmonic_movement_audible, arrangement_dynamics, humanisation, mix_bands), fail-closed. Pass plan (object) or plan_file (JSON in sandbox); out is the WAV path (MP3 encoded beside it when ffmpeg exists). Ethuram's discard/trash grade outranks any rubric pass; ACE-Step/HeartMuLa companion audio is labelled companion rendering, never Lille synthesis, and is refused here. Returns PRODUCE_OK with provenance+presentation_gate, or PRODUCE_GATE_FAIL with failed_dimensions named and no presentable file — repair internally, never present a failed take.",
         "parameters": {"type": "object", "properties": {
             "plan": {"type": "object", "description": "Plan: bpm, swing, seed, chords, sections, kick/snare/chop steps"},
             "plan_file": {"type": "string", "description": "Sandbox-relative JSON plan file"},
+            "ethuram_grade": {"type": "string", "description": "Ethuram's grade if already given: keep or discard/trash (discard outranks the rubric)"},
+            "source": {"type": "string", "description": "Render source if not Lille synthesis, e.g. ACE-Step or HeartMuLa companion rendering (labelled, refused as Lille synthesis)"},
             "out": {"type": "string", "description": "Output WAV path in sandbox"}},
             "required": []}}},
     {"type": "function", "function": {

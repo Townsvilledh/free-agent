@@ -201,22 +201,52 @@ def grade_artefact(measurements, destination="streaming"):
 def keep_or_discard(artefact, decision, note=""):
     """The user's grade is final and recorded. A
     discard is never argued, re-presented as kept, or
-    published."""
+    published: Ethuram's grade outranks every rubric,
+    so a discard overrides a presentation-gate pass.
+    The asymmetry is deliberate -- a keep is recorded
+    here, but it never rescues a take below the
+    presentation bar; produce() refuses those before
+    any grade is asked for."""
     if decision not in ("keep", "discard"):
         raise ValueError("decision is keep or discard")
     return {"artefact": artefact, "decision": decision,
             "note": note,
             "kept": decision == "keep",
-            "publishable": decision == "keep"}
+            "publishable": decision == "keep",
+            "grade_outranks_rubric": True,
+            "discard_overrides_gate_pass":
+                decision == "discard",
+            "keep_rescues_below_bar": False}
 
 
 def provenance_label(source_material, lille_did,
                      measurements=None):
-    """Plain provenance on every artefact."""
-    label = (f"Source material: {source_material}. "
-             f"Lille did: {lille_did}. "
-             "No third-party AI output is claimed as "
-             "Lille's; code-driven DSP only.")
+    """Plain provenance on every artefact. Companion
+    audio (ACE-Step/HeartMuLa/any companion or
+    third-party engine named in the source) is
+    labelled companion rendering, never Lille
+    synthesis -- the label must not claim code-driven
+    DSP for audio Lille did not synthesise."""
+    from .producer_engine import classify_source
+    source = classify_source(
+        f"{source_material} {lille_did}")
+    if source["kind"] == "companion_rendering":
+        label = (f"Source material: {source_material}. "
+                 f"Lille did: {lille_did}. "
+                 + source["label"] + ".")
+    elif source["kind"] == "unknown":
+        # Named source material (e.g. the artist's own
+        # record) edited by Lille: plain label, no
+        # synthesis claim either way.
+        label = (f"Source material: {source_material}. "
+                 f"Lille did: {lille_did}. "
+                 "No third-party AI output is claimed as "
+                 "Lille's.")
+    else:
+        label = (f"Source material: {source_material}. "
+                 f"Lille did: {lille_did}. "
+                 "No third-party AI output is claimed as "
+                 "Lille's; code-driven DSP only.")
     if measurements:
         label += (" Measurements: "
                   + ", ".join(
@@ -245,19 +275,38 @@ PRESENTATION_BAR = {
     "standard": "musical at Suno/reference standard, "
                 "measured blind against human reference "
                 "productions, dimension by dimension",
-    "dimensions": "ears.REFERENCE_DIMENSIONS (compare + "
-                  "producer_gate + quality_gate lines)",
+    "dimensions": [
+        "groove_pocket", "drum_weight", "bass_lock",
+        "harmonic_movement_audible",
+        "arrangement_dynamics", "humanisation",
+        "mix_bands"],
+    "dimension_detail": "ears.REFERENCE_DIMENSIONS "
+                        "(compare + producer_gate + "
+                        "quality_gate lines feeding "
+                        "producer_engine."
+                        "presentation_gate)",
     "calibration": "ears.blind_calibration(): rejected "
                    "v1/v2/v3 must fail, Townsville Treep "
                    "and Fire references must pass, "
                    "labels withheld from the gate",
+    "ethuram_grade": "discard/trash outranks every "
+                     "rubric pass and refuses before "
+                     "render; a keep never rescues a "
+                     "below-bar take",
+    "companion": "ACE-Step/HeartMuLa audio is labelled "
+                 "companion rendering, never Lille "
+                 "synthesis; produce() refuses it as "
+                 "Lille synthesis and it travels under "
+                 "its companion label beside the "
+                 "editable plan",
     "on_fail": "PRODUCE_GATE_FAIL, presentable=False, "
-               "file=None, rendered WAV/MP3/provenance "
-               "removed; repair internally, never "
-               "present a failed take",
-    "fail_closed": "unmeasured dynamics, unavailable "
-                   "ears, or broken calibration present "
-                   "nothing",
+               "file=None, failed_dimensions named, "
+               "rendered WAV/MP3/provenance removed; "
+               "repair internally, never present a "
+               "failed take",
+    "fail_closed": "unmeasured dimension, unavailable "
+                   "ears, unknown source, or broken "
+                   "calibration present nothing",
 }
 
 # ---------- producer engine v2 (27 Dec 2026) ----------
@@ -269,5 +318,6 @@ from .ears import (  # noqa: E402,F401
     REFERENCE_DIMENSIONS, blind_calibration,
     producer_gate)
 from .producer_engine import (  # noqa: E402,F401
-    DEFAULT_PLAN, produce, quality_gate, render,
-    validate_plan)
+    DEFAULT_PLAN, PRESENTATION_DIMENSIONS,
+    classify_source, presentation_gate, produce,
+    quality_gate, render, validate_plan)

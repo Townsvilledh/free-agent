@@ -678,6 +678,71 @@ def compare(ref, own):
 # must also pass, blind, and blind_calibration() must still
 # reject v1/v2/v3 (produce() checks before presenting).
 REFERENCE_DIMENSIONS = (
+    # Canonical presentation dimensions (the Suno/
+    # reference-standard bar, producer_engine.
+    # presentation_gate): every presentable take is
+    # judged on each by name, fail-closed. The detailed
+    # compare/producer_gate/quality_gate lines below are
+    # the measurements that feed them.
+    {"dimension": "groove_pocket",
+     "source": "presentation_gate",
+     "unit": "BPM/swing %/steps + heard tempo",
+     "means": "84-98 BPM, 54-65% swing, snare on beats "
+              "2+4, kick anchors downbeat, no kick/snare "
+              "collision, heard tempo matches plan"},
+    {"dimension": "drum_weight",
+     "source": "presentation_gate",
+     "unit": "band % + crest dB (mix proxy)",
+     "means": "kick/snare placement plus sub not "
+              "swamping, presence/crack audible, crest "
+              "8-17 dB; no isolated drum stem is "
+              "measured, so this is a named proxy, "
+              "never claimed as stem proof"},
+    {"dimension": "bass_lock",
+     "source": "presentation_gate",
+     "unit": "steps/MIDI roots/sections",
+     "means": "bass roots in bass register, bass "
+              "present in sections, engine places bass "
+              "on kick steps; kick/snare collision or "
+              "missing downbeat unglues it and fails"},
+    {"dimension": "harmonic_movement_audible",
+     "source": "presentation_gate",
+     "unit": "distinct chords + changes heard",
+     "means": ">=4 distinct chords and >=6 changes "
+              "heard by the ears on the actual file; a "
+              "plan progression nobody can hear fails"},
+    {"dimension": "arrangement_dynamics",
+     "source": "presentation_gate",
+     "unit": "LU LRA + RMS spread dB + sections",
+     "means": "LRA >=3, RMS p90-p10 spread >=6 dB, "
+              "audible section contrast; one level "
+              "start to finish is the v1/v2/v3 fault"},
+    {"dimension": "humanisation",
+     "source": "presentation_gate",
+     "unit": "hat velocity CV + bar correlation",
+     "means": "hat velocity CV >=0.15 and mean bar "
+              "correlation <=0.82 measured; flat hats "
+              "or near-identical bars = zeros-and-ones, "
+              "unmeasured monotony fails closed"},
+    {"dimension": "mix_bands",
+     "source": "presentation_gate",
+     "unit": "% energy per band + peak dBFS",
+     "means": "sub_kick <=58, mids >=6, presence >=4, "
+              "peak <=-0.8 dBFS hard lines; low_mid/air "
+              "reported measured, no hard line claimed "
+              "until calibrated on references"},
+    {"dimension": "provenance_label",
+     "source": "presentation_gate",
+     "unit": "source classification",
+     "means": "ACE-Step/HeartMuLa/companion audio is "
+              "labelled companion rendering, never Lille "
+              "synthesis; unknown source fails closed"},
+    {"dimension": "ethuram_grade",
+     "source": "presentation_gate",
+     "unit": "keep/discard",
+     "means": "Ethuram's discard/trash outranks every "
+              "rubric pass; a keep never rescues a take "
+              "below the presentation bar"},
     # compare(): own vs a named human reference, severity
     # ok/notice/fix per dimension; score is distance, lower
     # is closer. Tolerances live in compare().
@@ -826,6 +891,8 @@ def blind_calibration():
             "fixture": label, "expected_pass": should_pass,
             "gate_pass": gate["pass"],
             "correct": gate["pass"] == should_pass,
+            "failed_dimensions":
+                gate.get("failed_dimensions", []),
             "problems": gate["problems"]})
     return {"pass": all(v["correct"] for v in verdicts),
             "verdicts": verdicts,
@@ -852,10 +919,17 @@ def blind_calibration():
 # not presented, whatever its loudness numbers say.
 def producer_gate(report):
     """Hard reject lines for presenting a produced track.
-    Returns {pass, problems, measured}. Blind: judged on
-    the ears report alone, never on who made it."""
+    Returns {pass, presentable, problems, dimensions,
+    failed_dimensions, measured}. Blind: judged on the
+    ears report alone, never on who made it. Problems
+    are grouped under the canonical presentation
+    dimensions so produce() can refuse by name."""
     r = _as_report(report)
-    problems = []
+    dim_problems = {}
+
+    def add(dimension, problem):
+        dim_problems.setdefault(dimension, []).append(problem)
+
     loud = r.get("loudness") or {}
     lra = loud.get("loudness_range_lu")
     dyn = (r.get("dynamics") or {}).get(
@@ -871,35 +945,39 @@ def producer_gate(report):
            ).get("energy_pct", 0)
     dur = r.get("duration_s") or 0
     if r.get("silent"):
-        problems.append("silent output")
+        add("audio_integrity", "silent output")
     if (r.get("clipped_samples") or 0) > 100:
-        problems.append("clipping samples present")
+        add("audio_integrity", "clipping samples present")
     # Fail closed on unmeasured dimensions: a take whose
     # dynamics were never measured is unproven, and
     # unproven is not presentable (the old gate skipped
     # the LRA line entirely when ffmpeg metering failed).
     if not dur:
-        problems.append(
+        add("audio_integrity",
             "duration unmeasured — cannot judge a take "
             "the ears could not measure")
+        add("arrangement_dynamics",
+            "arrangement dynamics unmeasured: no duration")
+        add("harmonic_movement_audible",
+            "harmonic movement unmeasured: no duration")
     elif dur <= 20:
-        problems.append(
+        add("audio_integrity",
             f"too short to present as a musical proof: "
             f"{dur}s (<=20) — progression, arrangement "
             f"and dynamics cannot be heard in a stub")
     if lra is None:
-        problems.append(
+        add("arrangement_dynamics",
             "loudness range unmeasured (ffmpeg ebur128 "
             "unavailable) — dynamics unproven, not "
             "presentable")
     elif lra < 3.0:
-        problems.append(
+        add("arrangement_dynamics",
             f"flat dynamics: loudness range {lra} LU "
             f"(<3) — one level start to finish, the "
             f"v1/v2/v3 fault; arrangement must breathe "
             f"(dropouts, section contrast, builds)")
     if spread < 6.0:
-        problems.append(
+        add("arrangement_dynamics",
             f"no arrangement contrast: RMS spread "
             f"p90-p10 {spread:.1f} dB (<6) — sections "
             f"must differ in energy, not just in name")
@@ -908,32 +986,49 @@ def producer_gate(report):
     # reaching a listener, and 11+ bars is room enough
     # for four chords to move.
     if dur > 20 and len(distinct) < 4:
-        problems.append(
+        add("harmonic_movement_audible",
             f"no chord progression heard: only "
             f"{len(distinct)} distinct chords detected "
             f"({', '.join(distinct) or 'none'}) — a "
             f"progression must move through at least 4 "
             f"chords audibly")
     if dur > 30 and changes < 6:
-        problems.append(
+        add("harmonic_movement_audible",
             f"harmony does not move: {changes} chord "
             f"changes heard (<6) — looped two-chord "
             f"stasis, not a progression")
     if sections < 3 and spread < 8.0:
-        problems.append(
+        add("arrangement_dynamics",
             f"one-block structure: {sections} section(s) "
             f"heard with {spread:.1f} dB spread — intro/"
             f"verse/hook must be audible as different "
             f"places")
+    measured = {
+        "duration_s": dur,
+        "lra": lra, "rms_spread_db": round(spread, 1),
+        "distinct_chords": distinct,
+        "chord_changes": changes,
+        "sections": sections, "mid_pct": mid}
+    dimensions = {}
+    for name in ("arrangement_dynamics",
+                 "harmonic_movement_audible",
+                 "audio_integrity"):
+        probs = dim_problems.get(name, [])
+        dimensions[name] = {
+            "status": "fail" if probs else "pass",
+            "pass": not probs,
+            "problems": probs,
+            "measured": measured}
+    problems = [pr for probs in dim_problems.values()
+                for pr in probs]
     return {"pass": not problems,
             "presentable": not problems,
             "problems": problems,
-            "measured": {
-                "duration_s": dur,
-                "lra": lra, "rms_spread_db": round(spread, 1),
-                "distinct_chords": distinct,
-                "chord_changes": changes,
-                "sections": sections, "mid_pct": mid},
+            "dimensions": dimensions,
+            "failed_dimensions": [
+                name for name, dim in dimensions.items()
+                if not dim["pass"]],
+            "measured": measured,
             "method": "ears producer gate, calibrated on "
                       "rejected v1/v2/v3 vs human "
                       "reference productions, blind"}

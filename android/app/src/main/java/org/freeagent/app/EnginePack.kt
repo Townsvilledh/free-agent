@@ -6,6 +6,7 @@ import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -56,7 +57,7 @@ object EnginePack {
         PACKS.firstOrNull { it.abi in deviceAbis }
 
     fun gate(deviceAbis: List<String>, freeBytes: Long,
-        metered: Boolean, downloadConsent: Boolean,
+        metered: Boolean?, downloadConsent: Boolean,
         meteredConsent: Boolean = false
     ): Pair<Boolean, String> {
         val pack = packFor(deviceAbis) ?: return false to
@@ -82,9 +83,14 @@ object EnginePack {
             "Engine pack needs ${need / (1024 * 1024)}" +
             " MB free; this phone has " +
             "${freeBytes / (1024 * 1024)} MB."
-        if (metered && !meteredConsent) return false to
-            "This connection is metered; downloading " +
-            "the ${pack.bytes / (1024 * 1024)} MB " +
+        if (metered != false && !meteredConsent)
+            return false to
+            (if (metered == true)
+                "This connection is metered; "
+             else "Metered state unknown, treated " +
+                "as metered; ") +
+            "downloading the " +
+            "${pack.bytes / (1024 * 1024)} MB " +
             "engine pack needs your metered-data " +
             "consent first."
         return true to
@@ -142,6 +148,31 @@ object EnginePack {
             "unpacked size $total exceeds 4x the " +
                 "catalogue pack size — refused")
         return (reasons.isEmpty()) to reasons
+    }
+
+    /** Exact-file state of filesDir/engine/<abi>,
+     *  mirrors miniagent.engine_pack_installed_state:
+     *  complete only as the exact allowlisted set;
+     *  missing/unknown files named in the detail. */
+    fun installedState(
+        files: List<String>
+    ): Pair<String, String> {
+        val missing = FILES.filter { it !in files }
+        val unknown = files.filter {
+            it !in FILES }.distinct().sorted()
+        val state = when {
+            files.isEmpty() -> "absent"
+            missing.isNotEmpty() -> "incomplete"
+            unknown.isNotEmpty() ->
+                "unknown_files_present"
+            else -> "complete" }
+        val detail = listOfNotNull(
+            if (missing.isEmpty()) null
+            else "missing " + missing.joinToString(", "),
+            if (unknown.isEmpty()) null
+            else "unknown " + unknown.joinToString(", ")
+        ).joinToString("; ")
+        return state to detail
     }
 
     fun line(): String {
@@ -245,12 +276,29 @@ object EnginePack {
                         "installed")
                     return@Thread
                 }
+                // Entry list validated BEFORE anything
+                // extracts (installPlan): an undeclared,
+                // duplicate, traversing or oversized
+                // entry refuses the whole pack, even
+                // with a matching zip checksum.
+                val entries = ZipFile(part).use { zip ->
+                    zip.entries().toList().map {
+                        it.name to it.size } }
+                val (planOk, reasons) =
+                    installPlan(entries, pack)
+                if (!planOk) {
+                    part.delete()
+                    done("engine pack refused: " +
+                        reasons.joinToString("; ") +
+                        " — nothing installed")
+                    return@Thread
+                }
                 ZipInputStream(part.inputStream()).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        val name = File(entry.name).name
-                        if (name in FILES) {
-                            File(dir(ctx, pack.abi), name)
+                        if (entry.name in FILES) {
+                            File(dir(ctx, pack.abi),
+                                entry.name)
                                 .outputStream().use { out ->
                                     zip.copyTo(out) }
                         }

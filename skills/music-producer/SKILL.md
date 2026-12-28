@@ -39,7 +39,9 @@ Measurement, not vibe: integrated LUFS and true peak measured against destinatio
 
 Before presenting, compare against reference ranges dimension by dimension: tempo/swing pocket, snare placement, kick collision, band balance (low end not swamping, mids present, presence/crack audible), crest factor, loop variation (bars related, never identical), velocity humanisation, arrangement dynamics. Generic on any dimension is an internal reject with named reasons — repair and re-render; never present crap and hope. Ethuram's 27 Dec discard ("This is trash": hollow mids, snare off 2 and 4, identical synth hits, bass unglued) is the standing example of what the gate exists to catch.
 
-Provenance is labelled plainly on every artefact: whose source material, exactly what Lille did, and the measurements. Third-party AI output is never claimed as Lille's; her production is own work through code-driven DSP and free keyless routes, no keys shipped.
+Enforced in code (`producer_engine.presentation_gate`, called by `produce()`): the Suno/reference-standard bar is judged by name on groove_pocket, drum_weight, bass_lock, harmonic_movement_audible, arrangement_dynamics, humanisation and mix_bands, fail-closed — an unmeasured dimension, unavailable ears or a broken blind calibration (v1/v2/v3 must still reject, human references pass) presents nothing, and a gate fail returns PRODUCE_GATE_FAIL with failed_dimensions named, no file path and no artefact left behind. No proof track reaches Ethuram below that bar; internal iteration stays internal. His discard/trash grade outranks every rubric pass (refused before render); a keep never rescues a below-bar take.
+
+Provenance is labelled plainly on every artefact: whose source material, exactly what Lille did, and the measurements. Third-party AI output is never claimed as Lille's; her production is own work through code-driven DSP and free keyless routes, no keys shipped. ACE-Step/HeartMuLa companion audio is labelled companion rendering, never Lille synthesis, and `produce()` refuses it as Lille synthesis — it travels under its companion label beside the editable plan.
 
 ## Curriculum, coach and evolve loop
 

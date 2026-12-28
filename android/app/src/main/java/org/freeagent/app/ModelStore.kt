@@ -33,13 +33,37 @@ object ModelStore {
     fun freeBytes(ctx: Context): Long =
         ctx.filesDir.usableSpace
 
-    fun isMetered(ctx: Context): Boolean = try {
+    /** Tri-state metered fact for preflight:
+     *  "metered" / "unmetered" / "unknown" (no
+     *  active network, no capabilities, or the read
+     *  failed). Unknown is gated as metered by
+     *  PrivateMode.consentState, never assumed free. */
+    fun meteredState(ctx: Context): String = try {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE)
             as ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        caps == null || !caps.hasCapability(
-            NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-    } catch (e: Exception) { true }
+        when {
+            caps == null -> "unknown"
+            caps.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ->
+                "unmetered"
+            else -> "metered" }
+    } catch (e: Exception) { "unknown" }
+
+    fun isMetered(ctx: Context): Boolean =
+        meteredState(ctx) != "unmetered"
+
+    /** Presence/size state of a mini-agent model
+     *  file without hashing 400 MB on the UI thread:
+     *  exact size is "hash_unverified" until a hash
+     *  is actually computed and checked. */
+    fun modelFileState(ctx: Context,
+        model: PrivateMode.Model): String {
+        val f = fileFor(ctx, model.id)
+        return PrivateMode.modelFileState(model,
+            f.exists(), if (f.exists()) f.length()
+            else null, null)
+    }
 
     fun delete(ctx: Context, id: String): Long {
         val f = fileFor(ctx, id)

@@ -115,17 +115,21 @@ def model_gate(model, ram_gb, free_bytes, metered,
             f"{model['label']} checksum is not pinned "
             "yet, so the download is not offered — "
             "unverified model files never install.")
-    if not download_consent:
+    if download_consent is not True:
         return False, (
             f"{model['label']} "
             f"({model['bytes'] // (1024*1024)} MB) needs "
             "your explicit consent before downloading. "
             "Optional and deletable; never bundled.")
-    if metered and not metered_consent:
+    if metered is not False and \
+            metered_consent is not True:
         return False, (
-            "This connection is metered; downloading "
-            f"{model['label']} needs your metered-data "
-            "consent first.")
+            ("This connection is metered; "
+             if metered is True else
+             "Metered state unknown, treated as "
+             "metered; ")
+            + f"downloading {model['label']} needs "
+            "your metered-data consent first.")
     return True, (
         f"{model['label']} may download; its SHA-256 "
         "is verified before install and it can be "
@@ -339,7 +343,7 @@ def engine_pack_gate(device_abis, free_bytes, metered,
             "not pinned yet, so the download is not "
             "offered — unverified native code never "
             "installs.")
-    if not download_consent:
+    if download_consent is not True:
         return False, (
             f"Engine pack ({pack['abi']}, "
             f"{pack['bytes'] // (1024*1024)} MB) needs "
@@ -353,10 +357,15 @@ def engine_pack_gate(device_abis, free_bytes, metered,
             f"Engine pack needs {need // (1024*1024)} MB "
             f"free; this phone has "
             f"{free_bytes // (1024*1024)} MB.")
-    if metered and not metered_consent:
+    if metered is not False and \
+            metered_consent is not True:
         return False, (
-            "This connection is metered; downloading "
-            f"the {pack['bytes'] // (1024*1024)} MB "
+            ("This connection is metered; "
+             if metered is True else
+             "Metered state unknown, treated as "
+             "metered; ")
+            + f"downloading the "
+            f"{pack['bytes'] // (1024*1024)} MB "
             "engine pack needs your metered-data "
             "consent first.")
     return True, (
@@ -467,54 +476,336 @@ def engine_pack_delete_plan(abi, installed_files):
 
 # --- Phone proof path (1.0.80) -----------------------
 # Make the on-device private-mode path provable on the
-# phone verdict: preflight from device facts, a
+# phone verdict: deterministic preflight from device
+# facts (tier/file/consent checks below), a
 # download-on-first-use plan (nothing bundled, nothing
 # downloaded without consent), deterministic fallback
 # honesty (never claim private/on-device when routing
 # elsewhere), and a proof checklist whose steps pass
 # only on observed evidence.
 
-def preflight(ram_gb, free_bytes, device_abis=(),
+# --- Deterministic preflight checks ------------------
+# Device tier, model-file state, metered/consent state
+# and engine-pack file state are pure functions of
+# observed facts, mirrored in PrivateMode.kt /
+# EnginePack.kt. Unknown facts fail closed: unknown
+# RAM fits nothing, unknown metered is treated as
+# metered, an unhashed model file is not verified,
+# and consent counts only when it is exactly True.
+
+RAM_TIERS_GB = (2, 3, 4, 6, 8, 12, 16, 24, 32)
+
+
+def _valid_bytes(value):
+    return isinstance(value, (int, float)) and \
+        not isinstance(value, bool) and \
+        value == value and value not in (
+            float("inf"), float("-inf")) and value > 0
+
+
+def ram_tier_gb(total_ram_bytes):
+    """Nominal RAM tier from ActivityManager.totalMem.
+    totalMem understates marketed RAM (reserved
+    regions), so a tier is credited from half a GiB
+    below it: a 4 GB phone reporting ~3.7 GiB is the
+    4 GB tier, not 3. Unknown/invalid = 0, fits
+    nothing."""
+    if not _valid_bytes(total_ram_bytes):
+        return 0
+    gib = 1024 ** 3
+    tier = 1
+    for nominal in RAM_TIERS_GB:
+        if total_ram_bytes >= (nominal - 0.5) * gib:
+            tier = nominal
+    return tier
+
+
+def device_tier(ram_gb=None, free_bytes=0,
+                ram_bytes=None):
+    """RAM/storage tier + the model this tier should
+    download: the largest catalogue model fitting
+    both, so storage pressure downgrades the pick
+    deterministically instead of blocking outright."""
+    if _valid_bytes(ram_bytes):
+        tier_gb = ram_tier_gb(ram_bytes)
+    elif _valid_bytes(ram_gb):
+        tier_gb = int(ram_gb)
+    else:
+        tier_gb = 0
+    free = int(free_bytes) if _valid_bytes(
+        free_bytes) else 0
+    needs = sorted(int(m["bytes"] * 1.1)
+                   for m in MODELS)
+    if free < needs[0]:
+        storage_tier = "insufficient"
+    elif free < needs[1]:
+        storage_tier = "entry"
+    elif free < needs[-1]:
+        storage_tier = "standard"
+    else:
+        storage_tier = "ample"
+    if tier_gb <= 0:
+        ram_class = "unknown"
+    elif tier_gb < 3:
+        ram_class = "below_minimum"
+    elif tier_gb == 3:
+        ram_class = "entry"
+    elif tier_gb < 6:
+        ram_class = "standard"
+    else:
+        ram_class = "high"
+    fits = offered(tier_gb, free)
+    recommended = max(fits, key=lambda m: m["bytes"],
+                      default=None)
+    return {
+        "ram_tier_gb": tier_gb,
+        "ram_class": ram_class,
+        "storage_free_bytes": free,
+        "storage_tier": storage_tier,
+        "fits_model_ids": [m["id"] for m in fits],
+        "recommended_model_id": (
+            recommended["id"] if recommended else None),
+    }
+
+
+def model_by_id(model_id):
+    return next((m for m in MODELS
+                 if m["id"] == model_id), None)
+
+
+def model_file_state(model, present, size_bytes=None,
+                     sha256_hex=None):
+    """Presence/hash state of an installed model file.
+    model: catalogue dict or id. Only exact catalogue
+    size + exact pinned SHA-256 is 'verified'; a
+    present-but-unhashed file is never upgraded on a
+    caller's say-so when file facts are supplied."""
+    entry = model if isinstance(model, dict) else \
+        model_by_id(model)
+    if not present:
+        state = "absent"
+    elif entry is None:
+        state = "unknown_model"
+    elif size_bytes is None:
+        state = "present_size_unknown"
+    elif not _valid_bytes(size_bytes) or \
+            int(size_bytes) != entry["bytes"]:
+        state = "size_mismatch"
+    elif not sha256_hex:
+        state = "hash_unverified"
+    elif not model_verify(entry, sha256_hex):
+        state = "hash_mismatch"
+    else:
+        state = "verified"
+    return {
+        "state": state,
+        "verified": state == "verified",
+        "model_id": entry["id"] if entry else None,
+        "expected_bytes": entry["bytes"] if entry
+        else None,
+        "actual_bytes": (int(size_bytes)
+                         if _valid_bytes(size_bytes)
+                         else None),
+    }
+
+
+def consent_state(download_bytes, metered,
+                  download_consent,
+                  metered_consent=False):
+    """Metered-download consent state. metered is
+    tri-state: True / False / None (unknown, treated
+    as metered). No download = no consent needed;
+    otherwise each missing consent is named."""
+    metered_state = ("metered" if metered is True
+                     else "unmetered"
+                     if metered is False else "unknown")
+    missing = []
+    if _valid_bytes(download_bytes):
+        if download_consent is not True:
+            missing.append("download_consent")
+        if metered_state != "unmetered" and \
+                metered_consent is not True:
+            missing.append("metered_consent")
+    if not _valid_bytes(download_bytes):
+        state = "not_needed"
+    elif "download_consent" in missing:
+        state = "download_consent_needed"
+    elif "metered_consent" in missing:
+        state = ("metered_unknown_consent_needed"
+                 if metered_state == "unknown"
+                 else "metered_consent_needed")
+    else:
+        state = "granted"
+    return {"state": state,
+            "metered_state": metered_state,
+            "missing": missing,
+            "download_bytes": (
+                int(download_bytes)
+                if _valid_bytes(download_bytes) else 0)}
+
+
+def engine_pack_installed_state(installed_files):
+    """Exact-file state of filesDir/engine/<abi>:
+    complete only as the exact allowlisted set.
+    Missing libraries and unknown extras are named;
+    neither is silently treated as installed."""
+    files = [str(f) for f in installed_files or []]
+    missing = [f for f in ENGINE_PACK_FILES
+               if f not in files]
+    unknown = sorted({f for f in files
+                      if f not in ENGINE_PACK_FILES})
+    if not files:
+        state = "absent"
+    elif missing:
+        state = "incomplete"
+    elif unknown:
+        state = "unknown_files_present"
+    else:
+        state = "complete"
+    return {"state": state,
+            "complete": state == "complete",
+            "missing": missing, "unknown": unknown}
+
+
+def preflight(ram_gb=None, free_bytes=0, device_abis=(),
               metered=False, download_consent=False,
               metered_consent=False,
               engine_pack_installed=False,
               model_installed_id="",
-              model_sha256_verified=False):
+              model_sha256_verified=False,
+              ram_bytes=None, model_file_present=None,
+              model_file_bytes=None,
+              model_file_sha256=None,
+              engine_pack_files=None):
     """Model-fit preflight from device facts alone.
-    Verdicts: READY_ON_DEVICE only when engine pack +
-    checksum-verified model are installed (still
-    phone-unproven until the checklist passes);
-    DOWNLOAD_PLAN when a model fits and gates pass;
-    BLOCKED naming every missing gate. Never claims
-    a local answer."""
+    Verdicts: READY_PHONE_UNPROVEN only when a pack
+    matches the ABI, the exact engine files are
+    installed, and a catalogue model that fits the
+    RAM tier is present at exact size with its
+    pinned SHA-256 verified (legacy verified flag
+    honoured only when no file facts are supplied);
+    DOWNLOAD_PLAN_READY when the tier's model fits
+    and consent/storage gates pass; BLOCKED naming
+    every missing gate. Never claims a local answer."""
+    tier = device_tier(ram_gb, free_bytes, ram_bytes)
+    tier_gb = tier["ram_tier_gb"]
+    free = tier["storage_free_bytes"]
     pack = engine_pack_for(device_abis)
-    fits = offered(ram_gb, free_bytes)
-    chosen = fits[0] if fits else None
+    chosen = model_by_id(tier["recommended_model_id"])
     gates = []
+    if tier_gb <= 0:
+        gates.append("device RAM unknown — no model "
+                     "tier can be credited")
     if pack is None:
         gates.append("no engine pack for this phone's ABI")
-    if not chosen:
+    elif len(pack["sha256"]) != 64:
+        gates.append("engine pack checksum not pinned")
+    if chosen is None and tier_gb > 0:
         gates.append(
-            f"no catalogue model fits {ram_gb} GB RAM / "
-            f"{free_bytes // (1024*1024)} MB free")
+            f"no catalogue model fits {tier_gb} GB RAM "
+            f"tier / {free // (1024*1024)} MB free "
+            f"(storage tier {tier['storage_tier']})")
+    if chosen is not None and \
+            len(chosen["sha256"]) != 64:
+        gates.append(
+            f"{chosen['label']} checksum not pinned")
+
+    pack_state = None
+    if engine_pack_files is not None:
+        pack_state = engine_pack_installed_state(
+            engine_pack_files)
+        engine_installed = pack_state["complete"]
+        if engine_pack_installed and \
+                not engine_installed:
+            gates.append(
+                "engine pack files "
+                f"{pack_state['state']}"
+                + (": missing " + ", ".join(
+                    pack_state["missing"])
+                   if pack_state["missing"] else "")
+                + (": unknown " + ", ".join(
+                    pack_state["unknown"])
+                   if pack_state["unknown"] else ""))
+    else:
+        engine_installed = engine_pack_installed is True
+
+    installed = model_by_id(model_installed_id) \
+        if model_installed_id else None
+    file_facts = model_file_present is not None or \
+        model_file_bytes is not None or \
+        model_file_sha256 is not None
+    if file_facts:
+        present = model_file_present is True or (
+            model_file_present is None
+            and bool(model_installed_id))
+        fstate = model_file_state(
+            installed or model_installed_id, present,
+            model_file_bytes, model_file_sha256)
+    elif model_installed_id:
+        fstate = {
+            "state": ("verified"
+                      if model_sha256_verified is True
+                      and installed else
+                      "hash_unverified"),
+            "verified": model_sha256_verified is True
+            and installed is not None,
+            "model_id": installed["id"] if installed
+            else None,
+            "expected_bytes": installed["bytes"]
+            if installed else None,
+            "actual_bytes": None}
+    else:
+        fstate = model_file_state(None, False)
+    model_ready = bool(
+        installed and fstate["verified"]
+        and installed["min_ram_gb"] <= tier_gb)
+    if model_installed_id and installed is None:
+        gates.append(
+            f"installed model {model_installed_id!r} "
+            "is not in the catalogue — treated as absent")
+    elif installed and \
+            installed["min_ram_gb"] > tier_gb:
+        gates.append(
+            f"installed model {installed['label']} "
+            f"needs {installed['min_ram_gb']} GB RAM "
+            f"tier; this phone is {tier_gb} GB tier")
+    elif model_installed_id and not fstate["verified"]:
+        gates.append(
+            "installed model file "
+            f"{fstate['state']} — treated as absent "
+            "until exact size + pinned SHA-256 verify")
+
     total = 0
-    if pack and not engine_pack_installed:
+    need_free = 0
+    if pack and not engine_installed:
         total += pack["bytes"]
-    if chosen and model_installed_id != chosen["id"]:
+        need_free += pack["bytes"] * 3
+    if chosen and not model_ready:
         total += chosen["bytes"]
-    if total and not download_consent:
+        need_free += int(chosen["bytes"] * 1.1)
+    if total and free < need_free:
+        gates.append(
+            "insufficient free storage for download + "
+            f"install headroom: need "
+            f"{need_free // (1024*1024)} MB free, "
+            f"have {free // (1024*1024)} MB")
+    consent = consent_state(total, metered,
+                            download_consent,
+                            metered_consent)
+    if "download_consent" in consent["missing"]:
         gates.append("download consent not given "
                      f"({total // (1024*1024)} MB total, "
                      "optional and deletable)")
-    if total and metered and not metered_consent:
-        gates.append("metered connection: metered-data "
-                     "consent not given")
-    if model_installed_id and not model_sha256_verified:
-        gates.append("installed model checksum not "
-                     "verified — treated as absent")
-    ready = bool(engine_pack_installed
-                 and model_installed_id
-                 and model_sha256_verified)
+    if "metered_consent" in consent["missing"]:
+        gates.append(
+            "metered connection: metered-data "
+            "consent not given"
+            if consent["metered_state"] == "metered"
+            else "metered state unknown, treated as "
+                 "metered: metered-data consent "
+                 "not given")
+    ready = bool(pack and engine_installed
+                 and model_ready and not gates)
     if ready:
         verdict = "READY_PHONE_UNPROVEN"
     elif gates:
@@ -523,13 +814,22 @@ def preflight(ram_gb, free_bytes, device_abis=(),
         verdict = "DOWNLOAD_PLAN_READY"
     return {
         "verdict": verdict,
+        "device_tier": tier,
+        "ram_tier_gb": tier_gb,
+        "storage_tier": tier["storage_tier"],
         "engine_pack": pack["abi"] if pack else None,
-        "engine_pack_installed": engine_pack_installed,
+        "engine_pack_installed": engine_installed,
+        "engine_pack_state": pack_state,
         "model": chosen["id"] if chosen else None,
         "model_label": chosen["label"] if chosen else None,
+        "installed_model": installed["id"]
+        if installed else None,
+        "model_file_state": fstate,
         "download_bytes": total,
         "download_mb": total // (1024 * 1024),
-        "metered": bool(metered),
+        "metered": consent["metered_state"] != "unmetered",
+        "metered_state": consent["metered_state"],
+        "consent_state": consent["state"],
         "gates_missing": gates,
         "bundled_in_apk": False,
         "claim": ("no local model answer is claimed "
@@ -538,18 +838,27 @@ def preflight(ram_gb, free_bytes, device_abis=(),
     }
 
 
-def download_on_first_use_plan(ram_gb, free_bytes,
+def download_on_first_use_plan(ram_gb=None,
+                               free_bytes=0,
                                device_abis=(),
-                               metered=False):
+                               metered=False,
+                               ram_bytes=None):
     """Ordered first-use plan: consent -> engine pack
-    (checksum) -> model (checksum) -> proof checklist.
-    Each step names its size and its refusal state;
-    nothing downloads in the background, ever."""
+    (checksum) -> tier model (checksum) -> proof
+    checklist. Each step names its size and its
+    refusal state; nothing downloads in the
+    background, ever. Unknown metered is named and
+    gated as metered."""
     pf = preflight(ram_gb, free_bytes, device_abis,
-                   metered=metered)
+                   metered=metered, ram_bytes=ram_bytes)
     pack = engine_pack_for(device_abis)
-    model = next((m for m in MODELS
-                  if m["id"] == pf["model"]), None)
+    model = model_by_id(pf["model"])
+    metered_gate = (
+        " + metered consent"
+        if pf["metered_state"] == "metered" else
+        " + metered consent (metered state unknown, "
+        "treated as metered)"
+        if pf["metered_state"] == "unknown" else "")
     steps = []
     if pack:
         steps.append({
@@ -557,8 +866,7 @@ def download_on_first_use_plan(ram_gb, free_bytes,
             "bytes": pack["bytes"],
             "sha256_pinned": len(pack["sha256"]) == 64,
             "gate": "explicit consent + space"
-                    + (" + metered consent"
-                       if metered else ""),
+                    + metered_gate,
             "on_refusal": "stay on held/T0 routing, "
                           "named plainly"})
     if model:
@@ -567,8 +875,7 @@ def download_on_first_use_plan(ram_gb, free_bytes,
             "bytes": model["bytes"],
             "sha256_pinned": len(model["sha256"]) == 64,
             "gate": "explicit consent + space"
-                    + (" + metered consent"
-                       if metered else ""),
+                    + metered_gate,
             "on_refusal": "no model installed; private "
                           "content held or T0 only"})
     steps.append({
@@ -577,6 +884,8 @@ def download_on_first_use_plan(ram_gb, free_bytes,
         "on_refusal": "on-device claim stays unproven"})
     return {"steps": steps,
             "total_bytes": sum(s["bytes"] for s in steps),
+            "device_tier": pf["device_tier"],
+            "metered_state": pf["metered_state"],
             "background_download": False,
             "bundled_in_apk": False}
 

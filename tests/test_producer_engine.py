@@ -23,6 +23,14 @@ class GateTest(unittest.TestCase):
         joined = " ".join(gate["problems"])
         self.assertIn("beats 2 and 4", joined)
         self.assertIn("collides", joined)
+        # Fails by canonical dimension name, not prose
+        # alone: groove, drum weight, bass lock,
+        # humanisation and mix bands all named.
+        for dim in ("groove_pocket", "drum_weight",
+                    "bass_lock", "humanisation",
+                    "mix_bands"):
+            self.assertIn(dim, gate["failed_dimensions"],
+                          dim)
 
     def test_default_render_passes_gate(self):
         with tempfile.TemporaryDirectory() as d:
