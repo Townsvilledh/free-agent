@@ -88,12 +88,41 @@ class CreativeGateTest(unittest.TestCase):
     def test_full_capability_plan_and_proof(self):
         from free_agent import creative_gate as cg
         caps = {d: "route" for d in cg.DIMENSIONS}
-        plan = cg.plan_creative_task("ogo-era", "trailer", caps)
+        kw = dict(reference_standard="quality bar, not copy",
+                  original_beyond="original move past example",
+                  approach={"tools": "own diffusion"})
+        plan = cg.plan_creative_task("ogo-era", "trailer",
+                                     caps, **kw)
         self.assertTrue(plan["ready_to_produce"])
         scores = {d: 85 for d in cg.DIMENSIONS}
-        self.assertTrue(cg.proof_gate(plan, scores)["pass"])
+        eyes = {d: 85 for d in cg.EYES_EARS}
+        self.assertTrue(
+            cg.proof_gate(plan, scores, eyes)["pass"])
+        # Ungradeable graphics never reaches grade.
+        eyes["graphics_quality"] = 40
+        bad = cg.proof_gate(plan, scores, eyes)
+        self.assertFalse(bad["pass"])
+        self.assertTrue(bad["eyes_ears"]["ungradeable"])
+        # No reference/original/approach = boxed fixation risk.
+        bare = cg.plan_creative_task("film", "clip", caps)
+        self.assertFalse(bare["ready_to_produce"])
+        self.assertIn("reference_standard", bare["gaps"])
+        # Failed approach fingerprint may not be resent.
+        retry = cg.plan_creative_task(
+            "film", "clip", caps, failed_approaches=[
+                plan["approach_fingerprint"]], **kw)
+        self.assertIn("approach_already_failed_change_tools",
+                      retry["gaps"])
+        # Still-first: motion waits for confirmed still.
+        still = {d: 90 for d in cg.STYLE_STUDY + (
+            "face_clarity", "character_consistency",
+            "graphics_quality")}
+        self.assertFalse(cg.still_first_gate(
+            still, True, still_confirmed=False)["pass"])
+        self.assertTrue(cg.still_first_gate(
+            still, True, still_confirmed=True)["pass"])
         del caps["music_sound"]
-        plan2 = cg.plan_creative_task("tala", "ad", caps)
+        plan2 = cg.plan_creative_task("tala", "ad", caps, **kw)
         self.assertFalse(plan2["ready_to_produce"])
         self.assertIn("music_sound", plan2["gaps"])
         self.assertFalse(cg.proof_gate(plan, {})["pass"])

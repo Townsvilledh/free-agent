@@ -281,10 +281,24 @@ def apply_plan_note(plan, args, evidence=None):
     def strings(key):
         val = args.get(key) or []
         if isinstance(val, str):
-            val = [val]
+            # Models often stringify the list ('["a"]', '[]');
+            # parse it, never record '[]' as an open item
+            # (1.0.93 fresh1 code-b park).
+            text = val.strip()
+            if text.startswith("["):
+                try:
+                    import json as _json
+                    parsed = _json.loads(text)
+                    val = parsed if isinstance(
+                        parsed, list) else [val]
+                except Exception:
+                    val = [val]
+            else:
+                val = [val]
         return [v for v in val
                 if (isinstance(v, dict) and v.get("text"))
-                or (isinstance(v, str) and v.strip())]
+                or (isinstance(v, str) and v.strip()
+                    and v.strip() not in ("[]", "{}"))]
 
     def find(text):
         for i, item in enumerate(plan):

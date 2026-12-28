@@ -37,3 +37,28 @@ diffusion cut-and-paste; alive, beautiful, consistent or it
 does not reach grade. Internal proof gate: every dimension
 scored, unmeasured fails, mean at bar and none below floor
 (free_agent/creative_gate.py enforces the planning record).
+
+## Reference law + eyes/ears graphics gate (28 Dec 14:54/14:57)
+References are the STANDARD, never imitation. Copying a
+reference's motions, shots or surface is boxed fixation — a
+failure. Original, all-around creative BEYOND the example:
+the reference sets the bar, Lille invents past it. Equipped
+tools raise output; use full capability.
+Scene, movement, lip-sync and graphics quality are inspected
+internally (eyes on frames, ears on mix) against the
+standard before grade: clear face, consistent character,
+expression, lip lock, graphics quality. Ungradeable work
+never reaches the grader. Failed proof = change
+tools/approach and re-prove internally; resending the same
+approach is refused by fingerprint
+(free_agent/creative_gate.py).
+
+## Still-first visual procedure (28 Dec 15:27)
+Top-notch visuals are studied, not merely diffused: art and
+graphics styles, drawing, background, colouring, lighting,
+composition — per style, in depth, before generating.
+Procedure, no skipping: (1) still image first, inspected
+internally, presented and confirmed high quality; (2) only
+then motion/action/lip diffusion, itself gated and
+confirmed. A still below standard stops the pipeline —
+study the style, change approach, re-prove the still.
