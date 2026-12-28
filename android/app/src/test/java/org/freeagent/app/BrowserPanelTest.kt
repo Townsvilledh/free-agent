@@ -220,4 +220,17 @@ class BrowserPanelTest {
             assertFalse(NarrationGuard.containsNarration(label))
         }
     }
+
+    @Test
+    fun waitingOnRouteStaysWatchNoFlashing() {
+        // 1.0.92 hysteresis: between brain calls the
+        // panel must not hide and reattach.
+        assertEquals(BrowserPanel.State.WATCH,
+            state(TaskStates.WAITING_ROUTE, mine = true))
+        assertEquals(BrowserPanel.State.WATCH,
+            state(TaskStates.WAITING_NETWORK))
+        assertEquals(BrowserPanel.State.WAITING_OTHER,
+            state(TaskStates.WAITING_ROUTE,
+                mine = false, other = true))
+    }
 }

@@ -556,6 +556,47 @@ object PrivateMode {
             passed == PROOF_STEPS.size, next)
     }
 
+    /** Settings surface (1.0.92): the deterministic
+     *  preflight verdict + proof board, shown where
+     *  the user decides downloads. Never claims
+     *  on-device answers: READY_PHONE_UNPROVEN and
+     *  an unproven board say so in plain words, and
+     *  every gate is named, not hidden behind a
+     *  bare status line. */
+    fun settingsSurface(
+        pf: Preflight, board: ProofBoard): String {
+        val head = when (pf.verdict) {
+            "READY_PHONE_UNPROVEN" ->
+                "Mini-agent: ready to prove on " +
+                    "this phone — no local answer " +
+                    "is claimed until the proof " +
+                    "checklist passes here."
+            "DOWNLOAD_PLAN_READY" ->
+                "Mini-agent: download plan ready " +
+                    "(${pf.downloadBytes / (1024 * 1024)} MB, " +
+                    "optional and deletable)."
+            else ->
+                "Mini-agent: blocked on this " +
+                    "phone for now."
+        }
+        val gates = if (pf.gates.isEmpty()) ""
+            else "\nGates: " +
+                pf.gates.joinToString("; ") + "."
+        val proof = if (board.proven)
+            "\nPhone proof: ${board.passed}/" +
+                "${PROOF_STEPS.size} passed, fresh."
+        else
+            "\nPhone proof: ${board.passed}/" +
+                "${PROOF_STEPS.size} passed" +
+                (if (board.stale > 0)
+                    ", ${board.stale} stale" else "") +
+                (if (board.failed > 0)
+                    ", ${board.failed} failed" else "") +
+                (board.nextStep?.let {
+                    "; next step $it" } ?: "") + "."
+        return head + gates + proof
+    }
+
     fun statusLine(ramGb: Int, freeBytes: Long): String {
         val names = offered(ramGb, freeBytes)
             .joinToString(", ") {

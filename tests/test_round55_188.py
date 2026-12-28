@@ -96,8 +96,8 @@ class Version(unittest.TestCase):
         with open(os.path.join(
                 root, "android/app/build.gradle")) as f:
             gradle = f.read()
-        self.assertIn('versionName "1.0.91"', gradle)
-        self.assertIn("versionCode 114", gradle)
+        self.assertIn('versionName "1.0.92"', gradle)
+        self.assertIn("versionCode 115", gradle)
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,6 +334,38 @@ class Lille106Test {
         assertNull(ChatData.lastStatusTaskId(root, "c2"))
     }
 
+    @Test
+    fun duplicateStatusCardsPrunedOnUpsert() {
+        // 1.0.92: legacy duplicates render forever
+        // unless upsert prunes later copies.
+        val root = ChatData.emptyStore()
+        ChatData.createChat(root, "c1", 100L)
+        ChatData.upsertTaskStatus(root, "c1", "task-a",
+            "status a", 10L, 110L)
+        // Simulate a legacy duplicate card.
+        val chat = ChatData.findChat(root, "c1")!!
+        val msgs = chat.getJSONArray("messages")
+        msgs.put(org.json.JSONObject()
+            .put("role", "assistant")
+            .put("content", "status a copy")
+            .put(ChatData.TASK_STATUS_FIELD, "task-a")
+            .put("ts", 115L))
+        ChatData.appendMessage(root, "c1", "user",
+            "hello", null, 120L)
+        ChatData.upsertTaskStatus(root, "c1", "task-a",
+            "status a2", 20L, 130L)
+        var count = 0
+        for (i in 0 until msgs.length()) {
+            if (msgs.getJSONObject(i)
+                    .optString(ChatData.TASK_STATUS_FIELD)
+                    == "task-a") count++
+        }
+        assertEquals(1, count)
+        assertEquals("status a2",
+            ChatData.taskStatusMessage(root, "c1",
+                "task-a")!!.optString("content"))
+    }
+
     // ---------- 2. archive: closed away means gone ----------
 
     @Test

@@ -217,4 +217,21 @@ class LilleMiniAgentPreflightTest {
         assertTrue(fresh.proven)
         assertEquals(null, fresh.nextStep)
     }
+
+    @Test fun settingsSurfaceNamesGates() {
+        val pf = PrivateMode.preflight(
+            4, 2L * 1024 * 1024 * 1024,
+            listOf("arm64-v8a"), metered = null,
+            downloadConsent = false)
+        val board = PrivateMode.proofBoard(
+            emptyMap(), emptyMap(), 1_800_000_000L)
+        val out = PrivateMode.settingsSurface(pf, board)
+        assertTrue(out.contains("blocked"))
+        assertTrue(out.contains(
+            "download consent not given"))
+        assertTrue(out.contains("0/7 passed"))
+        assertTrue(out.contains("next step"))
+        assertFalse(out.contains(
+            "proven on this phone"))
+    }
 }

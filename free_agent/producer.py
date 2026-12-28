@@ -318,6 +318,7 @@ from .ears import (  # noqa: E402,F401
     REFERENCE_DIMENSIONS, blind_calibration,
     producer_gate)
 from .producer_engine import (  # noqa: E402,F401
-    DEFAULT_PLAN, PRESENTATION_DIMENSIONS,
+    DEFAULT_PLAN, GENRE_BARS, PRESENTATION_DIMENSIONS,
+    genre_bar,
     classify_source, presentation_gate, produce,
     quality_gate, render, validate_plan)

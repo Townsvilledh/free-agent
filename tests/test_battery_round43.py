@@ -310,8 +310,8 @@ class BrowserMultitaskTest(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_v158(self):
         gradle = read("android/app/build.gradle")
-        self.assertIn("versionCode 114", gradle)
-        self.assertIn('versionName "1.0.91"', gradle)
+        self.assertIn("versionCode 115", gradle)
+        self.assertIn('versionName "1.0.92"', gradle)
         self.assertIn("| 100 |", read("PARITY.md"))
 
 

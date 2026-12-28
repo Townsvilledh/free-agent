@@ -598,8 +598,43 @@ class SettingsActivity : AppCompatActivity() {
             PrivateMode.ramTierGb(mi.totalMem)
         } catch (e: Exception) { 0 }
         fun refresh() {
+            // 1.0.92: surface the deterministic
+            // mini-agent preflight + proof board
+            // from this phone's real facts. No
+            // proof observations are stored yet,
+            // so the board honestly reads not_run
+            // with the next step named.
+            val abis = android.os.Build.SUPPORTED_ABIS
+                .toList()
+            val installedModel = PrivateMode.MODELS
+                .firstOrNull {
+                    ModelStore.installed(this, it.id) }
+            val meteredOrNull: Boolean? =
+                when (ModelStore.meteredState(this)) {
+                    "metered" -> true
+                    "unmetered" -> false
+                    else -> null }
+            val pack = EnginePack.packFor(abis)
+            val pf = PrivateMode.preflight(
+                ramTierGb, ModelStore.freeBytes(this),
+                abis, meteredOrNull,
+                downloadConsent = false,
+                enginePackInstalled = pack != null &&
+                    EnginePack.installed(this, pack.abi),
+                modelInstalledId =
+                    installedModel?.id ?: "",
+                modelFilePresent =
+                    installedModel != null,
+                modelFileBytes = installedModel?.let {
+                    ModelStore.fileFor(this, it.id)
+                        .length() })
+            val board = PrivateMode.proofBoard(
+                emptyMap(), emptyMap(),
+                System.currentTimeMillis() / 1000)
             status.text = PrivateMode.statusLine(
                 ramTierGb, ModelStore.freeBytes(this)) +
+                "\n" + PrivateMode.settingsSurface(
+                    pf, board) +
                 "\nDownloaded models on this phone: " +
                 "${ModelStore.installedBytes(this) / (1024 * 1024)} MB" +
                 " (deletable below; none bundled)."

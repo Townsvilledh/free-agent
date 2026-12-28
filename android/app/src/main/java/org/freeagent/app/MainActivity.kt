@@ -333,6 +333,10 @@ class MainActivity : AppCompatActivity() {
     // v1.0.1 reply-to-message: the pending quote — (quoted
     // role, snippet) set from the long-press menu's Reply.
     private var pendingQuote: Pair<String, String>? = null
+    // 1.0.92 long-press double-fire guard: native
+    // long-click and the stationary-press fallback
+    // can both fire for one press.
+    private var lastMenuOpenMs = 0L
 
     private var defaultHint: CharSequence = ""
 
@@ -1417,6 +1421,9 @@ class MainActivity : AppCompatActivity() {
         onReaction: (String) -> Unit,
         onMoreReactions: () -> Unit
     ) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastMenuOpenMs < 800) return
+        lastMenuOpenMs = nowMs
         val card = LilleMenu.card(this)
         var dialog: AlertDialog? = null
         card.addView(

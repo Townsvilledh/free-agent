@@ -90,18 +90,64 @@ object Producer {
     /** Producer judgement gate mirror (27 Dec discard
      *  lesson): generic = internal reject, reasons
      *  named, before anything is presented. */
+    /** 1.0.92 genre bars mirror: per-genre pocket,
+     *  unknown genre fails closed, boom-bap bar
+     *  unchanged. Internal only; no proof presented
+     *  until musical at reference standard. */
+    data class GenreBar(val bpm: IntRange,
+        val swingLo: Double, val swingHi: Double,
+        val snareSteps: Set<Int>, val label: String)
+    val GENRE_BARS = mapOf(
+        "boom-bap" to GenreBar(84..98, 0.54, 0.65,
+            setOf(4, 12), "MPC pocket"),
+        "hip-hop" to GenreBar(80..105, 0.50, 0.65,
+            setOf(4, 12), "hip-hop pocket"),
+        "trap" to GenreBar(130..160, 0.50, 0.54,
+            setOf(8), "trap half-time pocket"),
+        "afrobeats" to GenreBar(95..115, 0.52, 0.60,
+            setOf(4, 12), "afrobeats pocket"),
+        "amapiano" to GenreBar(108..115, 0.50, 0.56,
+            setOf(4, 12), "amapiano pocket"),
+        "reggae" to GenreBar(65..85, 0.52, 0.60,
+            setOf(8), "one-drop pocket"),
+        "dancehall" to GenreBar(90..110, 0.50, 0.56,
+            setOf(4, 12), "dancehall pocket"),
+        "rnb" to GenreBar(60..90, 0.55, 0.65,
+            setOf(4, 12), "R&B pocket"),
+        "pop" to GenreBar(90..130, 0.50, 0.58,
+            setOf(4, 12), "pop pocket"),
+        "gospel" to GenreBar(70..110, 0.52, 0.62,
+            setOf(4, 12), "gospel pocket"),
+        "electronic" to GenreBar(118..130, 0.50, 0.56,
+            setOf(4, 12), "four-floor pocket"))
+
     fun judgementGate(
         bpm: Int, swing: Double,
         snareSteps: Set<Int>, kickSteps: Set<Int>,
-        midsPct: Double, subPct: Double
+        midsPct: Double, subPct: Double,
+        genre: String = "boom-bap"
     ): List<String> {
         val problems = mutableListOf<String>()
-        if (bpm !in 84..98) problems +=
-            "boom bap tempo outside 84-98 pocket"
-        if (swing !in 0.54..0.65) problems +=
-            "swing outside MPC pocket 54-65%"
-        if (!snareSteps.containsAll(setOf(4, 12)))
-            problems += "snare must land on beats 2 and 4"
+        val g = genre.trim().lowercase()
+            .replace("boom bap", "boom-bap")
+            .replace("hip hop", "hip-hop")
+            .replace("r&b", "rnb")
+        val bar = GENRE_BARS[g]
+        if (bar == null) {
+            problems += "unknown genre '$g': no " +
+                "internal genre bar, presentation " +
+                "refused"
+        } else {
+            if (bpm !in bar.bpm) problems +=
+                "$g tempo outside ${bar.bpm.first}-" +
+                "${bar.bpm.last} ${bar.label}"
+            if (swing < bar.swingLo ||
+                swing > bar.swingHi) problems +=
+                "swing outside $g ${bar.label}"
+            if (!snareSteps.containsAll(bar.snareSteps))
+                problems += "$g snare must land on " +
+                    "steps ${bar.snareSteps.sorted()}"
+        }
         if (kickSteps.intersect(snareSteps).isNotEmpty())
             problems += "kick collides with snare"
         if (midsPct < 6.0) problems +=

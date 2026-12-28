@@ -1018,3 +1018,38 @@ def proof_checklist(observations=None, now=None,
                   else "on-device private mode NOT "
                        "proven yet — " + detail),
     }
+
+
+def settings_surface(pf, board):
+    """Settings surface mirror (1.0.92): preflight
+    verdict + proof board in plain words. Never
+    claims on-device answers before phone proof."""
+    verdict = pf.get("verdict", "BLOCKED")
+    if verdict == "READY_PHONE_UNPROVEN":
+        head = ("Mini-agent: ready to prove on this "
+                "phone — no local answer is claimed "
+                "until the proof checklist passes here.")
+    elif verdict == "DOWNLOAD_PLAN_READY":
+        mb = pf.get("download_bytes", 0) // (1024 * 1024)
+        head = (f"Mini-agent: download plan ready "
+                f"({mb} MB, optional and deletable).")
+    else:
+        head = "Mini-agent: blocked on this phone for now."
+    gates = pf.get("gates") or pf.get("gates_missing") or []
+    gate_line = ("\nGates: " + "; ".join(gates) + "."
+                 if gates else "")
+    total = board.get("total", len(PROOF_STEPS))
+    if board.get("proven"):
+        proof = (f"\nPhone proof: {board['passed']}/"
+                 f"{total} passed, fresh.")
+    else:
+        proof = (f"\nPhone proof: {board.get('passed', 0)}"
+                 f"/{total} passed")
+        if board.get("stale"):
+            proof += f", {board['stale']} stale"
+        if board.get("failed"):
+            proof += f", {board['failed']} failed"
+        if board.get("next_step"):
+            proof += f"; next step {board['next_step']}"
+        proof += "."
+    return head + gate_line + proof

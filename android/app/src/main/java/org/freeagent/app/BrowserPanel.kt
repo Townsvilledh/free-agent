@@ -221,10 +221,16 @@ object BrowserPanel {
                 } else {
                     State.WATCH
                 }
-            TaskStates.QUEUED,
+            TaskStates.QUEUED ->
+                if (laneHeldByOther) State.WAITING_OTHER else State.HIDDEN
+            // 1.0.92 hysteresis: between brain calls a
+            // browser task waits on route/network; hiding
+            // then reattaching read as flashing / stopped
+            // halfway. Stay WATCH with feedback instead.
             TaskStates.WAITING_ROUTE,
             TaskStates.WAITING_NETWORK ->
-                if (laneHeldByOther) State.WAITING_OTHER else State.HIDDEN
+                if (laneHeldByOther && !laneHeldByThisChat)
+                    State.WAITING_OTHER else State.WATCH
             else -> State.HIDDEN
         }
     }

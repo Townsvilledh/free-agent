@@ -720,6 +720,97 @@ def render(plan, out_wav):
     }
 
 
+# ---------- genre bars (1.0.92, internal only) ----------
+# Per-genre pocket bars judged before presentation.
+# A plan naming a genre is judged by that genre's
+# tempo/swing/backbeat grammar, not boom bap's; an
+# unknown genre fails closed (no bar = no present).
+# These bars never lower the presentation standard:
+# ears + blind calibration + Ethuram grade still
+# decide, and no proof is presented until musical.
+GENRE_BARS = {
+    "boom-bap": {"bpm": (84, 98), "swing": (0.54, 0.65),
+                 "snare_steps": (4, 12),
+                 "label": "MPC pocket"},
+    "hip-hop": {"bpm": (80, 105), "swing": (0.50, 0.65),
+                "snare_steps": (4, 12),
+                "label": "hip-hop pocket"},
+    "trap": {"bpm": (130, 160), "swing": (0.50, 0.54),
+             "snare_steps": (8,),
+             "label": "trap half-time pocket"},
+    "afrobeats": {"bpm": (95, 115), "swing": (0.52, 0.60),
+                  "snare_steps": (4, 12),
+                  "label": "afrobeats pocket"},
+    "amapiano": {"bpm": (108, 115), "swing": (0.50, 0.56),
+                 "snare_steps": (4, 12),
+                 "label": "amapiano pocket"},
+    "reggae": {"bpm": (65, 85), "swing": (0.52, 0.60),
+               "snare_steps": (8,),
+               "label": "one-drop pocket"},
+    "dancehall": {"bpm": (90, 110), "swing": (0.50, 0.56),
+                  "snare_steps": (4, 12),
+                  "label": "dancehall pocket"},
+    "rnb": {"bpm": (60, 90), "swing": (0.55, 0.65),
+            "snare_steps": (4, 12),
+            "label": "R&B pocket"},
+    "pop": {"bpm": (90, 130), "swing": (0.50, 0.58),
+            "snare_steps": (4, 12),
+            "label": "pop pocket"},
+    "gospel": {"bpm": (70, 110), "swing": (0.52, 0.62),
+               "snare_steps": (4, 12),
+               "label": "gospel pocket"},
+    "electronic": {"bpm": (118, 130), "swing": (0.50, 0.56),
+                   "snare_steps": (4, 12),
+                   "label": "four-floor pocket"},
+}
+_GENRE_ALIASES = {"boom bap": "boom-bap", "hip hop": "hip-hop",
+                  "rap": "hip-hop", "r&b": "rnb",
+                  "afrobeat": "afrobeats"}
+
+
+def genre_bar(plan):
+    """(genre, bar or None). Default boom-bap (the
+    engine's proven grammar); unknown = None so
+    gates fail closed by name."""
+    raw = str((plan or {}).get("genre")
+              or "boom-bap").strip().lower()
+    genre = _GENRE_ALIASES.get(raw, raw)
+    return genre, GENRE_BARS.get(genre)
+
+
+def _genre_problems(p, add):
+    genre, bar = genre_bar(p)
+    if bar is None:
+        add("groove_pocket",
+            f"unknown genre '{genre}': no internal "
+            "genre bar, presentation refused until "
+            "a bar is researched and encoded")
+        return genre
+    lo, hi = bar["bpm"]
+    if not (lo <= float(p["bpm"]) <= hi):
+        add("groove_pocket",
+            f"{genre} tempo outside {lo}-{hi} BPM "
+            f"{bar['label']}")
+    slo, shi = bar["swing"]
+    if not (slo <= float(p["swing"]) <= shi):
+        add("groove_pocket",
+            f"swing outside {genre} {bar['label']} "
+            f"{int(slo*100)}-{int(shi*100)}%")
+        add("humanisation",
+            f"swing outside {genre} {bar['label']}: "
+            "grid feel, zeros-and-ones risk")
+    need = set(bar["snare_steps"])
+    if not need <= set(p["snare_steps"]):
+        add("groove_pocket",
+            f"{genre} snare must land on steps "
+            f"{sorted(need)}"
+            + (" (beats 2 and 4)"
+               if need == {4, 12} else ""))
+        add("drum_weight",
+            f"snare off the {genre} backbeat steps "
+            f"{sorted(need)}: weight missing")
+    return genre
+
 def quality_gate(buf, p, hat_vels, bar_dur):
     """Producer judgement gate vs reference ranges, dimension
     by dimension. Generic = reject; reasons named under the
@@ -763,15 +854,9 @@ def quality_gate(buf, p, hat_vels, bar_dur):
     def add(dimension, problem):
         dim_problems.setdefault(dimension, []).append(problem)
 
-    snare_ok = {4, 12} <= set(p["snare_steps"])
+    _genre_problems(p, add)
     kick_anchor = 0 in p["kick_steps"]
     collision = bool(set(p["kick_steps"]) & set(p["snare_steps"]))
-    if not snare_ok:
-        add("groove_pocket",
-            "snare must land on beats 2 and 4 (steps 4,12)")
-        add("drum_weight",
-            "snare off beats 2 and 4: backbeat weight "
-            "missing (v1 fault)")
     if not kick_anchor:
         add("groove_pocket",
             "kick must anchor the downbeat (step 0)")
@@ -784,12 +869,6 @@ def quality_gate(buf, p, hat_vels, bar_dur):
             "kick collides with snare: bass notes on "
             "colliding steps are skipped, bass unglued "
             "from the kick (v1 fault)")
-    if not (84 <= float(p["bpm"]) <= 98):
-        add("groove_pocket",
-            "boom bap tempo outside 84-98 BPM pocket")
-    if not (0.54 <= float(p["swing"]) <= 0.65):
-        add("groove_pocket",
-            "swing outside MPC pocket 54-65%")
     # Bass lock, plan side: the engine places bass on
     # kick steps, so the plan must give it roots in
     # bass register and sections where bass plays.
@@ -987,12 +1066,7 @@ def _plan_dimension_problems(p):
     def add(dimension, problem):
         out.setdefault(dimension, []).append(problem)
 
-    if not {4, 12} <= set(p["snare_steps"]):
-        add("groove_pocket",
-            "snare must land on beats 2 and 4 (steps 4,12)")
-        add("drum_weight",
-            "snare off beats 2 and 4: backbeat weight "
-            "missing (v1 fault)")
+    _genre_problems(p, add)
     if 0 not in p["kick_steps"]:
         add("groove_pocket",
             "kick must anchor the downbeat (step 0)")
@@ -1004,15 +1078,6 @@ def _plan_dimension_problems(p):
         add("bass_lock",
             "kick collides with snare: bass unglued "
             "from the kick (v1 fault)")
-    if not (84 <= float(p["bpm"]) <= 98):
-        add("groove_pocket",
-            "boom bap tempo outside 84-98 BPM pocket")
-    if not (0.54 <= float(p["swing"]) <= 0.65):
-        add("groove_pocket",
-            "swing outside MPC pocket 54-65%")
-        add("humanisation",
-            "swing outside MPC pocket 54-65%: grid "
-            "feel, zeros-and-ones risk")
     roots = [int(r) for r in (p.get("bass_roots") or [])]
     if len(roots) != len(p.get("chords") or []):
         add("bass_lock",
@@ -1090,6 +1155,17 @@ def presentation_gate(plan=None, quality=None,
     for name, probs in _plan_dimension_problems(p).items():
         for pr in probs:
             add(name, pr)
+    _genre, _bar = genre_bar(p)
+    if _bar is not None and _genre != "boom-bap":
+        # Internal bars only until a per-genre
+        # reference bank + blind calibration lock
+        # exists (audit 28 Dec): pocket-correct is
+        # not presentable, no proof until musical.
+        add("groove_pocket",
+            f"genre_not_calibrated: {_genre} bar is "
+            "internal only until its reference bank "
+            "and blind calibration pass; "
+            "presentation refused")
     quality_names = ("groove_pocket", "drum_weight",
                      "bass_lock", "humanisation",
                      "mix_bands")

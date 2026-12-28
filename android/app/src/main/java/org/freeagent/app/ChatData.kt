@@ -224,6 +224,22 @@ object ChatData {
         now: Long
     ): Boolean {
         val chat = findChat(root, chatId) ?: return false
+        // 1.0.92: prune legacy duplicate living-status
+        // messages for this task (first wins, later
+        // copies rendered forever as repeated cards).
+        chat.optJSONArray("messages")?.let { arr ->
+            var seen = false
+            var i = 0
+            while (i < arr.length()) {
+                if (arr.getJSONObject(i)
+                        .optString(TASK_STATUS_FIELD)
+                        == taskId) {
+                    if (seen) { arr.remove(i); continue }
+                    seen = true
+                }
+                i++
+            }
+        }
         val existing = taskStatusMessage(root, chatId, taskId)
         if (existing != null) {
             existing.put("content", text)
