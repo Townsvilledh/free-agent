@@ -83,3 +83,11 @@ keyless and local: notes are user-readable files, never a
 vendor cloud; private documents never leave the device for
 wiki upkeep; the log makes every memory change auditable and
 revertible.
+
+## Paperless vs lightweight parsing (28 Dec)
+Full document-archive systems (Paperless-ngx class, GPL-3.0,
+OCR/classify/tag/search, Docker self-host) install only if
+hosting/ops cost beats value today; otherwise the lightweight
+slice (docling-class parsing + local index) covers the named
+job. Decide by measured VM/phone resources, docs local and
+encrypted either way.

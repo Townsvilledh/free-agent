@@ -51,3 +51,12 @@ and memory on the actual target hardware; offline proof — run it
 with networking off and confirm no upload, no telemetry, no
 licence phone-home. Until those four are measured, this pack is a
 pattern and a test plan, not a shipped ear.
+
+## TinyASR candidate (28 Dec)
+Telegram TinyASR (GPL-3.0 verified on HF, int4, ~34MB class,
+streaming zipformer) is the A12-fit on-device voice candidate
+where Whisper-class models do not fit: offline voice notes and
+commands, keyless. Language tags include English but no
+Nigerian Pidgin/Yoruba/Igbo/Hausa — Pidgin accuracy is unproven
+until tested with a real voice sample; never claim it before
+that test. GPL combination terms verified at install.

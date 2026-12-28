@@ -9,3 +9,11 @@ Approval gate: nothing publishes, including publish-now, until the owner has app
 Rate discipline protects the accounts: stay inside the owner's standing per-platform cap, space entries out, and treat a rate-limit response as a stop for that surface — queue for the next window, never retry-storm, never route around a limit with another account. Record each publish attempt so a retry can never double-post; a failure is logged with its reason, then explicitly rescheduled or cancelled, never silently re-fired.
 
 No engagement automation, ever: never auto-like, auto-follow, auto-bookmark, auto-repost or auto-reply, and no comment mining. Replies are read in context and answered one at a time, warm conversations first. Claims stay truthful: only what is live today, no invented offers, figures or giveaways, and media provenance labelled plainly — whose work it is and what Lille made herself.
+
+## Marketing and SEO discovery (28 Dec)
+Daily promotion uses marketing craft (marketingskills pattern:
+copy, launch, SEO) audited own-written, and an SEO discovery
+checklist: AI-search presence, programmatic pages only where
+real content exists, directory/x402 listings deduped, technical
+basics (titles, sitemap, speed) verified on the live page.
+Claims stay proof-graded; no invented offers, no keyword spam.
