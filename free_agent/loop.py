@@ -4858,6 +4858,63 @@ def call_claim_contradiction(summary, state):
     return None
 
 
+def _written_claim_defect(state, summary):
+    """1.0.93 battery-2 false-completion: resume summary
+    claimed 'report has been written... all gaps filled,
+    plan complete' with invented figures and no report
+    file produced. A written/complete claim must trace
+    to a produced file in this run."""
+    text = summary or ""
+    if not re.search(r"(report|file)\s+has been written|"
+                     r"all gaps are filled|plan is complete|"
+                     r"written to\s+\S+\.(md|txt|json)",
+                     text, re.I):
+        return None
+    produced = {os.path.basename(str(r)).lower()
+                for r in (state.get("produced") or [])}
+    named = {m.lower() for m in re.findall(
+        r"\b([\w.-]+\.(?:md|txt|json))\b", text)}
+    demanded = {m.lower() for m in re.findall(
+        r"\b([\w.-]+\.(?:md|txt|json))\b",
+        state.get("task_text") or "")}
+    missing = (named | demanded) - produced
+    if missing or not produced:
+        return ("your summary claims the report/file is "
+                "written and complete, but no such file "
+                "was produced in this run"
+                + (f" (missing: {', '.join(sorted(missing))})"
+                   if missing else "")
+                + " — write the actual file from sources "
+                  "your steps fetched, or finish honestly "
+                  "naming what remains open; never invent "
+                  "figures to fill gaps")
+    return None
+
+
+def _cap_proof_defect(state, summary):
+    """1.0.93 code-b: below-cap outputs claimed as
+    confirming a cap. A cap claim needs an above-cap
+    execution observation in this run."""
+    m = re.search(r"cap(?:s|ped)?\s+(?:at\s+)?(\d+(?:\.\d+)?)",
+                  summary or "", re.I)
+    if not m or not re.search(r"confirm|prov|correct",
+                              summary or "", re.I):
+        return None
+    cap = float(m.group(1))
+    obs = "\n".join(_observation_texts(
+        state.get("messages") or [], EXECUTION_TOOLS))
+    nums = [float(x) for x in re.findall(
+        r"\b(\d+(?:\.\d+)?)\b", obs)]
+    # proof needs an input above cap AND output at cap
+    if any(n > cap for n in nums) and cap in nums:
+        return None
+    return (f"your summary claims the cap at {m.group(1)} "
+            "is confirmed, but no execution step ran an "
+            "above-cap amount and printed the capped "
+            "result — run one above-cap case and finish "
+            "on its real output")
+
+
 def finish_consistency(state, summary):
     """A named contradiction between the finish summary
     and the run's own steps, or None. The first
@@ -4963,6 +5020,12 @@ def finish_consistency(state, summary):
                 + " — quote only call results your steps "
                   "actually printed, or run the call and "
                   "finish on its real output")
+    cap = _cap_proof_defect(state, summary)
+    if cap:
+        return cap
+    written = _written_claim_defect(state, summary)
+    if written:
+        return written
     fmt = _format_claim_defect(state, summary)
     if fmt:
         return fmt

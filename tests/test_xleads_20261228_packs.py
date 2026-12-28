@@ -97,3 +97,18 @@ class CreativeGateTest(unittest.TestCase):
         self.assertFalse(plan2["ready_to_produce"])
         self.assertIn("music_sound", plan2["gaps"])
         self.assertFalse(cg.proof_gate(plan, {})["pass"])
+
+
+class WrittenClaimGateTest(unittest.TestCase):
+    def test_fabricated_written_report_bounces(self):
+        from free_agent.loop import finish_consistency
+        state = {"task_text": "write audit-report.md",
+                 "messages": [], "steps": [], "produced": []}
+        bad = finish_consistency(
+            state, "The report has been written, all gaps "
+                   "are filled and the plan is complete.")
+        self.assertIsNotNone(bad)
+        state["produced"] = ["audit-report.md"]
+        self.assertIsNone(finish_consistency(
+            state, "The report has been written to "
+                   "audit-report.md."))
