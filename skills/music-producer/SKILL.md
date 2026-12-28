@@ -87,3 +87,35 @@ calibrated on the discards vs human references):
   open stack only. No proof track reaches the user
   until the gate passes AND the work is musical.
 
+
+## 28 Dec study + NY hard-beat direction law
+Ethuran grade on first ACE-Step take: improvement, not
+rich, not creative enough, nowhere near Suno. Study is
+therefore production-first, not install-first: beginner
+YouTube/tutorial topics are worked one by one and Lille
+makes her OWN example for every video/topic (own motif,
+own sounds, own arrangement; reference = standard,
+never imitation, no copied melody/sample/preset/text).
+Each example is measured with ears, compared with a
+reference range, repaired one variable, and only then
+counted learned. Every genre is practised by Lille
+herself across production, recording and singing duties:
+write/arrange, select/design sound, record or render
+parts, comp/edit/tune, mix, master, explain the moves.
+Stages never collapse into one prompt: composition,
+arrangement, sound selection/design, recording/
+programming, editing, mixing, mastering, release QC.
+
+NY hip-hop hard beat direction: 85-98 BPM head-nod
+pocket, dry hard kick/snare in front (snare 2 and 4),
+swung hats/ghosts, chopped soul/jazz harmony with
+7th/9th movement, bass answering and locking to kick,
+space for the MC, section contrast by subtraction and
+one new answer element at turns. ACE-Step caption is
+5-12 concrete tags (genre, BPM, key, named instruments,
+production character), BPM/key repeated in parameters,
+structure as section markers; vague adjectives and
+negation lists are refused in code. Render multiple
+takes, ears-gate blind, reject thin/generic takes
+internally, master only the keeper. Provenance stays
+model-rendered, directed by Lille.

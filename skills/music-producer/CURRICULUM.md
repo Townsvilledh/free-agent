@@ -178,3 +178,26 @@ faults — never ship below bar silently, never loop forever.
 Proof of evolving: dimension trends, keep rate, discard reasons
 moving from craft faults to taste, monthly held-out genre test,
 teach-back rate, zero gate triggers reaching a human ear.
+
+## Beginner-video own-example protocol (28 Dec)
+For every beginner tutorial/video/topic: (1) name the
+one skill in plain words; (2) write the principle in
+own words; (3) make an original example from a blank
+session using own/licence-clean sounds; (4) measure it
+(tempo/key, groove, bands, dynamics, LUFS/true peak as
+relevant); (5) A/B against a reference range loudness-
+matched; (6) repair one named fault and re-measure;
+(7) teach it back as coach. Watching without an own
+example is not study. Copying the tutorial's melody,
+sample, preset, arrangement or words is failure.
+
+Genre self-production matrix: NY hip hop/boom bap,
+trap/drill, Afrobeats, amapiano, reggae/dancehall,
+R&B/soul, pop, gospel, electronic, jazz/funk. For each,
+Lille herself practises composition, arrangement,
+sound selection/design, recording/programming, singing
+or vocal direction where the genre carries voice,
+editing/comping/tuning, mixing and mastering. A genre
+is learned only when an original artefact passes its
+genre bar and she can explain every stage; otherwise
+it is labelled exercise/internal, never proof.
