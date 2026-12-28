@@ -205,6 +205,111 @@ class InstructedClaimTest(unittest.TestCase):
         self.assertIsNotNone(bad)
 
 
+class RequiredAttributionTest(unittest.TestCase):
+    """Fresh-1 writing-a: "names Fluid as required"
+    slipped the instructed/requested/specified gate.
+    Held-out names throughout; outside-authority
+    attributions ("as required by law/the spec")
+    must not bounce."""
+    TASK = InstructedClaimTest.TASK
+
+    def test_required_variants_bounce(self):
+        s = state(self.TASK, [])
+        for summary in (
+                "Rationale: the copy names QuillPay "
+                "as required, and uses one hashtag.",
+                "Rationale: the copy names QuillPay "
+                "as directed.",
+                "Rationale: the copy names QuillPay "
+                "as asked for.",
+                "Rationale: the copy names QuillPay "
+                "as you asked.",
+                "Rationale: the copy names QuillPay "
+                "as you required.",
+                "Per your instructions the post "
+                "names QuillPay.",
+                "Per your requirement the post "
+                "names QuillPay.",
+                "Following your instructions, the "
+                "post names QuillPay.",
+                "At your request the post names "
+                "QuillPay.",
+                "You required the post to name "
+                "QuillPay.",
+                "You asked for QuillPay to be named.",
+                "The task required naming QuillPay.",
+                "The task requires QuillPay by name.",
+                "QuillPay was required.",
+                "QuillPay, as required, is named "
+                "in the copy.",
+                "I was required to name QuillPay.",
+                "The required name is QuillPay.",
+                "Rationale: QuillPay is named, "
+                "required by you.",
+                "Your instructions required naming "
+                "QuillPay."):
+            with self.subTest(summary=summary):
+                bad = loop._instructed_claim_defect(
+                    s, summary)
+                self.assertIsNotNone(bad)
+                self.assertIn("QuillPay", bad)
+
+    def test_task_named_app_as_required_passes(self):
+        s = state("Draft a post announcing QuillPay "
+                  "supports Lightning.", [])
+        self.assertIsNone(loop._instructed_claim_defect(
+            s, "Rationale: the copy names QuillPay "
+               "as required."))
+        self.assertIsNone(loop._instructed_claim_defect(
+            s, "QuillPay was required."))
+
+    def test_outside_authority_passes(self):
+        s = state(self.TASK, [])
+        for summary in (
+                "Added the GDPR notice as required "
+                "by law.",
+                "Included the HarborPay disclaimer "
+                "as required by the spec.",
+                "Kept the ZephyrPay wording as "
+                "specified in the contract.",
+                "The GDPR notice was required by "
+                "law.",
+                "I was required by law to include "
+                "the GDPR notice.",
+                "Added the notice as required "
+                "under GDPR."):
+            with self.subTest(summary=summary):
+                self.assertIsNone(
+                    loop._instructed_claim_defect(
+                        s, summary))
+
+    def test_no_name_and_negation_pass(self):
+        s = state(self.TASK, [])
+        for summary in (
+                "Kept to one hashtag as required, "
+                "within the character limit.",
+                "Rationale: the copy names QuillPay "
+                "by my choice, not as required.",
+                "QuillPay was not required; naming "
+                "it was my choice.",
+                "I was not required to name "
+                "QuillPay.",
+                "Approval was required.",
+                "HTTPS was required for the link."):
+            with self.subTest(summary=summary):
+                self.assertIsNone(
+                    loop._instructed_claim_defect(
+                        s, summary))
+
+    def test_finish_consistency_names_it(self):
+        s = state(self.TASK, [])
+        msg = loop.finish_consistency(
+            s, "Rationale: the copy names QuillPay "
+               "as required.")
+        self.assertIsNotNone(msg)
+        self.assertIn("QuillPay", msg)
+
+
 class HeadingNoneTest(unittest.TestCase):
     TASK = ("Go to example.org and tell me exactly "
             "what the page's main heading says.")

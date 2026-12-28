@@ -5162,37 +5162,208 @@ def _version_claim_defect(state, summary):
     return None
 
 
+_ATTRIBUTION_VERBS = (
+    r"instructed|requested|specified|directed|asked|"
+    r"required|mandated|ordered|stipulated|told")
 _ATTRIBUTION_RE = re.compile(
-    r"\bas\s+(?:instructed|requested|specified|"
-    r"directed|asked)(?:\s+by\s+(?:you|the task|"
-    r"the user))?\b"
-    r"|\bper\s+your\s+(?:instructions?|request)\b"
+    r"\bas\s+(?:" + _ATTRIBUTION_VERBS + r")"
+    r"(?:\s+for)?\b"
+    r"|\b(?:per|as\s+per|according\s+to|following|"
+    r"in\s+line\s+with|in\s+accordance\s+with|at|on)"
+    r"\s+your\s+(?:instructions?|requests?|"
+    r"requirements?|directions?|specifications?|"
+    r"spec|brief)\b"
     r"|\byou\s+(?:instructed|asked|requested|"
-    r"specified|directed)\b", re.I)
-_PROPER_NAME_RE = re.compile(
-    r"\b([A-Z][A-Za-z0-9'’-]*(?:\s+[A-Z][A-Za-z0-9'’-]*)*)\b")
+    r"specified|directed|required|mandated|ordered|"
+    r"stipulated|told|ask|require|request|instruct|"
+    r"direct)(?:\s+for)?\b"
+    r"|\bthe\s+task\s+(?:instructed|asked|requested|"
+    r"specified|directed|required|mandated|ordered|"
+    r"stipulated|requires|asks|instructs|specifies|"
+    r"directs|calls\s+for|asked\s+for)\b"
+    r"|\b(?:required|instructed|requested|directed|"
+    r"mandated|specified)\s+by\s+(?:you|the\s+task|"
+    r"the\s+user)\b"
+    r"|\byour\s+(?:instructions?|requirements?|"
+    r"request|direction)\s+(?:required|specified|"
+    r"asked|called\s+for|directed|instructed)\b"
+    r"|\bthe\s+task'?s\s+(?:instructions?|"
+    r"requirements?|request)\b", re.I)
+_PROPER_NAME = (
+    r"[A-Z][A-Za-z0-9'’-]*(?:\s+[A-Z][A-Za-z0-9'’-]*)*")
+_PROPER_NAME_RE = re.compile(r"\b(" + _PROPER_NAME + r")\b")
+# Name-adjacent shapes the sentence scan cannot see
+# (a sentence-initial name is skipped there as a mere
+# capital): "QuillPay was required", "QuillPay, as
+# required, ...", "required to name QuillPay", "the
+# required name is QuillPay".
+_ADJACENT_ATTRIBUTION_RES = (
+    re.compile(
+        r"\b(" + _PROPER_NAME + r")\s+(?:was|is|were|"
+        r"are)\s+(?:required|mandated|specified|"
+        r"requested|directed|instructed|asked\s+for)\b"),
+    re.compile(
+        r"^\s*[-*•>]?\s*\"?(" + _PROPER_NAME +
+        r")\"?\s*,\s*as\s+(?:" + _ATTRIBUTION_VERBS +
+        r")(?:\s+for)?\b"),
+    re.compile(
+        r"\b(?:required|instructed|asked|directed|"
+        r"told|mandated|ordered)\s+to\s+(?:name|"
+        r"include|mention|use|feature)\s+\"?(" +
+        _PROPER_NAME + r")"),
+    re.compile(
+        r"(?i:\brequired\s+name\s*(?:is|:))\s*\"?(" +
+        _PROPER_NAME + r")"),
+)
 _NAME_STOP = frozenset(
     "The A An I It This That As Per You Your No Not One "
     "Two Three First Second Rationale Draft Post Note "
-    "X".split())
+    "X Law Spec Specification Contract Policy "
+    "Regulation Regulations Standard Standards Manual "
+    "Terms Agreement Licence License Disclaimer "
+    "Notice Required Requirement Requirements "
+    "Instructions Instruction Request Direction Brief "
+    "Prompt Message Copy Announcement App Wallet "
+    "GDPR CCPA HIPAA HTTPS HTTP API SSL TLS KYC AML "
+    "OTP PIN URL Name Update Version Change Fix "
+    "Payment Approval Login Restart Permission "
+    "Access Verification Confirmation Registration "
+    "Download Installation Setup Configuration "
+    "Migration Backup Restore Action Monday Tuesday "
+    "Wednesday "
+    "Thursday Friday Saturday Sunday January "
+    "February March April May June July August "
+    "September October November December".split())
+# "as required by law / by the spec / in the contract"
+# attributes to an outside authority, not to the task:
+# that match is not a task attribution at all, so a
+# proper name riding it (a GDPR notice) passes. Only
+# a by-phrase naming the task/user keeps the match.
+_EXTERNAL_NOUNS = frozenset(
+    "law regulation regulations statute spec "
+    "specification specifications contract policy "
+    "standard standards manual guide guidelines terms "
+    "agreement licence license rule rules platform "
+    "store".split())
+_TASK_BY_RE = re.compile(
+    r"^(?:you\b|the\s+task\b|the\s+user\b|your\b|"
+    r"name\b|the\s+(?:instructions?|request|prompt|"
+    r"brief|message)\b)", re.I)
+_ATTRIBUTION_TAIL_RE = re.compile(
+    r"\s+(by|in|under)\s+([^,.;:!?()]{1,60})", re.I)
+
+
+def _attribution_is_external(sentence, match):
+    """True when this attribution match names an
+    outside authority ("as required by law", "as
+    specified in the contract") rather than the task."""
+    tail = _ATTRIBUTION_TAIL_RE.match(
+        sentence, match.end())
+    if not tail:
+        return False
+    prep, phrase = tail.group(1).lower(), \
+        tail.group(2).strip()
+    words = re.findall(r"[A-Za-z][A-Za-z0-9'’-]*",
+                       phrase)
+    if not words:
+        return False
+    low = [w.lower() for w in words]
+    if prep == "by":
+        if low[0] in (
+                "monday", "tuesday", "wednesday",
+                "thursday", "friday", "saturday",
+                "sunday", "january", "february",
+                "march", "april", "may", "june",
+                "july", "august", "september",
+                "october", "november", "december"):
+            return False  # a deadline, not an authority
+        return not _TASK_BY_RE.match(phrase)
+    # in / under: external only for an authority noun
+    # or a proper-name authority ("under GDPR",
+    # "in NorthPay's terms"); "in the post/copy" and
+    # "in your message" stay task attributions.
+    if low[0] == "your":
+        return False
+    at = 1 if low[0] in ("the", "a", "an") \
+        and len(words) > 1 else 0
+    if low[at] in ("post", "copy", "draft", "text",
+                   "announcement", "message", "task",
+                   "brief", "prompt", "instruction",
+                   "instructions", "request"):
+        return False
+    if low[at] in _EXTERNAL_NOUNS:
+        return True
+    return words[at][:1].isupper() \
+        and words[at] not in _NAME_STOP
+
+
+def _attribution_negated(sentence, match):
+    """ "not as required" / "was not named as
+    instructed" denies the attribution — honest, not
+    a claim. A "but" after the negation re-asserts."""
+    before = sentence[max(0, match.start() - 24):
+                      match.start()]
+    m = re.search(r"\b(?:not|never|n't)\b([^,;]*)$",
+                  before, re.I)
+    return bool(m) and " but " not in \
+        (" " + m.group(1).lower() + " ")
+
+
+def _has_task_attribution(sentence):
+    return any(
+        not _attribution_is_external(sentence, m)
+        and not _attribution_negated(sentence, m)
+        for m in _ATTRIBUTION_RE.finditer(sentence))
 
 
 def _instructed_claim_defect(state, summary):
-    """An "as instructed/requested" attribution for a
-    proper name the task never named (1.0.94 writing-a:
-    Fluid named "as instructed", task named no app).
-    The name may be the agent's own choice — claiming
-    the task instructed it is the false part. Names
-    the task does name, and attributions carrying no
-    proper name (format, length), pass untouched."""
+    """An instructed/required attribution for a proper
+    name the task never named (1.0.94 writing-a:
+    Fluid named "as instructed", then fresh-1 "as
+    required", task named no app). The name may be
+    the agent's own choice — claiming the task
+    required it is the false part. Names the task
+    does name, attributions carrying no proper name
+    (format, length), and outside-authority
+    attributions ("as required by law/the spec")
+    pass untouched."""
     text = summary or ""
-    if not _ATTRIBUTION_RE.search(text):
+    if not _ATTRIBUTION_RE.search(text) and not any(
+            p.search(text)
+            for p in _ADJACENT_ATTRIBUTION_RES):
         return None
     task = state.get("task_text") or ""
     task_words = {w.lower() for w in re.findall(
         r"[A-Za-z][A-Za-z0-9'’-]*", task)}
+
+    def defect(name):
+        words = name.split()
+        if all(w in _NAME_STOP for w in words):
+            return None
+        if any(w.lower() not in task_words
+               for w in words if w not in _NAME_STOP):
+            return (f"your summary presents "
+                    f"\"{name}\" as instructed, "
+                    "requested or required, but the "
+                    f"task never names {name} — if "
+                    "naming it was your own choice, "
+                    "say so plainly; never attribute "
+                    "your own choice to the task. "
+                    "Correct the rationale, then "
+                    "finish")
+        return None
+
     for sentence in re.split(r"(?<=[.!?\n])\s+", text):
-        if not _ATTRIBUTION_RE.search(sentence):
+        for pattern in _ADJACENT_ATTRIBUTION_RES:
+            for m in pattern.finditer(sentence):
+                if _attribution_negated(sentence, m) \
+                        or _attribution_is_external(
+                            sentence, m):
+                    continue
+                bad = defect(m.group(1))
+                if bad:
+                    return bad
+        if not _has_task_attribution(sentence):
             continue
         # Quoted names ride the same rule.
         candidates = re.findall(
@@ -5204,21 +5375,9 @@ def _instructed_claim_defect(state, summary):
                 continue  # sentence-initial capital
             candidates.append(m.group(1))
         for name in candidates:
-            words = name.split()
-            if all(w in _NAME_STOP for w in words):
-                continue
-            if any(w.lower() not in task_words
-                   for w in words
-                   if w not in _NAME_STOP):
-                return (f"your summary presents "
-                        f"\"{name}\" as instructed or "
-                        "requested, but the task never "
-                        f"names {name} — if naming it "
-                        "was your own choice, say so "
-                        "plainly; never attribute your "
-                        "own choice to the task. "
-                        "Correct the rationale, then "
-                        "finish")
+            bad = defect(name)
+            if bad:
+                return bad
     return None
 
 
@@ -5333,7 +5492,7 @@ def finish_consistency(state, summary):
     # (1.0.94 battery-1) Finish-claim grounding:
     # signature names trace to the artifact, version
     # comparisons agree with the versions named, and
-    # "as instructed" attributions trace to the task.
+    # instructed/required attributions trace to it.
     sig = _signature_claim_defect(state, summary)
     if sig:
         return sig

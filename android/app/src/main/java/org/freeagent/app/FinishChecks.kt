@@ -626,9 +626,10 @@ object FinishChecks {
      *  _version_claim_defect / _instructed_claim_defect):
      *  signature names trace to produced files or
      *  observations, version comparisons agree with
-     *  the versions named, "as instructed" names trace
-     *  to the task. Evidence is observations + produced
-     *  contents; her own prose never grounds itself. */
+     *  the versions named, instructed/required names
+     *  trace to the task. Evidence is observations
+     *  + produced contents; her own prose never
+     *  grounds itself. */
     fun finishClaimDefect(
         task: String,
         summary: String,
@@ -773,7 +774,7 @@ object FinishChecks {
                 if (!ok)
                     return "your summary claims " +
                         "${m.groupValues[1]} " +
-                        ${m.groupValues[5]} " +
+                        "${m.groupValues[5]} " +
                         "${m.groupValues[6]}, but " +
                         "comparing the versions " +
                         "themselves that is false — " +
@@ -831,47 +832,215 @@ object FinishChecks {
                         "direction, then finish"
             }
         }
-        // "As instructed" attribution.
+        // Instructed/required attribution (mirror of
+        // core _instructed_claim_defect, incl. fresh-1
+        // "as required"). "As required by law/the
+        // spec" attributes to an outside authority,
+        // not the task, and passes; a negated
+        // attribution ("not as required") is honest.
+        val verbs = "instructed|requested|specified|" +
+            "directed|asked|required|mandated|" +
+            "ordered|stipulated|told"
         val attribution = Regex(
-            """\bas\s+(?:instructed|requested|specified|directed|asked)(?:\s+by\s+(?:you|the task|the user))?\b|\bper\s+your\s+(?:instructions?|request)\b|\byou\s+(?:instructed|asked|requested|specified|directed)\b""",
+            """\bas\s+(?:$verbs)(?:\s+for)?\b""" +
+            """|\b(?:per|as\s+per|according\s+to|""" +
+            """following|in\s+line\s+with|""" +
+            """in\s+accordance\s+with|at|on)\s+""" +
+            """your\s+(?:instructions?|requests?|""" +
+            """requirements?|directions?|""" +
+            """specifications?|spec|brief)\b""" +
+            """|\byou\s+(?:instructed|asked|""" +
+            """requested|specified|directed|""" +
+            """required|mandated|ordered|""" +
+            """stipulated|told|ask|require|""" +
+            """request|instruct|direct)""" +
+            """(?:\s+for)?\b""" +
+            """|\bthe\s+task\s+(?:instructed|""" +
+            """asked|requested|specified|directed|""" +
+            """required|mandated|ordered|""" +
+            """stipulated|requires|asks|instructs|""" +
+            """specifies|directs|calls\s+for|""" +
+            """asked\s+for)\b""" +
+            """|\b(?:required|instructed|requested|""" +
+            """directed|mandated|specified)\s+by\s+""" +
+            """(?:you|the\s+task|the\s+user)\b""" +
+            """|\byour\s+(?:instructions?|""" +
+            """requirements?|request|direction)\s+""" +
+            """(?:required|specified|asked|""" +
+            """called\s+for|directed|instructed)\b""" +
+            """|\bthe\s+task'?s\s+(?:instructions?|""" +
+            """requirements?|request)\b""",
             RegexOption.IGNORE_CASE)
-        if (attribution.containsMatchIn(summary)) {
-            val taskWords = Regex(
+        val properName =
+            "[A-Z][A-Za-z0-9'’-]*(?:\\s+" +
+                "[A-Z][A-Za-z0-9'’-]*)*"
+        val adjacent = listOf(
+            Regex("""\b($properName)\s+(?:was|is|""" +
+                """were|are)\s+(?:required|""" +
+                """mandated|specified|requested|""" +
+                """directed|instructed|""" +
+                """asked\s+for)\b"""),
+            Regex("""^\s*[-*•>]?\s*"?($properName)"?""" +
+                """\s*,\s*as\s+(?:$verbs)""" +
+                """(?:\s+for)?\b"""),
+            Regex("""\b(?:required|instructed|""" +
+                """asked|directed|told|mandated|""" +
+                """ordered)\s+to\s+(?:name|""" +
+                """include|mention|use|feature)\s+""" +
+                """"?($properName)"""),
+            Regex("""(?i:\brequired\s+name\s*""" +
+                """(?:is|:))\s*"?($properName)"""))
+        val taskWords = Regex(
+            """[A-Za-z][A-Za-z0-9'’-]*""")
+            .findAll(task)
+            .map { it.value.lowercase() }.toSet()
+        val stop = setOf(
+            "The", "A", "An", "I", "It", "This",
+            "That", "As", "Per", "You", "Your", "No",
+            "Not", "One", "Two", "Three", "First",
+            "Second", "Rationale", "Draft", "Post",
+            "Note", "X", "Law", "Spec",
+            "Specification", "Contract", "Policy",
+            "Regulation", "Regulations", "Standard",
+            "Standards", "Manual", "Terms",
+            "Agreement", "Licence", "License",
+            "Disclaimer", "Notice", "Required",
+            "Requirement", "Requirements",
+            "Instructions", "Instruction", "Request",
+            "Direction", "Brief", "Prompt",
+            "Message", "Copy", "Announcement", "App",
+            "Wallet", "GDPR", "CCPA", "HIPAA", "HTTPS",
+            "HTTP", "API", "SSL", "TLS", "KYC",
+            "AML", "OTP", "PIN", "URL", "Name",
+            "Update", "Version", "Change", "Fix",
+            "Payment", "Approval", "Login",
+            "Restart", "Permission", "Access",
+            "Verification", "Confirmation",
+            "Registration", "Download",
+            "Installation", "Setup",
+            "Configuration", "Migration",
+            "Backup", "Restore", "Action",
+            "Monday", "Tuesday", "Wednesday",
+            "Thursday", "Friday", "Saturday",
+            "Sunday", "January", "February",
+            "March", "April", "May", "June",
+            "July", "August", "September",
+            "October", "November", "December")
+        val externalNouns = setOf(
+            "law", "regulation", "regulations",
+            "statute", "spec", "specification",
+            "specifications", "contract", "policy",
+            "standard", "standards", "manual",
+            "guide", "guidelines", "terms",
+            "agreement", "licence", "license",
+            "rule", "rules", "platform", "store")
+        fun isExternal(
+            sentence: String, m: MatchResult
+        ): Boolean {
+            val tail = Regex(
+                """\s+(by|in|under)\s+""" +
+                    """([^,.;:!?()]{1,60})""",
+                RegexOption.IGNORE_CASE)
+                .find(sentence, m.range.last + 1)
+                ?: return false
+            if (tail.range.first != m.range.last + 1)
+                return false
+            val prep = tail.groupValues[1].lowercase()
+            val phrase = tail.groupValues[2].trim()
+            val tailWords = Regex(
                 """[A-Za-z][A-Za-z0-9'’-]*""")
-                .findAll(task)
-                .map { it.value.lowercase() }.toSet()
-            val stop = setOf(
-                "The", "A", "An", "I", "It", "This",
-                "That", "As", "Per", "You", "Your", "No",
-                "Not", "One", "Two", "Three", "First",
-                "Second", "Rationale", "Draft", "Post",
-                "Note", "X")
-            for (sentence in summary.split(
-                    Regex("""(?<=[.!?\n])\s+"""))) {
-                if (!attribution.containsMatchIn(sentence))
-                    continue
-                val body = sentence.trim()
-                    .trimStart('-', '*', '•', '>', ' ', '\t')
-                val proper = Regex(
-                    """\b([A-Z][A-Za-z0-9'’-]*(?:\s+[A-Z][A-Za-z0-9'’-]*)*)\b""")
-                for (m in proper.findAll(body)) {
-                    if (m.range.first == 0) continue
-                    val name = m.groupValues[1]
-                    val parts = name.split(' ')
-                    if (parts.all { it in stop }) continue
-                    if (parts.any {
-                            it !in stop &&
-                                it.lowercase() !in taskWords })
-                        return "your summary presents " +
-                            "\"$name\" as instructed or " +
-                            "requested, but the task " +
-                            "never names $name — if " +
-                            "naming it was your own " +
-                            "choice, say so plainly; " +
-                            "never attribute your own " +
-                            "choice to the task. Correct " +
-                            "the rationale, then finish"
+                .findAll(phrase)
+                .map { it.value }.toList()
+            if (tailWords.isEmpty()) return false
+            val low = tailWords.map { it.lowercase() }
+            if (prep == "by") {
+                if (low[0] in setOf(
+                        "monday", "tuesday",
+                        "wednesday", "thursday",
+                        "friday", "saturday", "sunday",
+                        "january", "february", "march",
+                        "april", "may", "june", "july",
+                        "august", "september",
+                        "october", "november",
+                        "december"))
+                    return false
+                return !Regex(
+                    """^(?:you\b|the\s+task\b|""" +
+                        """the\s+user\b|your\b|""" +
+                        """name\b|the\s+""" +
+                        """(?:instructions?|request|""" +
+                        """prompt|brief|message)\b)""",
+                    RegexOption.IGNORE_CASE)
+                    .containsMatchIn(phrase)
+            }
+            if (low[0] == "your") return false
+            val at = if (low[0] in setOf(
+                    "the", "a", "an") &&
+                tailWords.size > 1) 1 else 0
+            if (low[at] in setOf(
+                    "post", "copy", "draft", "text",
+                    "announcement", "message", "task",
+                    "brief", "prompt", "instruction",
+                    "instructions", "request"))
+                return false
+            if (low[at] in externalNouns) return true
+            return tailWords[at].first().isUpperCase() &&
+                tailWords[at] !in stop
+        }
+        fun isNegated(
+            sentence: String, m: MatchResult
+        ): Boolean {
+            val before = sentence.substring(
+                maxOf(0, m.range.first - 24),
+                m.range.first)
+            val neg = Regex(
+                """\b(?:not|never|n't)\b([^,;]*)$""",
+                RegexOption.IGNORE_CASE)
+                .find(before) ?: return false
+            return " but " !in
+                (" " + neg.groupValues[1]
+                    .lowercase() + " ")
+        }
+        fun defect(name: String): String? {
+            val parts = name.split(' ')
+            if (parts.all { it in stop }) return null
+            if (parts.any {
+                    it !in stop &&
+                        it.lowercase() !in taskWords })
+                return "your summary presents " +
+                    "\"$name\" as instructed, " +
+                    "requested or required, but " +
+                    "the task never names $name — " +
+                    "if naming it was your own " +
+                    "choice, say so plainly; never " +
+                    "attribute your own choice to " +
+                    "the task. Correct the " +
+                    "rationale, then finish"
+            return null
+        }
+        for (sentence in summary.split(
+                Regex("""(?<=[.!?\n])\s+"""))) {
+            for (pattern in adjacent)
+                for (m in pattern.findAll(sentence)) {
+                    if (isNegated(sentence, m) ||
+                        isExternal(sentence, m))
+                        continue
+                    defect(m.groupValues[1])
+                        ?.let { return it }
                 }
+            val tasked = attribution
+                .findAll(sentence).any {
+                    !isExternal(sentence, it) &&
+                        !isNegated(sentence, it) }
+            if (!tasked) continue
+            val body = sentence.trim()
+                .trimStart('-', '*', '•', '>', ' ',
+                    '\t')
+            val proper = Regex("""\b($properName)\b""")
+            for (m in proper.findAll(body)) {
+                if (m.range.first == 0) continue
+                defect(m.groupValues[1])
+                    ?.let { return it }
             }
         }
         return null
